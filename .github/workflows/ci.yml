@@ -113,10 +113,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - name: Require community health & licensing files
+        with:
+          persist-credentials: false
+
+      - name: Require community health, contribution policy, and licensing files
+        shell: bash
         run: |
           fail=0
-          require() { if [ ! -s "$1" ]; then echo "::error::missing or empty: $1"; fail=1; fi; }
+          require() {
+            if [ ! -s "$1" ]; then
+              echo "::error::missing or empty: $1"
+              fail=1
+            fi
+          }
+
           require LICENSE
           require README.md
           require CONTRIBUTING.md
@@ -124,12 +134,61 @@ jobs:
           require SECURITY.md
           require CHANGELOG.md
           require .github/FUNDING.yml
-          # Licensing must stay GPL v3.
-          if ! grep -q "GNU GENERAL PUBLIC LICENSE" LICENSE || ! grep -q "Version 3" LICENSE; then
-            echo "::error::LICENSE is not GNU GPL v3"; fail=1
+          require .github/CODEOWNERS
+          require .github/pull_request_template.md
+          require .github/ISSUE_TEMPLATE/bug_report.yml
+          require .github/ISSUE_TEMPLATE/config.yml
+          require .github/workflows/pr-policy.yml
+
+          if [ -e .github/ISSUE_TEMPLATE/feature_request.yml ]; then
+            echo "::error::.github/ISSUE_TEMPLATE/feature_request.yml must not exist (feature requests go to GitHub Discussions)"
+            fail=1
           fi
-          # Funding must declare at least one sponsor/payment link.
-          if ! grep -qE '^\s*(github|patreon|open_collective|ko_fi|buy_me_a_coffee|liberapay|custom):' .github/FUNDING.yml; then
-            echo "::error::.github/FUNDING.yml has no sponsor/payment links"; fail=1
+
+          if ! grep -q "GNU GENERAL PUBLIC LICENSE" LICENSE \
+            || ! grep -q "Version 3" LICENSE; then
+            echo "::error::LICENSE is not GNU GPL v3"
+            fail=1
           fi
-          [ "$fail" -eq 0 ] && echo "✓ All required OSS community & licensing files present." || exit 1
+
+          if ! grep -qE '^\s*(github|patreon|open_collective|ko_fi|buy_me_a_coffee|liberapay|custom):' \
+            .github/FUNDING.yml; then
+            echo "::error::.github/FUNDING.yml has no sponsor or payment link"
+            fail=1
+          fi
+
+          if ! grep -qE '^\s*blank_issues_enabled:\s*false\b' .github/ISSUE_TEMPLATE/config.yml \
+            || ! grep -q '/discussions' .github/ISSUE_TEMPLATE/config.yml; then
+            echo "::error::.github/ISSUE_TEMPLATE/config.yml must set blank_issues_enabled: false and link to Discussions"
+            fail=1
+          fi
+
+          if ! grep -q '\[!IMPORTANT\]' README.md \
+            || ! grep -q 'CONTRIBUTING\.md' README.md; then
+            echo "::error::README.md is missing the top [!IMPORTANT] contribution policy banner linking CONTRIBUTING.md"
+            fail=1
+          fi
+
+          for link in "github.com/sponsors/iamteedoh" "patreon.com/iamteedoh" "buymeacoffee.com/iamteedoh"; do
+            if ! grep -q "$link" README.md; then
+              echo "::error::README.md is missing donation badge/link: $link"
+              fail=1
+            fi
+          done
+
+          if ! grep -qi 'discussions' CONTRIBUTING.md \
+            || ! grep -qi 'gpl' CONTRIBUTING.md \
+            || ! grep -qi 'ai' CONTRIBUTING.md; then
+            echo "::error::CONTRIBUTING.md is missing required policy sections (Discussions, GPL license, AI disclosure)"
+            fail=1
+          fi
+
+          if [ -f greptile.json ]; then
+            if ! python3 -c 'import json,sys; d=json.load(open("greptile.json")); sys.exit(0 if d.get("autoReview")==[] and d.get("triggerOnUpdates") is False else 1)'; then
+              echo "::error::greptile.json must keep autoReview=[] and triggerOnUpdates=false on public OSS repos"
+              fail=1
+            fi
+          fi
+
+          [ "$fail" -eq 0 ] || exit 1
+          echo "All required OSS community, policy, and licensing checks passed."
