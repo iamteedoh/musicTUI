@@ -1,56 +1,68 @@
 name: Bug report
-description: Report a problem with musicTUI
-labels: ["bug"]
+description: "Report a reproducible bug in musicTUI"
+title: "[Bug]: "
+labels: ["bug", "needs-triage"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to report a bug. Please fill out the details
-        below. **Do not paste any tokens, client secrets, or credentials.**
+        Thanks for reporting a bug!
+        - **Looking for a new feature or enhancement?** Please use [GitHub Discussions (Ideas)](https://github.com/iamteedoh/musicTUI/discussions/categories/ideas) instead.
+        - **Planning to submit a PR?** Wait for the maintainer to add the `confirmed` label before writing code — unsolicited PRs are closed automatically.
+        - **Never paste** secrets, tokens, passwords, SSH keys, kubeconfigs, or private host details.
+
   - type: input
     id: version
     attributes:
-      label: musicTUI version
-      description: The release tag or commit you are running.
-      placeholder: v0.2.0
+      label: "musicTUI version"
+      description: Provide a release tag or commit SHA.
+      placeholder: v0.1.0 or 0123456
     validations:
       required: true
-  - type: dropdown
-    id: os
+
+  - type: textarea
+    id: environment
     attributes:
-      label: Operating system
-      options:
-        - Linux
-        - macOS (Apple Silicon)
-        - macOS (Intel)
-        - Windows
+      label: Environment
+      description: Include relevant OS, runtime/language version, and platform details (redact private info).
+      placeholder: "e.g. Arch Linux / macOS 15, Python 3.12"
     validations:
       required: true
-  - type: input
-    id: terminal
-    attributes:
-      label: Terminal emulator
-      placeholder: iTerm2, Ghostty, Kitty, Windows Terminal, ...
+
   - type: textarea
     id: what-happened
     attributes:
-      label: What happened?
-      description: What did you expect to happen, and what happened instead?
+      label: What happened vs. expected behavior
+      description: Clearly describe what you observed and what you expected instead.
     validations:
       required: true
+
   - type: textarea
-    id: repro
+    id: reproduction
     attributes:
-      label: Steps to reproduce
+      label: Minimal steps to reproduce
       placeholder: |
-        1. Launch musicTUI
-        2. Press ...
-        3. See ...
+        1. Run ...
+        2. Observe ...
+        3. Expected ...
     validations:
       required: true
+
   - type: textarea
     id: logs
     attributes:
-      label: Relevant logs / output
-      description: Any error output or the import log. Redact tokens/secrets.
+      label: Relevant redacted output or logs
+      description: Remove all secrets, tokens, and private infrastructure details before pasting.
       render: shell
+
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Pre-flight checklist
+      options:
+        - label: I searched existing Issues and Discussions to confirm this is not a duplicate.
+          required: true
+        - label: This is a reproducible bug report, not a feature request or usage question.
+          required: true
+        - label: I removed all secrets, tokens, credentials, and private details from this report.
+          required: true

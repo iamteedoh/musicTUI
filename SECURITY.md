@@ -2,26 +2,33 @@
 
 ## Reporting a vulnerability
 
-**Please do not report security vulnerabilities through public GitHub issues.**
+**Do not report security vulnerabilities through public GitHub issues,
+discussions, or pull requests.**
 
-Instead, use GitHub's private vulnerability reporting:
+Use GitHub's private vulnerability reporting instead:
 
-1. Go to the repository's **Security** tab.
-2. Click **Report a vulnerability**.
-3. Fill in the details.
+1. Open the repository's **Security** tab or go directly to
+   [Report a vulnerability](https://github.com/iamteedoh/musicTUI/security/advisories/new).
+2. Provide the details requested below.
 
-This opens a private advisory visible only to you and the maintainers. We aim to
-acknowledge reports within a few days.
+If private reporting is unavailable, contact the maintainer through the
+[iamteedoh GitHub profile](https://github.com/iamteedoh).
 
-If private reporting is unavailable, you may contact the maintainer directly —
-see the profile at https://github.com/iamteedoh.
+## Triage expectations
+
+This is a solo-maintained open-source project handled on a **best-effort**
+basis. Valid security reports are prioritized as time permits. There is no paid
+bug bounty program.
 
 ## What to include
 
-- A description of the issue and its impact
-- Steps to reproduce (or a proof of concept)
-- Affected version / commit
-- Any suggested remediation
+- A clear description of the vulnerability and its potential impact
+- Reproduction steps or a minimal proof of concept
+- The affected release tag, commit SHA, OS/platform, and component
+- A suggested remediation, if known
+
+Never include live bearer tokens, passwords, SSH keys, kubeconfigs, private
+hostnames, or unredacted personal data in a report.
 
 ## Scope
 
@@ -39,6 +46,5 @@ report — redact them.
 
 ## Supported versions
 
-This is an actively developed project; fixes land on `main` and ship in the next
-tagged release. Please test against the latest release or `main` before
-reporting.
+Security fixes land on `main` and ship in the next tagged release. Please test
+against the latest release or `main` before reporting a vulnerability.

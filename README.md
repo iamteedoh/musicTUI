@@ -1,12 +1,20 @@
 # musicTUI
 
-A terminal-based music player for Spotify. Browse your library, search for music, manage playlists, and stream audio — all from your terminal.
-
 [![CI](https://github.com/iamteedoh/musicTUI/actions/workflows/ci.yml/badge.svg)](https://github.com/iamteedoh/musicTUI/actions/workflows/ci.yml)
 ![License](https://img.shields.io/badge/license-GPL--3.0-blue)
 [![GitHub Sponsors](https://img.shields.io/badge/GitHub%20Sponsors-%E2%9D%A4-ea4aaa?logo=githubsponsors)](https://github.com/sponsors/iamteedoh)
 [![Patreon](https://img.shields.io/badge/Patreon-support-f96854?logo=patreon)](https://patreon.com/iamteedoh)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-ffdd00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/iamteedoh)
+
+> [!IMPORTANT]
+> **Contribution & Maintenance Policy:** This project is solo-maintained on a best-effort basis.
+> - **Bug fixes only:** Pull requests are only accepted for bugs that have a **confirmed** GitHub Issue first.
+> - **Feature requests:** Share ideas in [GitHub Discussions (Ideas)](https://github.com/iamteedoh/musicTUI/discussions/categories/ideas) — unsolicited feature PRs will be closed without review.
+> - **Want custom features?** Forking under the GPLv3 license is welcomed and encouraged (forks are self-supported).
+>
+> Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening an issue or pull request.
+
+A terminal-based music player for Spotify. Browse your library, search for music, manage playlists, and stream audio — all from your terminal.
 
 ![musicTUI — terminal Spotify player with a real-time, beat-synced audio visualizer](docs/musicTUI_gh.png)
 
@@ -796,7 +804,7 @@ musicTUI is free software built in my spare time. If it's useful to you, conside
 - 🧡 [Patreon](https://patreon.com/iamteedoh)
 - ☕ [Buy Me a Coffee](https://buymeacoffee.com/iamteedoh)
 
-Stars, bug reports, and pull requests are just as appreciated!
+Stars, bug reports, and ideas in Discussions are just as appreciated!
 
 ## License
 
