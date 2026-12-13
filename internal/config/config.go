@@ -13,13 +13,13 @@ type SpotifyConfig struct {
 }
 
 // ImportConfig holds user-supplied OAuth client credentials for the
-// embedded library-import feature. No hosted service — the binary
+// embedded library-import feature. No hosted service; the binary
 // runs OAuth loopback flows against Google Cloud and Spotify using
 // these creds directly.
 //
 // SpotifyClientID is optional: if empty, we reuse SpotifyConfig.ClientID
 // (the playback app). Setting it means the user created a dedicated
-// Spotify dev app for imports — recommended for heavy use because
+// Spotify dev app for imports; recommended for heavy use because
 // Spotify rate-limits per app, and a burst of imports can otherwise
 // throttle playback for hours. The wizard walks users through the
 // trade-off.
@@ -44,7 +44,7 @@ func (c Config) SpotifyImportClientID() string {
 // older build's stored value has to be interpreted differently, and add the
 // step to migrate().
 //
-//	1 — the theme picker and auto-detection (MUS-32).
+//	1: the theme picker and auto-detection (MUS-32).
 const Version = 1
 
 type Config struct {
@@ -124,7 +124,7 @@ func (c *Config) ShowAllSources() {
 func Default() Config {
 	return Config{
 		Version: Version,
-		// "auto" matches the palette to the terminal's own background —
+		// "auto" matches the palette to the terminal's own background;
 		// dark-only theming made the app illegible on light terminals
 		// (MUS-32). An explicit theme name in config.toml still wins.
 		Theme:           "auto",
@@ -148,8 +148,8 @@ const DirEnvVar = "MUSICTUI_CONFIG_DIR"
 // dirOverride is set by SetDir. Empty means "use the OS default".
 var dirOverride string
 
-// SetDir redirects every config path — config.toml, credentials.json and the
-// import token store — at dir. Pass "" to restore the OS default.
+// SetDir redirects every config path (config.toml, credentials.json and the
+// import token store) at dir. Pass "" to restore the OS default.
 //
 // This exists so a throwaway profile can be pointed at a temp directory: the
 // first-run onboarding wizard only opens when no client_id is configured, so
@@ -197,7 +197,7 @@ func Load() Config {
 	if err != nil {
 		return cfg
 	}
-	// Read the version the FILE declares, not the default's — an absent
+	// Read the version the FILE declares, not the default's; an absent
 	// config_version means the file predates versioning and needs migrating.
 	cfg.Version = 0
 	cfg.VisualIntensity = -1
@@ -233,7 +233,7 @@ func Load() Config {
 func migrate(cfg Config) Config {
 	// v0 → v1: before the theme picker (MUS-32) nothing in the app could
 	// change the theme, so a stored "nord" is the old *default* rather than a
-	// decision — and Save() wrote it into every config.toml that has ever
+	// decision: and Save() wrote it into every config.toml that has ever
 	// existed. Honoring it as an explicit choice would pin every current user
 	// to a dark palette and mean auto-detection never runs for exactly the
 	// people this ticket is for, so treat it as unset.
@@ -242,7 +242,7 @@ func migrate(cfg Config) Config {
 	// light or mid-tone background: on a dark terminal "auto" resolves back to
 	// Nord. A theme the user hand-edited to anything other than the old
 	// default is a real choice and is left alone, as is any "nord" written by
-	// a versioned build — by then the picker existed, so it was chosen.
+	// a versioned build: by then the picker existed, so it was chosen.
 	if cfg.Version < 1 && cfg.Theme == "nord" {
 		cfg.Theme = "auto"
 	}

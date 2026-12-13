@@ -21,7 +21,7 @@ import (
 // console handle cannot be interrupted by a timeout, so a terminal that simply
 // ignored our query would hang musicTUI at startup forever.
 //
-//   - Only probes a real console — zero Caps when stdin/stdout are redirected.
+//   - Only probes a real console: zero Caps when stdin/stdout are redirected.
 //   - Never blocks: polls with Peek, sleeping between empty polls.
 //   - Always restores both console modes.
 //   - Returns zero Caps on ANY error, so we can only ever upgrade a terminal
@@ -35,7 +35,7 @@ func Detect() Caps {
 
 	var inMode, outMode uint32
 	if err := windows.GetConsoleMode(in, &inMode); err != nil {
-		return Caps{} // stdin is redirected — not a console
+		return Caps{} // stdin is redirected: not a console
 	}
 	if err := windows.GetConsoleMode(out, &outMode); err != nil {
 		return Caps{} // stdout is redirected
@@ -45,8 +45,8 @@ func Detect() Caps {
 		_ = windows.SetConsoleMode(out, outMode)
 	}()
 
-	// Raw-ish input: no line buffering, no echo, no Ctrl-C translation, and —
-	// critically — no mouse or window events, so the only records that can
+	// Raw-ish input: no line buffering, no echo, no Ctrl-C translation, and,
+	// critically, no mouse or window events, so the only records that can
 	// appear are the key events carrying the terminal's reply.
 	rawIn := coninput.RemoveInputModes(inMode,
 		windows.ENABLE_LINE_INPUT,
@@ -76,7 +76,7 @@ func Detect() Caps {
 }
 
 // readConsoleReply collects the characters the terminal wrote back, stopping at
-// the DA1 terminator or the deadline — whichever comes first. It only ever
+// the DA1 terminator or the deadline; whichever comes first. It only ever
 // reads records it has already seen via Peek, so it cannot block.
 func readConsoleReply(in windows.Handle, total time.Duration) []byte {
 	deadline := time.Now().Add(total)

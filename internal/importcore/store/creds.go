@@ -2,8 +2,8 @@
 // encryption. The key lives at <config-dir>/key with 0600 perms;
 // the token files at <config-dir>/<service>.json with 0600.
 //
-// This isn't a secure vault — a local attacker with the user's UID
-// can read both the key and the encrypted tokens — but it does
+// This isn't a secure vault (a local attacker with the user's UID
+// can read both the key and the encrypted tokens), but it does
 // prevent casual file-system browsing from exposing plaintext
 // tokens, and it matches the approach the Python backend used at
 // rest (Fernet-encrypted with a Vault-managed key).

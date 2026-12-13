@@ -76,7 +76,7 @@ func authYouTube(ctx context.Context, cfg *cliconfig.Config, st *store.FileStore
 		return res.Err
 	}
 	if res.State != state {
-		return fmt.Errorf("state nonce mismatch — possible CSRF")
+		return fmt.Errorf("state nonce mismatch: possible CSRF")
 	}
 
 	tok, err := oauth.GoogleExchangeCode(ctx, gcfg, lb.URL, res.Code, verifier)
@@ -120,7 +120,7 @@ func authSpotify(ctx context.Context, cfg *cliconfig.Config, st *store.FileStore
 		return res.Err
 	}
 	if res.State != state {
-		return fmt.Errorf("state nonce mismatch — possible CSRF")
+		return fmt.Errorf("state nonce mismatch: possible CSRF")
 	}
 
 	tok, err := oauth.SpotifyExchangeCode(ctx, scfg, lb.URL, res.Code)

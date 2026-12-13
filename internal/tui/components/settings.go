@@ -26,7 +26,7 @@ var settingItems = func() []settingItem {
 			if c.Theme == "" || c.Theme == theme.Auto {
 				// Auto shows its answer, so a user on a light terminal can see
 				// the detection worked before deciding to override it.
-				return "Auto — " + th.Name
+				return "Auto (" + th.Name + ")"
 			}
 			t := theme.FromName(c.Theme)
 			return t.Name + " (" + string(t.Tier) + ")"
@@ -67,7 +67,7 @@ var settingItems = func() []settingItem {
 			}
 			return "Off"
 		}},
-		{"visual_intensity", "Visualizer", "Visual intensity (0–200%)", func(c config.Config, _ theme.Theme) string {
+		{"visual_intensity", "Visualizer", "Visual intensity (0 to 200%)", func(c config.Config, _ theme.Theme) string {
 			return fmt.Sprintf("%d%%", c.VisualIntensityPct())
 		}},
 		{"telemetry", "Workspace", "Audio telemetry meters", func(c config.Config, _ theme.Theme) string {

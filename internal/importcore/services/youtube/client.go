@@ -2,7 +2,7 @@
 // to read a user's music library: playlists, items, liked videos.
 //
 // Everything takes an access token (refreshed by the caller) and
-// makes direct HTTPS calls. No SDK dependency — the surface we use
+// makes direct HTTPS calls. No SDK dependency; the surface we use
 // is small and Go's net/http is plenty.
 //
 // Quota: playlistItems.list = 1 unit, videos.list = 1 unit; the free
@@ -56,7 +56,7 @@ type Client struct {
 }
 
 // NewClient builds a Client. `tokenFn` is called per-request to get
-// a live access token — callers typically wire it to their token
+// a live access token: callers typically wire it to their token
 // store's refresh-on-demand method.
 func NewClient(tokenFn func(context.Context) (string, error)) *Client {
 	return &Client{
@@ -148,7 +148,7 @@ func (c *Client) ListPlaylistItems(ctx context.Context, playlistID string) ([]ma
 	for _, vid := range videoIDs {
 		info, ok := meta[vid]
 		if !ok {
-			// Deleted / private / region-locked — use playlist snippet.
+			// Deleted / private / region-locked; use playlist snippet.
 			artists := []string(nil)
 			if a, ok := fallbackArtists[vid]; ok {
 				artists = []string{a}
@@ -167,7 +167,7 @@ func (c *Client) ListPlaylistItems(ctx context.Context, playlistID string) ([]ma
 
 // ListLikedVideos returns the user's liked videos (the special "LL"
 // playlist) as match.Track. Uses /videos?myRating=like directly
-// rather than going through /playlistItems — one fewer API hop and
+// rather than going through /playlistItems; one fewer API hop and
 // returns full metadata immediately.
 func (c *Client) ListLikedVideos(ctx context.Context) ([]match.Track, error) {
 	var out []match.Track
@@ -195,7 +195,7 @@ func (c *Client) ListLikedVideos(ctx context.Context) ([]match.Track, error) {
 	}
 }
 
-// Category returns the raw categoryId for a list of video IDs —
+// Category returns the raw categoryId for a list of video IDs;
 // useful when the caller needs to filter a pre-existing Track slice
 // by music-only. Most callers shouldn't need this (ListPlaylistItems
 // already embeds categoryId via a detour), but it's exposed as an
@@ -293,7 +293,7 @@ func (c *Client) FetchCategories(ctx context.Context, ids []string) (map[string]
 }
 
 // ListPlaylistItemsWithCategory is a convenience combining
-// ListPlaylistItems with a categoryId lookup — so the caller gets
+// ListPlaylistItems with a categoryId lookup; so the caller gets
 // tracks + a parallel category slice in one call. Simplifies the
 // music-only filter in the importer.
 func (c *Client) ListPlaylistItemsWithCategory(ctx context.Context, playlistID string) ([]match.Track, []string, error) {
@@ -353,7 +353,7 @@ func (c *Client) ListPlaylistItemsWithCategory(ctx context.Context, playlistID s
 				Title:   fallbackTitles[vid],
 				Artists: artists,
 			})
-			cats = append(cats, "") // unknown — let caller decide
+			cats = append(cats, "") // unknown: let caller decide
 			continue
 		}
 		tracks = append(tracks, toTrack(vid, info))

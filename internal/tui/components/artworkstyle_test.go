@@ -5,7 +5,7 @@ import "testing"
 // clearArtworkEnv neutralizes every environment variable DetectArtworkStyle
 // consults, so tests behave the same under CI and under `go test` run inside
 // a real terminal (iTerm2 sets TERM_PROGRAM and LC_TERMINAL, Konsole sets
-// KONSOLE_VERSION, and so on — exactly the signals under test).
+// KONSOLE_VERSION, and so on: exactly the signals under test).
 func clearArtworkEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{
@@ -20,7 +20,7 @@ func clearArtworkEnv(t *testing.T) {
 }
 
 // Konsole answers the kitty a=q support query with ";OK" because it implements
-// kitty image *transmission* — but it has no Unicode-placeholder support, which
+// kitty image *transmission*: but it has no Unicode-placeholder support, which
 // is what renderPlaceholders needs. Choosing kitty there paints a crisp cover at
 // the cursor, orphaned and duplicated on every resize. It must take the sixel
 // path, which Konsole does implement (MUS-29).
@@ -42,7 +42,7 @@ func TestKonsolePrefersSixelOverKittyPlaceholders(t *testing.T) {
 }
 
 // iTerm2 is the other terminal that answers the kitty a=q query with ";OK"
-// (since 3.6) without rendering Unicode placeholders — trusting the probe
+// (since 3.6) without rendering Unicode placeholders; trusting the probe
 // left a blank artwork panel (MUS-30). And unlike Konsole it cannot take the
 // sixel path: it reports no usable cell size (its CSI 14 t answer includes
 // window padding, so the 14/18 division is inexact). It must use its native
@@ -80,7 +80,7 @@ func TestITerm2DetectedOverSSH(t *testing.T) {
 // ...but LC_TERMINAL is an LC_* variable, so it is INHERITED: launch Ghostty
 // from an iTerm2 shell and Ghostty runs with LC_TERMINAL=iTerm2 set by a
 // terminal that is no longer on the other end of the tty. TERM_PROGRAM is set
-// by the terminal that IS, so it has to win — OR-ing the two sent Ghostty the
+// by the terminal that IS, so it has to win; OR-ing the two sent Ghostty the
 // iTerm2 protocol, which it ignores, and the artwork panel went blank.
 func TestGhosttyLaunchedFromITerm2StillPicksKitty(t *testing.T) {
 	clearArtworkEnv(t)
@@ -109,7 +109,7 @@ func TestITerm2InsideTmuxStillCharacterArt(t *testing.T) {
 }
 
 // Ghostty and kitty implement placeholders, so a positive probe must still win
-// there — including on Linux, where env sniffing alone misidentifies Ghostty
+// there: including on Linux, where env sniffing alone misidentifies Ghostty
 // (MUS-20). The probe, not the environment, is the signal.
 func TestKittyPlaceholderTerminalsStillPickKitty(t *testing.T) {
 	clearArtworkEnv(t)

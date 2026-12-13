@@ -297,7 +297,7 @@ impl Analyzer {
             self.data.vocal = Some(d.vocals.update(&self.bass.input, &self.treble.input));
             self.data.percussion = Some(d.percussion.update(&self.bass.input, &self.treble.input));
         }
-        // Short-window low-end energy (43–215 Hz in 23 ms window) sharpens kick
+        // Short-window low-end energy (43 to 215 Hz in 23 ms window) sharpens kick
         // onset timing compared to the 93 ms long bass window alone.
         let short_low_peak = (1..=5)
             .map(|k| {

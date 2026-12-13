@@ -14,7 +14,7 @@ type Hint struct {
 }
 
 // RenderHints formats a sequence of hints as a single muted line using the
-// app-wide convention — accent-colored keys, dim descriptions, middle-dot
+// app-wide convention: accent-colored keys, dim descriptions, middle-dot
 // separators. Shared so every view's hint row stays visually consistent.
 //
 // Example output (with styling):

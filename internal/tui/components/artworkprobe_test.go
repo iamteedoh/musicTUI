@@ -30,7 +30,7 @@ func TestKittyGraphicsReplies(t *testing.T) {
 }
 
 func TestKittyImageID(t *testing.T) {
-	// crc32("") is 0 — the protocol's "no id" — so it must map to 1.
+	// crc32("") is 0 (the protocol's "no id"), so it must map to 1.
 	if got := kittyImageID(""); got != 1 {
 		t.Fatalf("kittyImageID(\"\") = %d, want 1", got)
 	}
@@ -43,8 +43,8 @@ func TestKittyImageID(t *testing.T) {
 
 // The app transmits with q=2; the probe with quiet=0, where the q key is
 // omitted entirely (verbose is the protocol default). The q=2 wire format is
-// load-bearing — it is what every kitty/Ghostty user's session has always
-// sent — so it must stay byte-identical.
+// load-bearing (it is what every kitty/Ghostty user's session has always
+// sent), so it must stay byte-identical.
 func TestKittyTransmitQuiet(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
 
@@ -170,7 +170,7 @@ func TestProbeKittyArtworkAccepted(t *testing.T) {
 
 // The probe must never delete the image it just transmitted: a=d,d=I frees the
 // image AND its virtual placement, so the placeholder grid the caller prints
-// next would reference nothing and render as literal glyphs — making a healthy
+// next would reference nothing and render as literal glyphs; making a healthy
 // terminal look broken. This shipped once; the grid was blank in Ghostty for
 // exactly this reason.
 func TestProbeKittyArtworkNeverDeletesTheImageItRendered(t *testing.T) {
@@ -264,7 +264,7 @@ func TestKittyPlaceholderRowColorFidelity(t *testing.T) {
 				t.Fatalf("ch=%s v=%d id=%d: cannot parse SGR %q: %v", tc.ch, v, tc.id, params, err)
 			}
 			if gotR != wantR || gotG != wantG || gotB != wantB {
-				t.Errorf("ch=%s v=%d id=%d: emitted %d;%d;%d, want %d;%d;%d — id corrupted (MUS-34)",
+				t.Errorf("ch=%s v=%d id=%d: emitted %d;%d;%d, want %d;%d;%d; id corrupted (MUS-34)",
 					tc.ch, v, tc.id, gotR, gotG, gotB, wantR, wantG, wantB)
 			}
 		}
@@ -272,7 +272,7 @@ func TestKittyPlaceholderRowColorFidelity(t *testing.T) {
 }
 
 // extractSGRParams returns the parameter string between the first ESC[ and its
-// closing m — e.g. "38;2;22;163;110" from "\x1b[38;2;22;163;110m...".
+// closing m, e.g. "38;2;22;163;110" from "\x1b[38;2;22;163;110m...".
 func extractSGRParams(s string) string {
 	i := strings.Index(s, "\x1b[")
 	if i < 0 {

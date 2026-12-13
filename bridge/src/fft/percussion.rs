@@ -60,7 +60,7 @@ fn broadband(fft: &[Complex32], start: usize, end: usize) -> f32 {
 
 impl Tracker {
     pub(super) fn update(&mut self, long: &[Complex32], short: &[Complex32]) -> Percussion {
-        // At 44.1 kHz the long FFT resolves the kick's 32–75 Hz body while
+        // At 44.1 kHz the long FFT resolves the kick's 32 to 75 Hz body while
         // the short FFT catches the initial sub-bass transient ~25 ms earlier.
         // Discount leakage from stronger fundamentals just above that band.
         let peak = |fft: &[Complex32], range: std::ops::Range<usize>| {
@@ -75,7 +75,7 @@ impl Tracker {
         } else {
             long_bass
         };
-        // The shorter window catches fast noise bursts at ~1–5 and 6–16 kHz.
+        // The shorter window catches fast noise bursts at ~1 to 5 and 6 to 16 kHz.
         // Favor midrange hits with a high-frequency snap. Keep some response
         // to muffled snares, and use band-appropriate recent-peak decay so rapid
         // 16th-note hi-hats and snare rolls remain crisp.

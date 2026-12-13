@@ -94,7 +94,7 @@ type ErrKind int
 const (
 	// ErrNetwork: the request never completed (DNS, refused, timeout).
 	ErrNetwork ErrKind = iota
-	// ErrServiceBusy: lrclib answered 429 or a 5xx — usually transient.
+	// ErrServiceBusy: lrclib answered 429 or a 5xx; usually transient.
 	ErrServiceBusy
 	// ErrBadResponse: unexpected status or an unparseable body.
 	ErrBadResponse
@@ -129,7 +129,7 @@ func UserMessage(err error) string {
 
 // Fetch retrieves lyrics from lrclib.net for the given track. Transient
 // failures (network, rate limit, server error) are retried once after a
-// short backoff before being reported — most of them clear on their own.
+// short backoff before being reported; most of them clear on their own.
 func Fetch(trackName, artistName string, durationSec int) (*Result, error) {
 	return fetchExact(context.Background(), trackName, artistName, "", durationSec)
 }
@@ -154,7 +154,7 @@ func stripPresentationLabels(title string) string {
 
 func normalizeKey(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
-	s = strings.NewReplacer("’", "'", "‘", "'", "“", "\"", "”", "\"", "–", "-", "—", "-").Replace(s)
+	s = strings.NewReplacer("’", "'", "‘", "'", "“", "\"", "”", "\"", "–", "-", "\u2014", "-").Replace(s)
 	return strings.Join(strings.Fields(s), " ")
 }
 
@@ -190,7 +190,7 @@ func sameQualifiers(a, b string) bool {
 func FetchStream(ctx context.Context, title, artist, album string, seconds int) (*Result, error) {
 	title = stripPresentationLabels(title)
 	artist = strings.TrimSpace(strings.TrimSuffix(artist, " - Topic"))
-	for _, sep := range []string{" - ", " – ", " — "} {
+	for _, sep := range []string{" - ", " – ", " \u2014 "} {
 		if prefix, song, ok := strings.Cut(title, sep); ok && strings.EqualFold(strings.TrimSpace(prefix), artist) {
 			title = strings.TrimSpace(song)
 			break

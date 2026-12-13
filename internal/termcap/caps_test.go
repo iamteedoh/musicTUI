@@ -25,7 +25,7 @@ func TestParseKittyReply(t *testing.T) {
 	}
 }
 
-// Sixel is DA1 attribute 4 — as a WHOLE parameter. Substring matching would
+// Sixel is DA1 attribute 4; as a WHOLE parameter. Substring matching would
 // see the "4" inside "14" or "64" and enable sixel on terminals that can't do
 // it, which paints garbage escape bytes across the screen.
 func TestParseSixelReply(t *testing.T) {
@@ -82,7 +82,7 @@ func TestParseCellSize(t *testing.T) {
 		{
 			// Terminals that answer 14t with the WINDOW size (padding included)
 			// make the division inexact. Trusting it inflates every cell and the
-			// cover spills out of its panel — seen in Konsole (MUS-29).
+			// cover spills out of its panel; seen in Konsole (MUS-29).
 			name: "inexact division is rejected, not rounded",
 			buf:  []byte("\x1b[4;806;404t\x1b[8;40;40t\x1b[?62;4c"),
 			w:    0, h: 0,
@@ -148,7 +148,7 @@ func TestParseCapsIncludesBg(t *testing.T) {
 
 // A sixel image has to be scaled against a known cell size to land on cell
 // boundaries. If the terminal advertises sixel but won't tell us its cell size,
-// we must NOT use sixel — a guessed size overflows the panel or under-fills it.
+// we must NOT use sixel; a guessed size overflows the panel or under-fills it.
 func TestParseCapsDisablesSixelWithoutCellSize(t *testing.T) {
 	withSize := parseCaps([]byte("\x1b[6;20;10t\x1b[?62;4;22c"))
 	if !withSize.Sixel || withSize.CellW != 10 || withSize.CellH != 20 {
@@ -180,7 +180,7 @@ func TestParseCapsKittyAndSixelIndependent(t *testing.T) {
 }
 
 // The probe must be side-effect-free and return false when stdout isn't a
-// terminal — which is the case under `go test` (output is captured). This
+// terminal: which is the case under `go test` (output is captured). This
 // guards the guarantee that tests and piped runs never touch the terminal.
 func TestDetectInertWhenNotTTY(t *testing.T) {
 	if term := os.Getenv("TERM"); term == "" {

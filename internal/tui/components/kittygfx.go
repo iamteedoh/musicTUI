@@ -11,14 +11,14 @@ import (
 	"strings"
 )
 
-// Kitty graphics protocol — Unicode placeholder rendering.
+// Kitty graphics protocol: Unicode placeholder rendering.
 //
 // The terminal stores the image (transmitted once as PNG over an APC escape),
 // and a "virtual placement" (U=1) binds it to a rectangle of rows×cols cells.
 // The TUI then simply prints placeholder characters (U+10EEEE) whose
 // foreground color encodes the image ID and whose combining diacritics encode
 // the cell's row/column. Because the image rides on ordinary text cells, the
-// Bubble Tea renderer can repaint, scroll, and diff freely — no cursor games.
+// Bubble Tea renderer can repaint, scroll, and diff freely; no cursor games.
 //
 // Supported by kitty and Ghostty (the only terminals implementing the
 // Unicode-placeholder part of the spec); everything else falls back to the
@@ -29,7 +29,7 @@ const placeholderRune = '\U0010EEEE'
 
 // rowColDiacritics is the ordered diacritic table from kitty's
 // rowcolumn-diacritics.txt: the Nth entry marks row/column N. The grid is
-// capped at len(rowColDiacritics) cells per axis (40 — far above the artwork
+// capped at len(rowColDiacritics) cells per axis (40; far above the artwork
 // panel's size).
 var rowColDiacritics = []rune{
 	0x0305, 0x030D, 0x030E, 0x0310, 0x0312, 0x033D, 0x033E, 0x033F,
@@ -74,15 +74,15 @@ type ArtworkStyle int
 
 const (
 	// StyleBlocks: quadrant block elements chosen by error minimization.
-	// The universal default — photographs read smoothest.
+	// The universal default: photographs read smoothest.
 	StyleBlocks ArtworkStyle = iota
-	// StyleBraille: colored braille over painted backgrounds — higher
+	// StyleBraille: colored braille over painted backgrounds; higher
 	// spatial detail, visible dot texture. Opt-in for those who prefer it.
 	StyleBraille
 	// StyleKitty: the actual image via kitty-graphics Unicode placeholders.
 	StyleKitty
 	// StyleSixel: the actual image via a sixel DCS payload. Real pixels for
-	// terminals that don't implement kitty graphics — Windows Terminal,
+	// terminals that don't implement kitty graphics; Windows Terminal,
 	// WezTerm, xterm, mintty, foot, Konsole (MUS-29).
 	StyleSixel
 	// StyleITerm2: the actual image via iTerm2's native OSC 1337 File=
@@ -111,19 +111,19 @@ func (s ArtworkStyle) String() string {
 // protocols, "blocks" and "braille" force the character-art styles.
 //
 // kittyProbe is the result of querying the terminal directly for kitty
-// graphics support (see internal/termcap). It is the authoritative signal —
+// graphics support (see internal/termcap). It is the authoritative signal;
 // env-var sniffing misidentifies Ghostty on Linux, which made pixel artwork
 // silently fall back to block art (MUS-20). The env heuristic below is kept
 // only as a fallback for when the probe couldn't run (e.g. not a TTY).
 func DetectArtworkStyle(kittyProbe, sixelProbe bool) ArtworkStyle {
 	style, reason := detectArtworkStyle(kittyProbe, sixelProbe)
-	artworkDebugf("style: %s — %s (probe kitty=%t sixel=%t; lipgloss profile=%s)",
+	artworkDebugf("style: %s (%s; probe kitty=%t sixel=%t; lipgloss profile=%s)",
 		style, reason, kittyProbe, sixelProbe, ColorProfileName())
 	return style
 }
 
 // detectArtworkStyle is DetectArtworkStyle's decision tree, with the reason
-// each branch was taken — that reason is exactly what an artwork bug report
+// each branch was taken: that reason is exactly what an artwork bug report
 // needs first, so the debug log records it.
 func detectArtworkStyle(kittyProbe, sixelProbe bool) (ArtworkStyle, string) {
 	switch strings.ToLower(os.Getenv("MUSICTUI_ARTWORK")) {
@@ -152,7 +152,7 @@ func detectArtworkStyle(kittyProbe, sixelProbe bool) (ArtworkStyle, string) {
 	if isITerm2() {
 		return StyleITerm2, "iTerm2 named itself"
 	}
-	// Authoritative: the terminal told us it supports kitty graphics — but only
+	// Authoritative: the terminal told us it supports kitty graphics; but only
 	// our renderer's dialect of it counts (see kittyPlaceholders).
 	if kittyProbe && kittyPlaceholders() {
 		return StyleKitty, "terminal answered the kitty graphics query"
@@ -175,7 +175,7 @@ func detectArtworkStyle(kittyProbe, sixelProbe bool) (ArtworkStyle, string) {
 		os.Getenv("GHOSTTY_RESOURCES_DIR") != "" {
 		return StyleKitty, "no probe answer; ghostty env heuristic"
 	}
-	return StyleBlocks, "no probe answer, no env match — universal fallback"
+	return StyleBlocks, "no probe answer, no env match; universal fallback"
 }
 
 // kittyPlaceholders reports whether the terminal can be expected to implement
@@ -186,11 +186,11 @@ func detectArtworkStyle(kittyProbe, sixelProbe bool) (ArtworkStyle, string) {
 // image transmission and answers a=q with ";OK", but has no placeholder
 // support: it gives the image an ordinary placement at the cursor. The result
 // is a crisp cover painted in the wrong place, orphaned there because nothing
-// owns those cells — and duplicated on every re-placement and resize (MUS-29).
+// owns those cells: and duplicated on every re-placement and resize (MUS-29).
 //
 // There is no capability query for placeholders, so the only signal is the
 // terminal naming itself. Konsole exports KONSOLE_VERSION; iTerm2 sets
-// TERM_PROGRAM (and is caught earlier by DetectArtworkStyle anyway — listed
+// TERM_PROGRAM (and is caught earlier by DetectArtworkStyle anyway; listed
 // here too so no future reordering can hand it placeholders). This is a
 // denylist rather than an allowlist on purpose: env sniffing misses Ghostty
 // on Linux, which is what made MUS-20 fall back to block art in the first
@@ -210,7 +210,7 @@ func kittyPlaceholders() bool {
 //
 // TERM_PROGRAM wins whenever it is set, and the two signals must NOT simply be
 // OR'd: LC_TERMINAL is an LC_* variable, so it is built to survive into child
-// processes — launch Ghostty from an iTerm2 shell and Ghostty inherits
+// processes: launch Ghostty from an iTerm2 shell and Ghostty inherits
 // LC_TERMINAL=iTerm2 forever. It sets TERM_PROGRAM=ghostty for its own shell
 // but cannot unset what it inherited, so an OR would hand Ghostty the iTerm2
 // protocol and blank its artwork panel. Whatever set TERM_PROGRAM is the
@@ -234,7 +234,7 @@ func kittyImageID(url string) uint32 {
 	return id
 }
 
-// kittyTxStats describes a transmit's actual size on the wire — for the
+// kittyTxStats describes a transmit's actual size on the wire; for the
 // artwork debug log and the probe, because a per-cover size or quota limit in
 // the terminal presents as "some albums render, some don't" (MUS-34).
 type kittyTxStats struct {
@@ -246,9 +246,9 @@ type kittyTxStats struct {
 // kittyTransmit encodes img as PNG and returns the chunked APC escape
 // sequence that stores it in the terminal under the given image id.
 //
-// quiet is the protocol's q key. The app renders with q=2 — suppress the OK
+// quiet is the protocol's q key. The app renders with q=2 (suppress the OK
 // and any ERROR response alike, because a reply would land in Bubble Tea's
-// input stream and be parsed as keystrokes — which means a terminal that
+// input stream and be parsed as keystrokes), which means a terminal that
 // rejects a cover rejects it silently (MUS-34). The artwork probe replays the
 // same transmit with quiet=0 (the key is omitted; verbose is the default)
 // outside Bubble Tea, precisely to hear that rejection.

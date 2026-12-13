@@ -406,7 +406,7 @@ function render(data) {
   volume.title = data.Volume + '%'
   seek.max = s?.MS || 1
   seek.disabled = !s?.MS || !data.Current
-  text('#duration', data.Live ? 'LIVE' : s?.MS ? fmt(s.MS) : '—')
+  text('#duration', data.Live ? 'LIVE' : s?.MS ? fmt(s.MS) : '0:00')
   $('[data-do=save]').disabled = Boolean(data.Broadcast)
   Scenes.playerVolume(data.Volume, Boolean(s?.Plex || data.Broadcast))
   Meters.update(data)
@@ -891,7 +891,7 @@ function page() {
       'Mariposa in visualizer': 'B',
       'Lyrics in visualizer': 'L',
       Quit: 'Ctrl Q',
-      'Choose a scene': '1 – 0',
+      'Choose a scene': '1 to 0',
       'Lyrics / retry': 'L / Ctrl R',
       'Time / line offsets': '[ ] / { }',
       'Reset lyrics timing': '\\',
@@ -946,7 +946,7 @@ function page() {
   const top = `<div class="toolbar"><h2 class="truncate">${esc(heading)}</h2><div class="spacer"></div>${tools}</div>`
   let nav = ''
   if (a.Total > rows.length || a.More)
-    nav = `<div class="toolbar">${a.Page ? action('before', 'chevron-left', 'Previous page') : ''}${a.Page + 1}–${a.Page + rows.length} of ${a.Total}${a.Page + rows.length < a.Total ? action('after', 'chevron-right', 'Next page') : a.More ? btn('more', 'Load more') : ''}</div>`
+    nav = `<div class="toolbar">${a.Page ? action('before', 'chevron-left', 'Previous page') : ''}${a.Page + 1} to ${a.Page + rows.length} of ${a.Total}${a.Page + rows.length < a.Total ? action('after', 'chevron-right', 'Next page') : a.More ? btn('more', 'Load more') : ''}</div>`
   const empty = a.Loading
     ? 'Loading…'
     : a.Error ||

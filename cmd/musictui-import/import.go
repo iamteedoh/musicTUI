@@ -16,7 +16,7 @@ func runImport(ctx context.Context, args []string) error {
 	source := fs.String("source", "youtube", "library source (youtube)")
 	dest := fs.String("dest", "spotify", "destination (spotify)")
 	includeLiked := fs.Bool("include-liked", false,
-		"include liked videos (off by default — YT Data API can't distinguish liked music from arbitrary liked videos)")
+		"include liked videos (off by default: YT Data API can't distinguish liked music from arbitrary liked videos)")
 	quiet := fs.Bool("quiet", false, "suppress per-track output (only show playlist summaries)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -67,7 +67,7 @@ func runImport(ctx context.Context, args []string) error {
 
 // render drains the event channel, printing human-readable progress.
 // Keeps per-track output on a single re-written line so the terminal
-// doesn't fill up with thousands of lines — unless --quiet is set,
+// doesn't fill up with thousands of lines; unless --quiet is set,
 // in which case only playlist-level events print.
 func render(events <-chan importer.Event, quiet bool) error {
 	var currentPlaylist string
@@ -83,21 +83,21 @@ func render(events <-chan importer.Event, quiet bool) error {
 			if ev.FilteredNonMusic > 0 {
 				extra = fmt.Sprintf(" (filtered %d non-music)", ev.FilteredNonMusic)
 			}
-			fmt.Printf("▸ %s — %d tracks%s\n", currentPlaylist, currentTotal, extra)
+			fmt.Printf("▸ %s (%d tracks%s)\n", currentPlaylist, currentTotal, extra)
 		case importer.EventPlaylistSkipped:
 			reason := ev.SkipReason
 			if ev.FilteredNonMusic > 0 && reason == "no music tracks (all filtered by category)" {
 				reason = fmt.Sprintf("%d non-music tracks", ev.FilteredNonMusic)
 			}
-			fmt.Printf("○ skipped %q — %s\n", ev.PlaylistName, reason)
+			fmt.Printf("○ skipped %q: %s\n", ev.PlaylistName, reason)
 		case importer.EventTrackMatched:
 			if !quiet {
-				fmt.Printf("\r  %d/%d  ✓ %s — %s  (%.2f)            ",
+				fmt.Printf("\r  %d/%d  ✓ %s by %s  (%.2f)            ",
 					ev.TrackIndex, currentTotal, truncate(ev.TrackTitle, 40), truncate(ev.TrackArtist, 20), ev.TrackConfidence)
 			}
 		case importer.EventTrackUnmatched:
 			if !quiet {
-				fmt.Printf("\r  %d/%d  ✗ %s — %s  (%s)            ",
+				fmt.Printf("\r  %d/%d  ✗ %s by %s  (%s)            ",
 					ev.TrackIndex, currentTotal, truncate(ev.TrackTitle, 40), truncate(ev.TrackArtist, 20), ev.TrackReason)
 			}
 		case importer.EventPlaylistDone:

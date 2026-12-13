@@ -6,9 +6,9 @@
 //   - /search limit is 10 for apps in Development Mode (Nov 2024
 //     change). Extended Quota Mode keeps 50. Defaulting to 10 keeps
 //     self-hosters on fresh apps working.
-//   - /playlists/{id}/items — not /tracks. Spotify renamed this Feb
+//   - /playlists/{id}/items: not /tracks. Spotify renamed this Feb
 //     2026. The old endpoint returns 403 even with correct scopes.
-//   - /me/playlists — not /users/{id}/playlists. Avoids path-encoding
+//   - /me/playlists: not /users/{id}/playlists. Avoids path-encoding
 //     edge cases with auto-generated user IDs.
 //   - add-tracks has a hard 100-URI per request limit.
 package spotify
@@ -83,9 +83,9 @@ func NewClient(tokenFn func(context.Context) (string, error)) *Client {
 
 // rateLimiter enforces two guarantees:
 //
-//  1. Proactive pacing — no more than one request every `minInterval`
+//  1. Proactive pacing: no more than one request every `minInterval`
 //     (stays safely under Dev Mode's per-app ~3 req/sec limit).
-//  2. Respect 429s globally — when any request hits 429, ALL pending
+//  2. Respect 429s globally: when any request hits 429, ALL pending
 //     and subsequent requests wait until Spotify's Retry-After
 //     expires. Without this, parallel callers (search + add tracks)
 //     would each hit 429 independently and multiply the total waits.
@@ -158,7 +158,7 @@ func (c *Client) Whoami(ctx context.Context) (User, error) {
 }
 
 // SearchTracks returns up to `limit` track candidates for `query`.
-// Errors bubble up — the importer records them as per-track errors
+// Errors bubble up: the importer records them as per-track errors
 // and moves on, so a single failed search doesn't abort the whole
 // import.
 func (c *Client) SearchTracks(ctx context.Context, query string, limit int) ([]match.Candidate, error) {
@@ -280,7 +280,7 @@ func (c *Client) AddTracks(ctx context.Context, playlistID string, uris []string
 		}
 		chunk := uris[i:end]
 		req := map[string]any{"uris": chunk}
-		// /items, not /tracks — see package doc.
+		// /items, not /tracks: see package doc.
 		if err := c.do(ctx, "POST", "/playlists/"+playlistID+"/items", nil, req, nil); err != nil {
 			return added, err
 		}
@@ -357,7 +357,7 @@ func (c *Client) do(
 			if wait <= 0 {
 				wait = time.Duration(1<<attempt) * time.Second
 			}
-			// Mark the limiter so every other request waits too —
+			// Mark the limiter so every other request waits too;
 			// no point the importer firing 20 parallel calls that
 			// all hit 429 while we're in a cooldown window.
 			c.limiter.BlockUntil(time.Now().Add(wait))
@@ -370,10 +370,10 @@ func (c *Client) do(
 				// Lead with the decision and keep it short: the TUI shows
 				// live errors on a single line, so the important part
 				// (skipped + how long Spotify wanted) must come first.
-				// The response body is just the 429 JSON — noise here.
+				// The response body is just the 429 JSON; noise here.
 				return &APIError{
 					Status: resp.StatusCode, Method: method, Path: path,
-					Body: fmt.Sprintf("rate-limited (retry-after %s) — track skipped, import continues", wait),
+					Body: fmt.Sprintf("rate-limited (retry-after %s); track skipped, import continues", wait),
 				}
 			}
 			continue

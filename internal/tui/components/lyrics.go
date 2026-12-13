@@ -227,7 +227,7 @@ func (l Lyrics) ViewAt(th theme.Theme, width, height int, positionMs, motionMs i
 			lipgloss.NewStyle().Foreground(th.FgDim).Italic(true).Render("Loading lyrics...")
 	}
 	if l.Error != "" {
-		// l.Error is already user-facing text (lyrics.UserMessage) — never a
+		// l.Error is already user-facing text (lyrics.UserMessage); never a
 		// raw Go error. The hint row advertises the banner's two keys, in
 		// the same style every other panel uses (MUS-33).
 		return lipgloss.NewStyle().Foreground(th.Error).Render(" ✗ "+l.Error) + "\n " +
@@ -297,13 +297,13 @@ func wordWeight(field string) int64 {
 		syllables = 1
 	}
 	// Trim silent trailing 'e' on multi-syllable English words (e.g., "love", "time").
-	if syllables > 1 && len(field) > 2 && strings.HasSuffix(strings.ToLower(strings.TrimRight(field, ",.?!…;:—-\"'")), "e") {
+	if syllables > 1 && len(field) > 2 && strings.HasSuffix(strings.ToLower(strings.TrimRight(field, ",.?!…;:\u2014-\"'")), "e") {
 		syllables--
 	}
 	w := int64(2 + syllables*4 + min(4, runes/3))
 	if strings.ContainsAny(field, ".?!…") {
 		w += 5
-	} else if strings.ContainsAny(field, ",;:—") {
+	} else if strings.ContainsAny(field, ",;:\u2014") {
 		w += 3
 	}
 	return w

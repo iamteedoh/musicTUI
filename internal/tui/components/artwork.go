@@ -39,7 +39,7 @@ type Artwork struct {
 
 	// Cursor-positioned image state, shared by the sixel and iTerm2 tiers.
 	// Unlike kitty, both paint the image at the cursor with nothing binding
-	// it to the frame, so they need the panel's absolute screen position —
+	// it to the frame, so they need the panel's absolute screen position;
 	// and sixel additionally the terminal's pixel-per-cell size (iTerm2's
 	// protocol is sized in cells and skips that requirement, MUS-30). Zero
 	// values mean "we weren't told", and the renderer falls back to blocks
@@ -60,7 +60,7 @@ type Artwork struct {
 	wantPxW, wantPxH   int
 
 	// The cursor-positioned payload and the screen rows it covers. The app
-	// redraws it whenever Bubble Tea rewrites any of those rows — which it does
+	// redraws it whenever Bubble Tea rewrites any of those rows; which it does
 	// whole-line, so a change in the left or center column erases the pixels
 	// sharing that line.
 	drawSeq  string
@@ -204,7 +204,7 @@ func (a *Artwork) NativeGraphics() bool {
 
 // UsesSixel reports whether the cover is painted as a sixel image, whose pixels
 // live outside the character grid and so need special care when the layout moves
-// (a full screen erase — some terminals never erase sixel pixels under text).
+// (a full screen erase: some terminals never erase sixel pixels under text).
 // Deliberately false for StyleITerm2: iTerm2 binds image slices to the cells
 // they cover, so overwriting the cells erases them and no erase is needed.
 func (a *Artwork) UsesSixel() bool {
@@ -226,7 +226,7 @@ type SixelWork struct {
 
 // PendingSixel reports the encode the panel is waiting on, if any.
 //
-// Encoding costs tens of milliseconds — far too long for View, which runs on
+// Encoding costs tens of milliseconds; far too long for View, which runs on
 // the event loop. The app performs it in a command and returns the payload via
 // SetSixelPayload. Until then the panel shows blank cells rather than freezing
 // the app, and a resize that supersedes the request simply changes what's
@@ -250,7 +250,7 @@ func (a *Artwork) PendingSixel() (SixelWork, bool) {
 }
 
 // SetSixelPayload installs an encoded cover. A payload whose geometry no longer
-// matches what the panel wants — the window was resized while it encoded — is
+// matches what the panel wants (the window was resized while it encoded) is
 // dropped, and the next frame asks again. Reports whether it was accepted.
 func (a *Artwork) SetSixelPayload(url string, cols, rows int, payload string) bool {
 	a.mu.Lock()
@@ -262,7 +262,7 @@ func (a *Artwork) SetSixelPayload(url string, cols, rows int, payload string) bo
 	return true
 }
 
-// EncodeSixel renders w to its wire format — a sixel DCS, or an iTerm2 OSC
+// EncodeSixel renders w to its wire format; a sixel DCS, or an iTerm2 OSC
 // 1337 File= when w.Style says so. Safe to call off the event loop: it
 // touches nothing on the Artwork.
 func EncodeSixel(w SixelWork) (string, error) {
@@ -276,7 +276,7 @@ func EncodeSixel(w SixelWork) (string, error) {
 // 1-based screen rows it covers. Empty when nothing is drawn with sixel.
 //
 // Bubble Tea's line diff rewrites a whole line whenever any column on it
-// changes, which erases pixels sharing that line — so the app repaints the
+// changes, which erases pixels sharing that line; so the app repaints the
 // image whenever one of these rows is rewritten.
 func (a *Artwork) SixelDraw() (seq string, row, rows int) {
 	a.mu.RLock()
@@ -289,7 +289,7 @@ func (a *Artwork) clearSixelDraw() {
 	a.drawSeq, a.drawRow, a.drawRows = "", 0, 0
 }
 
-// TakeOOB drains the queued graphics escapes — kitty protocol payloads or a
+// TakeOOB drains the queued graphics escapes; kitty protocol payloads or a
 // cursor-positioned sixel image. The app layer writes them directly to the
 // terminal (out of band of Bubble Tea's renderer): they carry image data, not
 // visible text, so they must not be diffed, cached, or truncated like view
@@ -427,7 +427,7 @@ func (a *Artwork) renderPlaceholders(width, height int) string {
 		if err != nil {
 			// The "chunky block art" half of MUS-34: nothing reaches the
 			// terminal, the panel deliberately falls back to character art.
-			artworkDebugf("kitty: png encode FAILED for %s — falling back to block art: %v", a.imageURL, err)
+			artworkDebugf("kitty: png encode FAILED for %s; falling back to block art: %v", a.imageURL, err)
 			return a.renderBlocks(width, height)
 		}
 		artworkDebugf("kitty: transmit id=%d src=%dx%d grid=%dx%d png=%dB b64=%d chunks=%d url=%s",
@@ -469,7 +469,7 @@ func (a *Artwork) renderPlaceholders(width, height int) string {
 // The payload is memoized on (image, grid size) because encoding a cover costs
 // milliseconds, but it is re-queued on EVERY call. A call means the artwork
 // panel is being re-rendered, which means Bubble Tea is about to repaint those
-// cells and wipe the pixels — so the image has to be drawn again behind it. On
+// cells and wipe the pixels; so the image has to be drawn again behind it. On
 // a view-cache hit this function never runs and the pixels simply persist.
 //
 // Falls back to blocks whenever we lack something we'd otherwise have to guess:
@@ -520,7 +520,7 @@ func (a *Artwork) renderSixel(width, height int) string {
 	}
 
 	// Record what the panel needs. Encoding a cover costs ~40ms, and View runs
-	// on Bubble Tea's event loop — doing it here froze the whole app for a
+	// on Bubble Tea's event loop; doing it here froze the whole app for a
 	// frame, and a resize drag (one geometry per pixel of travel) jammed the
 	// loop solid. The app layer encodes asynchronously and hands the payload
 	// back via SetSixelPayload (MUS-29).
@@ -545,8 +545,8 @@ func (a *Artwork) renderSixel(width, height int) string {
 // protocol, and returns the blank cells the image sits on. Caller must hold
 // a.mu.
 //
-// Same contract as renderSixel — the payload is encoded off the event loop
-// (PendingSixel/SetSixelPayload) and the draw republished on every call — but
+// Same contract as renderSixel: the payload is encoded off the event loop
+// (PendingSixel/SetSixelPayload) and the draw republished on every call, but
 // the geometry differs: the protocol is sized in character cells, so the cover
 // is fitted with the 1-wide × 2-tall cell assumption every character renderer
 // uses, and the terminal's pixel cell size is not needed at all. That is the
@@ -571,7 +571,7 @@ func (a *Artwork) renderITerm2(width, height int) string {
 	}
 
 	// Fit the cover into the panel treating cells as 1×2 units, exactly like
-	// renderPlaceholders — iTerm2 then scales the image to that cell box.
+	// renderPlaceholders: iTerm2 then scales the image to that cell box.
 	scale := float64(srcW) / float64(charW)
 	if s := float64(srcH) / float64(charH*2); s > scale {
 		scale = s
@@ -596,7 +596,7 @@ func (a *Artwork) renderITerm2(width, height int) string {
 
 	// Record what the panel needs; the app layer encodes it asynchronously
 	// (PNG + base64 of a full cover is the same "tens of milliseconds" class
-	// as a sixel encode — too slow for View, which runs on the event loop).
+	// as a sixel encode: too slow for View, which runs on the event loop).
 	a.wantURL, a.wantCols, a.wantRows = a.imageURL, cellsW, cellsH
 	a.wantPxW, a.wantPxH = 0, 0 // cell-sized protocol; pixels unused
 
@@ -606,7 +606,7 @@ func (a *Artwork) renderITerm2(width, height int) string {
 	}
 
 	// Publish the draw for the app layer, which decides when the pixels need
-	// repainting — the same clobber-repaint dance as sixel.
+	// repainting: the same clobber-repaint dance as sixel.
 	a.drawSeq = sixelAt(a.originRow+topPad, a.originCol+leftPad, a.sixelPayload)
 	a.drawRow = a.originRow + topPad
 	a.drawRows = cellsH
@@ -615,7 +615,7 @@ func (a *Artwork) renderITerm2(width, height int) string {
 }
 
 // blankRows are the cells beneath the pixels. Identical every frame, so once
-// painted Bubble Tea's line diff leaves them — and the image — alone.
+// painted Bubble Tea's line diff leaves them (and the image) alone.
 func blankRows(topPad, leftPad, cellsW, cellsH int) string {
 	rows := make([]string, 0, topPad+cellsH)
 	for i := 0; i < topPad; i++ {
@@ -633,7 +633,7 @@ func blankRows(topPad, leftPad, cellsW, cellsH int) string {
 // same spatial detail as the original dot-matrix renderer). The eight
 // subpixels are split into bright/dark clusters by luminance; the braille
 // glyph paints the bright cluster in the foreground color while the
-// BACKGROUND color carries the dark cluster — so, unlike the original
+// BACKGROUND color carries the dark cluster; so, unlike the original
 // braille renderer, dark regions are solid color rather than holes, and
 // each cell shows two true colors instead of one. Near-uniform cells render
 // as a full block (█) to avoid dot texture in flat areas. Downscaling
@@ -647,7 +647,7 @@ func (a *Artwork) renderBraille(width, height int) string {
 	}
 
 	// Terminal cells are ~1:2 (w:h). In "units" where a cell is 1 wide ×
-	// 2 tall, braille subpixels (2×4 per cell) are 0.5 × 0.5 units — square,
+	// 2 tall, braille subpixels (2×4 per cell) are 0.5 × 0.5 units; square,
 	// so the cover keeps its aspect ratio.
 	charW := width - 2
 	charH := height
@@ -748,7 +748,7 @@ func (a *Artwork) renderBraille(width, height int) string {
 			avg := rgbColor{uint8(allSum[0] / 8), uint8(allSum[1] / 8), uint8(allSum[2] / 8)}
 
 			// Near-uniform cell: a solid block in the average color reads
-			// cleaner than dots — and skips clustering entirely.
+			// cleaner than dots: and skips clustering entirely.
 			if maxL-minL < 10 {
 				line.WriteString(styleFor(avg, avg).Render("█"))
 				continue
@@ -775,7 +775,7 @@ func (a *Artwork) renderBraille(width, height int) string {
 				}
 			}
 			// Floating-point guard: with near-equal values the mean can land
-			// a hair above every sample (1 ULP), leaving a cluster empty —
+			// a hair above every sample (1 ULP), leaving a cluster empty;
 			// this was an integer divide-by-zero panic on resize. Render the
 			// cell solid instead.
 			if fgN == 0 || bgN == 0 {
@@ -881,8 +881,8 @@ func (a *Artwork) renderBlocks(width, height int) string {
 			var bestFg, bestBg rgbColor
 			// Masks 8..15 cover every partition once (lower masks are the
 			// same split with fg/bg swapped, i.e. the complementary glyph).
-			// Iterate from 15 down so error ties — flat cells tie at zero
-			// across all partitions — resolve to the solid block.
+			// Iterate from 15 down so error ties (flat cells tie at zero
+			// across all partitions) resolve to the solid block.
 			for mask := 15; mask >= 8; mask-- {
 				var fgSum, bgSum [3]float64
 				var fgN, bgN float64
@@ -926,7 +926,7 @@ func (a *Artwork) renderBlocks(width, height int) string {
 }
 
 // boxScale downscales img to dstW×dstH by averaging every source pixel that
-// falls in each target cell (box filter) — smooth and free of the aliasing a
+// falls in each target cell (box filter); smooth and free of the aliasing a
 // single-sample (nearest-neighbor) scale produces.
 func boxScale(img image.Image, dstW, dstH int) [][]rgbColor {
 	bounds := img.Bounds()

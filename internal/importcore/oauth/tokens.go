@@ -51,13 +51,13 @@ func (m *GoogleTokenManager) AccessToken(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if tok == nil {
-		return "", fmt.Errorf("no youtube token — run auth")
+		return "", fmt.Errorf("no youtube token; run auth")
 	}
 	if !isExpiring(tok.ExpiresAt) {
 		return tok.AccessToken, nil
 	}
 	if tok.RefreshToken == "" {
-		return "", fmt.Errorf("youtube token expired and no refresh_token — re-auth required")
+		return "", fmt.Errorf("youtube token expired and no refresh_token; re-auth required")
 	}
 	refreshed, err := GoogleRefresh(ctx, m.Config, tok.RefreshToken)
 	if err != nil {
@@ -87,7 +87,7 @@ type SpotifyTokenManager struct {
 }
 
 // AccessToken returns a live Spotify access token, refreshing if
-// needed. Spotify sometimes rotates the refresh_token — we persist
+// needed. Spotify sometimes rotates the refresh_token; we persist
 // it when that happens.
 func (m *SpotifyTokenManager) AccessToken(ctx context.Context) (string, error) {
 	m.mu.Lock()
@@ -97,13 +97,13 @@ func (m *SpotifyTokenManager) AccessToken(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if tok == nil {
-		return "", fmt.Errorf("no spotify token — run auth")
+		return "", fmt.Errorf("no spotify token; run auth")
 	}
 	if !isExpiring(tok.ExpiresAt) {
 		return tok.AccessToken, nil
 	}
 	if tok.RefreshToken == "" {
-		return "", fmt.Errorf("spotify token expired and no refresh_token — re-auth required")
+		return "", fmt.Errorf("spotify token expired and no refresh_token; re-auth required")
 	}
 	refreshed, err := SpotifyRefresh(ctx, m.Config, tok.RefreshToken)
 	if err != nil {
@@ -127,7 +127,7 @@ func (m *SpotifyTokenManager) AccessToken(ctx context.Context) (string, error) {
 
 func isExpiring(expiresAt time.Time) bool {
 	if expiresAt.IsZero() {
-		return false // no expiry info — assume valid
+		return false // no expiry info: assume valid
 	}
 	return expiresAt.Before(time.Now().UTC().Add(time.Duration(skewSeconds) * time.Second))
 }

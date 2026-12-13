@@ -9,7 +9,7 @@ import (
 	"github.com/mattn/go-sixel"
 )
 
-// Sixel graphics — real pixels for terminals that don't speak kitty.
+// Sixel graphics: real pixels for terminals that don't speak kitty.
 //
 // Unlike the kitty protocol there are no Unicode placeholders: a sixel image
 // is painted at the cursor and occupies screen cells directly, with no text
@@ -50,7 +50,7 @@ func sixelEncode(img image.Image, pxW, pxH int) (string, error) {
 	enc.Dither = true
 	// Sixel paints in bands of six pixel rows. When the height isn't a multiple
 	// of six the last band still covers all six, and with P2=0 the terminal
-	// fills the leftover rows with the background color — a dark stripe along
+	// fills the leftover rows with the background color; a dark stripe along
 	// the bottom edge of every cover (MUS-29). P2=1 leaves untouched pixels
 	// alone instead. Every pixel of an opaque cover is still painted.
 	enc.Transparent = true

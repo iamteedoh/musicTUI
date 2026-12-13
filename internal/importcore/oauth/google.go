@@ -16,7 +16,7 @@ const (
 	googleTokenURL = "https://oauth2.googleapis.com/token"
 
 	// Scope needed to read a user's YT library via YT Data API v3.
-	// youtube.readonly is a *sensitive* scope — but we're using the
+	// youtube.readonly is a *sensitive* scope; but we're using the
 	// "user brings their own OAuth app" model, so each user is the
 	// sole test user of their own app and no OAuth consent screen
 	// verification is needed.

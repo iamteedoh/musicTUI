@@ -24,7 +24,7 @@ func fakeClock(step time.Duration) func() time.Time {
 	}
 }
 
-// The rendered frame must always be exactly the requested number of rows —
+// The rendered frame must always be exactly the requested number of rows;
 // the panel layout stacks sections by line count, so an off-by-one here
 // shifts every section below the visualizer.
 func TestMiniVizRendersRequestedHeight(t *testing.T) {

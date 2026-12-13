@@ -14,7 +14,7 @@ func TestConfirmModalWrapsAndCentersLegend(t *testing.T) {
 	th := theme.FromName("")
 	var m Modal
 	msg := "Remove them from your library? These will be unfollowed " +
-		"(not deleted). A backup is saved first — press R afterwards to " +
+		"(not deleted). A backup is saved first; press R afterwards to " +
 		"restore, or use Spotify's 90-day recovery page."
 	m.ShowConfirm("Remove Empty Playlists", msg, ActionDeleteEmptyPlaylists, "")
 
@@ -41,7 +41,7 @@ func TestConfirmModalWrapsAndCentersLegend(t *testing.T) {
 		t.Fatal("legend row (y: yes … Esc: cancel) not found in modal render")
 	}
 	// Strip only the border glyphs (not spaces), then require several leading
-	// spaces before the keys — more than the box's single-space padding, which
+	// spaces before the keys: more than the box's single-space padding, which
 	// is what distinguishes a centered legend from a left-aligned one.
 	inner := strings.TrimLeft(legend, "│╭╮╰╯─")
 	if leadSpaces := len(inner) - len(strings.TrimLeft(inner, " ")); leadSpaces < 3 {

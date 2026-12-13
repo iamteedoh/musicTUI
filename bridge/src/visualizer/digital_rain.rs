@@ -85,7 +85,7 @@ impl Visualizer for DigitalRain {
             *level += (target - *level) * rate;
         }
 
-        // Spawn drops per frequency band — columns map to bands
+        // Spawn drops per frequency band (columns map to bands)
         // Use 200 as max column range; render clips to actual area
         let w = 200.0f64;
         for band in 0..NUM_FREQ_BANDS {

@@ -53,7 +53,7 @@ const Meters = (() => {
     const energy = Math.min(1, data?.Energy || 0)
     const energyText = Math.round(energy * 100) + '%'
     if (energyOut.textContent !== energyText) energyOut.textContent = energyText
-    const bpmText = data?.BPM ? String(Math.round(data.BPM)) : '—'
+    const bpmText = data?.BPM ? String(Math.round(data.BPM)) : '0'
     if (rateOut.textContent !== bpmText) rateOut.textContent = bpmText
     if (data) {
       trace.copyWithin(0, 1)
@@ -89,7 +89,7 @@ const Meters = (() => {
     tick(ms) {
       if (!enabled || !root.clientWidth) return
       const total = listened + (since == null ? 0 : performance.now() - since)
-      const rem = queue ? durationText(Math.max(0, queue - ms)) : '—'
+      const rem = queue ? durationText(Math.max(0, queue - ms)) : '0:00'
       if (remainingOut.textContent !== rem) remainingOut.textContent = rem
       const ses = durationText(total)
       if (sessionOut.textContent !== ses) sessionOut.textContent = ses

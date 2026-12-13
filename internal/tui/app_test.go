@@ -35,7 +35,7 @@ func TestMain(m *testing.M) {
 // A playlist re-fetch (which always restarts at offset 0, e.g. after a
 // stale-token re-auth) must REPLACE the in-memory list, not append a second
 // copy of every playlist. The append-only bug doubled the list and tripped a
-// false "duplicate playlists" prompt mid-playback — MUS-13.
+// false "duplicate playlists" prompt mid-playback (MUS-13).
 func TestPlaylistsRefetchReplacesNotAppends(t *testing.T) {
 	app := NewApp(config.Config{}, "", "test")
 	pls := []model.Playlist{{Name: "Alpha"}, {Name: "Beta"}, {Name: "Gamma"}}
@@ -86,7 +86,7 @@ func TestImportErrorScreenReconnectKey(t *testing.T) {
 	app = m.(App)
 
 	if app.queue.Repeat != repeatBefore {
-		t.Fatal("r on the Import error screen cycled repeat mode — the playback switch swallowed it again")
+		t.Fatal("r on the Import error screen cycled repeat mode: the playback switch swallowed it again")
 	}
 	if app.importv.Stage != components.ImportStageAwaitingAuth {
 		t.Fatalf("r did not enter the reconnect flow: stage = %v", app.importv.Stage)
@@ -102,7 +102,7 @@ func TestImportErrorScreenReconnectKey(t *testing.T) {
 // Char, so they arrive as Runes: []rune{0}. Those NULs used to be inserted
 // verbatim into the onboarding field: pressing Ctrl to paste a Client ID
 // prefixed it with U+0000, which survived strings.TrimSpace, so Spotify
-// answered "Invalid client id" — MUS-23.
+// answered "Invalid client id" (MUS-23).
 func TestOnboardClientIDIgnoresWindowsModifierKeyRunes(t *testing.T) {
 	app := NewApp(config.Config{}, "", "test")
 	app.onboard.StartAtClientID("")
@@ -122,7 +122,7 @@ func TestOnboardClientIDIgnoresWindowsModifierKeyRunes(t *testing.T) {
 	}
 
 	if got := app.onboard.ClientID(); got != "a1b2" {
-		t.Fatalf("ClientID() = %q, want %q — a modifier key-down leaked into the field", got, "a1b2")
+		t.Fatalf("ClientID() = %q, want %q; a modifier key-down leaked into the field", got, "a1b2")
 	}
 	if !app.onboard.OnFinalStep() {
 		t.Fatal("a modifier key-down navigated away from the Client ID step")
@@ -130,7 +130,7 @@ func TestOnboardClientIDIgnoresWindowsModifierKeyRunes(t *testing.T) {
 }
 
 // 'h' is vim-style "back" on the wizard's informational steps, but the final
-// step is a text field — there it must type, not navigate.
+// step is a text field; there it must type, not navigate.
 func TestOnboardFinalStepTypesHInsteadOfNavigatingBack(t *testing.T) {
 	app := NewApp(config.Config{}, "", "test")
 	app.onboard.StartAtClientID("")
@@ -245,7 +245,7 @@ func fakeSixelArtwork(app *App) {
 
 // Bubble Tea rewrites a whole line when ANY column on it changes, and
 // JoinHorizontal merges the three columns into one line. So a changing center
-// column erases the sixel pixels sharing that line — the cover appears sliced in
+// column erases the sixel pixels sharing that line; the cover appears sliced in
 // half. The image must be repainted whenever a row it occupies is rewritten, and
 // must NOT be repainted when nothing on those rows changed, or the whole payload
 // would go to the terminal 60x/second (MUS-29).
@@ -347,7 +347,7 @@ func TestSixelRepaintsOnlyWhenItsRowsChange(t *testing.T) {
 // Resizing moves the artwork panel, so the cover is repainted at new
 // coordinates. Konsole does not erase sixel pixels when text is written over
 // them, so the old copy stays where it was and bleeds through the tracklist.
-// Only an explicit screen erase clears it — and only sixel needs that, so
+// Only an explicit screen erase clears it; and only sixel needs that, so
 // character-art terminals must not eat a clear-and-full-repaint on every drag
 // of the window edge (MUS-29).
 func TestResizeClearsScreenOnlyForSixel(t *testing.T) {
@@ -408,7 +408,7 @@ func TestResizeClearsScreenOnlyForSixel(t *testing.T) {
 }
 
 // Encoding a cover costs tens of milliseconds. Doing it in View froze the event
-// loop for a frame, and a resize drag — one geometry per pixel of travel —
+// loop for a frame, and a resize drag (one geometry per pixel of travel)
 // jammed it solid: the artwork vanished, "Loading..." stuck, the terminal was
 // flooded with 62KB payloads. It must happen in a command instead (MUS-29).
 func TestSixelEncodeHappensOffTheEventLoop(t *testing.T) {
@@ -537,7 +537,7 @@ func TestSettingsThemeCyclingAppliesAndPersists(t *testing.T) {
 		t.Fatalf("theme not applied live: active %q, want %q", app.theme.Name, want)
 	}
 	if got := config.Load().Theme; got != last {
-		t.Fatalf("persisted theme %q, want %q — the choice must survive a restart", got, last)
+		t.Fatalf("persisted theme %q, want %q: the choice must survive a restart", got, last)
 	}
 
 	// The boolean row still flips with the same keys.
@@ -552,11 +552,11 @@ func TestSettingsThemeCyclingAppliesAndPersists(t *testing.T) {
 
 // The Settings panel owns l/←/→ while focused (they change values there);
 // everywhere else the global bindings keep them: l toggles lyrics, arrows
-// switch panels. Both directions of that contract are load-bearing — the
+// switch panels. Both directions of that contract are load-bearing; the
 // global handlers run first and used to swallow the keys before Settings
 // ever saw them.
 // A failed lyrics fetch must reach the panel as short plain-language text
-// with retry/dismiss affordances — not a raw Go error in the status line,
+// with retry/dismiss affordances: not a raw Go error in the status line,
 // and not a "Loading lyrics..." that never resolves (MUS-33).
 func TestLyricsErrorIsPanelOnlyAndScopedToTrack(t *testing.T) {
 	app := NewApp(config.Config{}, "", "test")
@@ -595,8 +595,8 @@ func TestLyricsErrorIsPanelOnlyAndScopedToTrack(t *testing.T) {
 }
 
 // The error banner owns exactly ctrl+r (retry) and esc (dismiss) while
-// visible. The playback letters must keep working — the global key switch
-// has swallowed view keys twice before (MUS-12, MUS-32) — and a banner that
+// visible. The playback letters must keep working (the global key switch
+// has swallowed view keys twice before: MUS-12, MUS-32), and a banner that
 // isn't rendered must not eat esc.
 func TestLyricsErrorBannerKeys(t *testing.T) {
 	app := NewApp(config.Config{}, "", "test")
@@ -607,7 +607,7 @@ func TestLyricsErrorBannerKeys(t *testing.T) {
 	app.lyrics.Error = "Couldn't reach the lyrics service"
 	app.view = model.ViewHome // inline lyrics panel is visible (showLyrics defaults on)
 
-	// r while the banner is up still cycles repeat — not stolen for retry.
+	// r while the banner is up still cycles repeat; not stolen for retry.
 	repeatBefore := app.queue.Repeat
 	m, _ := app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
 	app = m.(App)
@@ -619,7 +619,7 @@ func TestLyricsErrorBannerKeys(t *testing.T) {
 	m, cmd := app.Update(tea.KeyMsg{Type: tea.KeyCtrlR})
 	app = m.(App)
 	if app.lyrics.Error != "" || !app.lyrics.Loading {
-		t.Fatalf("ctrl+r: Error = %q, Loading = %v — want cleared and loading", app.lyrics.Error, app.lyrics.Loading)
+		t.Fatalf("ctrl+r: Error = %q, Loading = %v: want cleared and loading", app.lyrics.Error, app.lyrics.Loading)
 	}
 	if cmd == nil {
 		t.Fatal("ctrl+r did not return a refetch command")
@@ -682,7 +682,7 @@ func TestSettingsKeysDoNotLeakToGlobalBindings(t *testing.T) {
 	m, _ := app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}})
 	app = m.(App)
 	if app.showLyrics != lyricsBefore {
-		t.Fatal("l inside Settings toggled lyrics — the global binding swallowed it")
+		t.Fatal("l inside Settings toggled lyrics: the global binding swallowed it")
 	}
 	if app.config.Theme != theme.AllThemes[0] {
 		t.Fatalf("l inside Settings should cycle the theme, config = %q", app.config.Theme)

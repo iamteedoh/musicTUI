@@ -8,4 +8,4 @@ contact_links:
     about: Ask usage questions or get help in GitHub Discussions.
   - name: Security Vulnerability
     url: https://github.com/iamteedoh/musicTUI/security/advisories/new
-    about: Report security vulnerabilities privately — never open a public issue.
+    about: Report security vulnerabilities privately; never open a public issue.

@@ -183,7 +183,7 @@ func (c *Client) DeletePlaylist(ctx context.Context, playlistID string) error {
 // FollowPlaylist re-adds a playlist to the current user's library by ID.
 // Because DeletePlaylist only unfollows (Spotify never hard-deletes a playlist
 // object), re-following by the same ID fully restores a previously removed
-// playlist with all of its tracks intact — this is the primary recovery path.
+// playlist with all of its tracks intact; this is the primary recovery path.
 func (c *Client) FollowPlaylist(ctx context.Context, playlistID string) error {
 	url := fmt.Sprintf("%s/playlists/%s/followers", c.baseURL, playlistID)
 	return c.apiPut(ctx, url, map[string]any{"public": false})
@@ -210,8 +210,8 @@ func (c *Client) RemoveTracksFromPlaylist(ctx context.Context, playlistID string
 // ErrAppOwnerNotPremium indicates Spotify rejected the request because the
 // Spotify Developer app behind the configured client_id is owned by an account
 // without an active Premium subscription. Spotify gates the *entire* Web API
-// (even GET /me) on the app *owner's* subscription tier — not the logged-in
-// user's — so login succeeds but the first API call returns HTTP 403 with the
+// (even GET /me) on the app *owner's* subscription tier (not the logged-in
+// user's), so login succeeds but the first API call returns HTTP 403 with the
 // body "Active premium subscription required for the owner of the app". The fix
 // is to ensure the dashboard app's owner has Premium, or to delete and recreate
 // the app under a Premium account and update client_id.

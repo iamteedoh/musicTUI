@@ -163,7 +163,7 @@ func TestPickRejectsWrongArtistCover(t *testing.T) {
 	}
 	res := Pick(src, []Candidate{cover})
 	if res.Candidate != nil {
-		t.Fatalf("wrong-artist cover was accepted (confidence %v) — this corrupts imports", res.Confidence)
+		t.Fatalf("wrong-artist cover was accepted (confidence %v); this corrupts imports", res.Confidence)
 	}
 }
 
@@ -216,7 +216,7 @@ func TestArtistOverlapLeniency(t *testing.T) {
 	}
 }
 
-// A source with NO artist info can still match on title alone — the
+// A source with NO artist info can still match on title alone; the
 // wrong-artist gate only applies when both sides carry artists.
 func TestPickTitleOnlyWhenSourceHasNoArtist(t *testing.T) {
 	src := Track{Title: "Bohemian Rhapsody"}

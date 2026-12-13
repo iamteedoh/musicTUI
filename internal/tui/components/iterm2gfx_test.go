@@ -36,7 +36,7 @@ func TestITerm2EncodeRoundTrip(t *testing.T) {
 	args := payload[len(prefix):colon]
 
 	// inline=1 displays instead of downloading; width/height are in CELLS
-	// (that is the point of this tier — no pixel cell size needed);
+	// (that is the point of this tier: no pixel cell size needed);
 	// preserveAspectRatio=0 fills the box we already fitted to the image;
 	// doNotMoveCursor=1 keeps the renderer's cursor untouched.
 	for _, wantArg := range []string{
@@ -59,7 +59,7 @@ func TestITerm2EncodeRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode our own JPEG: %v", err)
 	}
-	// The full-resolution image is sent — iTerm2 does the scaling (like the
+	// The full-resolution image is sent; iTerm2 does the scaling (like the
 	// kitty tier), so retina displays get every pixel we have.
 	if b := img.Bounds(); b.Dx() != 64 || b.Dy() != 48 {
 		t.Fatalf("decoded size = %dx%d, want the 64x48 source", b.Dx(), b.Dy())
@@ -97,7 +97,7 @@ func photoImage(w, h int) image.Image {
 }
 
 // The payload budget IS the feature. iTerm2's protocol has no image id, so the
-// whole cover is re-sent on every repaint — and Bubble Tea forces one whenever
+// whole cover is re-sent on every repaint; and Bubble Tea forces one whenever
 // it rewrites a line the image shares, which the lyrics do every time the
 // highlight advances. At ~1 MB (a full-resolution PNG, the first cut of this
 // tier) iTerm2 reads the payload in chunks and refreshes between them, so the
@@ -105,7 +105,7 @@ func photoImage(w, h int) image.Image {
 // per-repaint payload, and the blink goes away (MUS-30).
 //
 // The ceiling is what guards that: it is far above JPEG's real cost (~45 KB
-// for a 640×640 cover) and far below PNG's, so it cannot fail by accident —
+// for a 640×640 cover) and far below PNG's, so it cannot fail by accident;
 // only by someone reaching for a lossless encoder again.
 func TestITerm2PayloadStaysSmallEnoughNotToFlicker(t *testing.T) {
 	// Spotify's largest cover art, which is what mapping.go asks for.
@@ -115,7 +115,7 @@ func TestITerm2PayloadStaysSmallEnoughNotToFlicker(t *testing.T) {
 	}
 	const budget = 150 << 10
 	if len(payload) > budget {
-		t.Fatalf("a 640x640 cover encodes to %d KB, over the %d KB per-repaint budget — "+
+		t.Fatalf("a 640x640 cover encodes to %d KB, over the %d KB per-repaint budget; "+
 			"the artwork will blink whenever a lyric advances (MUS-30)",
 			len(payload)>>10, budget>>10)
 	}
@@ -168,7 +168,7 @@ func primeITerm2(t *testing.T, a *Artwork, w, h int) {
 }
 
 // Guessing the origin would paint the cover over some other panel, so it must
-// degrade to character art — but a missing CELL SIZE must not: not needing
+// degrade to character art: but a missing CELL SIZE must not: not needing
 // one is the reason this tier exists (MUS-30).
 func TestRenderITerm2FallsBackOnlyWithoutOrigin(t *testing.T) {
 	a := newITerm2Artwork(0, 0)
@@ -249,12 +249,12 @@ func TestRenderITerm2EmitsPositionedPayload(t *testing.T) {
 		t.Fatalf("blank row is %d cells wide, want %d", got, leftPad+cellsW)
 	}
 	if strings.TrimSpace(imgLines[0]) != "" {
-		t.Fatal("image rows must be blank — any glyph would overwrite the pixels")
+		t.Fatal("image rows must be blank: any glyph would overwrite the pixels")
 	}
 }
 
 // A cover that is no longer on screen must not keep being repainted over the
-// "Loading..." / "♫" placeholder that replaced it — through View, which also
+// "Loading..." / "♫" placeholder that replaced it; through View, which also
 // exercises the StyleITerm2 wiring in the style switch.
 func TestITerm2DrawClearedWhenNoCover(t *testing.T) {
 	a := newITerm2Artwork(61, 8)

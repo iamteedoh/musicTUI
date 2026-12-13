@@ -70,18 +70,18 @@ type Engine struct {
 	plex            bool
 	mu              sync.Mutex
 
-	// Debug log — captures stderr lines (librespot logs + non-spectrum JSON
+	// Debug log: captures stderr lines (librespot logs + non-spectrum JSON
 	// events). Helps diagnose platform-specific audio/auth issues that would
 	// otherwise be invisible behind the alt-screen TUI. Size-capped so a
 	// misbehaving track (e.g. symphonia spamming decode warnings) can't grow
-	// the file without bound — see writeLog. Only touched by readEvents'
+	// the file without bound: see writeLog. Only touched by readEvents'
 	// goroutine, so logBytes/logCapped need no locking.
 	logFile   *os.File
 	logBytes  int64
 	logCapped bool
 
 	// Spectrum analysis. Spectrum is populated from the Rust bridge's FFT
-	// thread via the "spectrum" events in readEvents — there is no Go-side FFT.
+	// thread via the "spectrum" events in readEvents; there is no Go-side FFT.
 	Spectrum *SharedSpectrum
 }
 
@@ -95,7 +95,7 @@ func LogPath() string {
 }
 
 // NewEngine creates a new audio engine. The bridge subprocess is NOT started
-// until the first PlayTrack call — this avoids interfering with the terminal.
+// until the first PlayTrack call; this avoids interfering with the terminal.
 func NewEngine(bridgePath, token string) *Engine {
 	spectrum := NewSharedSpectrum()
 	e := &Engine{
@@ -122,7 +122,7 @@ func (e *Engine) ensureBridge() error {
 			// Truncate on first open so each run starts with a clean slate.
 			f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 			if err == nil {
-				fmt.Fprintf(f, "=== musicTUI bridge log — %s ===\n", time.Now().Format(time.RFC3339))
+				fmt.Fprintf(f, "=== musicTUI bridge log (%s) ===\n", time.Now().Format(time.RFC3339))
 				e.logFile = f
 			}
 		}
@@ -195,7 +195,7 @@ func (e *Engine) writeLog(line string) {
 	n, _ := fmt.Fprintln(e.logFile, line)
 	e.logBytes += int64(n)
 	if e.logBytes >= maxLogBytes {
-		fmt.Fprintf(e.logFile, "=== log capped at %d bytes — further bridge output suppressed for this session ===\n", e.logBytes)
+		fmt.Fprintf(e.logFile, "=== log capped at %d bytes; further bridge output suppressed for this session ===\n", e.logBytes)
 		e.logCapped = true
 	}
 }
@@ -204,11 +204,11 @@ func (e *Engine) writeLog(line string) {
 // the *exec.Cmd this goroutine belongs to: the exit cleanup only clears the
 // engine's state if that bridge is still the current one, so a stale
 // goroutine from an already-replaced bridge (e.g. after SetToken kills it
-// for a re-auth) can't clobber the new, healthy bridge's state — that race
+// for a re-auth) can't clobber the new, healthy bridge's state; that race
 // intermittently marked the fresh bridge "not running" (MUS-17).
 func (e *Engine) readEvents(r io.Reader, own *exec.Cmd) {
 	scanner := bufio.NewScanner(r)
-	// Bump the buffer size — librespot can occasionally emit very long log
+	// Bump the buffer size: librespot can occasionally emit very long log
 	// lines (e.g. stack traces) that exceed the default 64KB cap.
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	var ev bridgeEvent
@@ -222,14 +222,14 @@ func (e *Engine) readEvents(r io.Reader, own *exec.Cmd) {
 		ev = bridgeEvent{Magnitudes: mags, Scope: scope}
 		isJSON := len(raw) > 0 && raw[0] == '{' && json.Unmarshal(raw, &ev) == nil
 		// Mirror to the debug log so we can diagnose later even if the bridge
-		// crashes or emits non-JSON output — but skip the high-frequency
+		// crashes or emits non-JSON output; but skip the high-frequency
 		// "spectrum" frames (tens per second, each a 128-float array). They
 		// carry no diagnostic value and were the main driver of multi-GB logs.
 		if !(isJSON && ev.Event == "spectrum") {
 			e.writeLog(string(raw))
 		}
 		if !isJSON {
-			continue // non-JSON lines are librespot logs — captured above
+			continue // non-JSON lines are librespot logs: captured above
 		}
 
 		posMs := int64(0)
@@ -293,7 +293,7 @@ func (e *Engine) readEvents(r io.Reader, own *exec.Cmd) {
 
 	// Bridge exited. Always reap our own process, but only clear the
 	// engine's state (and tell the UI playback stopped) if we are still the
-	// CURRENT bridge — if a new one has already been started, its state is
+	// CURRENT bridge: if a new one has already been started, its state is
 	// not ours to touch.
 	_ = own.Wait()
 
@@ -327,7 +327,7 @@ func (e *Engine) sendCmd(cmd bridgeCommand) error {
 	}
 	_, err = fmt.Fprintf(e.stdin, "%s\n", data)
 	if err != nil {
-		// Bridge stdin is broken — the process died under us. Kill/clear so
+		// Bridge stdin is broken: the process died under us. Kill/clear so
 		// the next ensureBridge() spawns a fresh one (its readEvents
 		// goroutine reaps it; the identity guard keeps a replacement safe).
 		if e.cmd != nil && e.cmd.Process != nil {
@@ -343,7 +343,7 @@ func (e *Engine) sendCmd(cmd bridgeCommand) error {
 // Lazily starts the bridge subprocess on first call.
 //
 // If the bridge died since the last command (librespot crash, or killed for
-// a token refresh) the first write fails on the dead pipe — restart the
+// a token refresh) the first write fails on the dead pipe; restart the
 // bridge and retry once instead of surfacing a raw "bridge not running" to
 // the user mid-track-change (MUS-17).
 func (e *Engine) PlayTrack(trackID string) error { return e.PlayTrackAt(trackID, 0) }
@@ -439,7 +439,7 @@ func (e *Engine) Volume() int {
 // scopes without the TUI needing to tear down and recreate the engine.
 // Also kills the current bridge subprocess so the next play command
 // spawns a new one that performs a fresh session.connect() with the new
-// token — librespot does not support re-authentication on an existing
+// token: librespot does not support re-authentication on an existing
 // session.
 func (e *Engine) SetToken(token string) {
 	e.mu.Lock()
@@ -493,7 +493,7 @@ func (e *Engine) Close() {
 	if e.cmd != nil && e.cmd.Process != nil {
 		_ = e.cmd.Process.Kill()
 		// Do NOT Wait here: the bridge's readEvents goroutine is the sole
-		// reaper (exec.Cmd.Wait must only ever have one caller — a second
+		// reaper (exec.Cmd.Wait must only ever have one caller; a second
 		// concurrent Wait is a data race).
 		e.cmd = nil
 	}

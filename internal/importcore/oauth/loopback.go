@@ -1,5 +1,5 @@
 // Package oauth implements OAuth 2.0 flows for Google (YouTube Data
-// API v3) and Spotify Web API using a loopback redirect — a tiny
+// API v3) and Spotify Web API using a loopback redirect; a tiny
 // HTTP server on 127.0.0.1:<random-port> that catches the callback
 // with the authorization code.
 //
@@ -32,7 +32,7 @@ type CallbackResult struct {
 
 // Loopback is a one-shot HTTP server that catches a single OAuth
 // callback and shuts itself down. Safe to use even in a binary that
-// might run multiple OAuth flows in the same process — each call to
+// might run multiple OAuth flows in the same process; each call to
 // Listen gets its own port + server.
 type Loopback struct {
 	Port   int

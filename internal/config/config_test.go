@@ -20,7 +20,7 @@ func isolateUserConfig(t *testing.T) string {
 func TestDefaultConfig(t *testing.T) {
 	cfg := Default()
 
-	// "auto" adapts the palette to the terminal background (MUS-32) — a
+	// "auto" adapts the palette to the terminal background (MUS-32); a
 	// fresh install must never pin a dark theme onto a light terminal.
 	if cfg.Theme != "auto" {
 		t.Fatalf("Theme = %q, want auto", cfg.Theme)
@@ -97,8 +97,8 @@ func TestLoadNormalizesInvalidNumericValues(t *testing.T) {
 	}
 }
 
-// Every config.toml ever written by a pre-MUS-32 build carries theme = "nord"
-// — the old default, which Save() persisted whether or not the user cared,
+// Every config.toml ever written by a pre-MUS-32 build carries theme = "nord",
+// the old default, which Save() persisted whether or not the user cared,
 // and which nothing in the app could change. Honoring it as a choice pinned
 // every existing user to a dark palette and meant auto-detection only ever
 // ran on fresh installs: the exact opposite of what MUS-32 is for.
@@ -123,7 +123,7 @@ func TestLoadMigratesPreThemePickerDefaultToAuto(t *testing.T) {
 	write("theme = \"nord\"\ntick_rate_ms = 33\nvolume = 75\n")
 	got := Load()
 	if got.Theme != "auto" {
-		t.Fatalf("Theme = %q for an unversioned config, want auto — existing users never get the MUS-32 fix otherwise", got.Theme)
+		t.Fatalf("Theme = %q for an unversioned config, want auto: existing users never get the MUS-32 fix otherwise", got.Theme)
 	}
 	if got.Version != Version {
 		t.Fatalf("Version = %d after migration, want %d", got.Version, Version)
@@ -139,15 +139,15 @@ func TestLoadMigratesPreThemePickerDefaultToAuto(t *testing.T) {
 		t.Fatalf("Theme = %q, a hand-picked theme must never be migrated", got)
 	}
 
-	// Once a versioned build has written the config, the picker existed —
+	// Once a versioned build has written the config, the picker existed;
 	// so "nord" there IS a deliberate choice and must stick.
 	write("config_version = 1\ntheme = \"nord\"\n")
 	if got := Load().Theme; got != "nord" {
-		t.Fatalf("Theme = %q for a versioned config, want nord — an explicit pick must not be re-migrated", got)
+		t.Fatalf("Theme = %q for a versioned config, want nord: an explicit pick must not be re-migrated", got)
 	}
 }
 
-// Choosing Nord in the picker must survive a restart — the migration must not
+// Choosing Nord in the picker must survive a restart; the migration must not
 // reinterpret it as the old default on the next launch.
 func TestExplicitNordChoiceSurvivesRestart(t *testing.T) {
 	isolateUserConfig(t)
@@ -158,7 +158,7 @@ func TestExplicitNordChoiceSurvivesRestart(t *testing.T) {
 		t.Fatalf("Save() error = %v", err)
 	}
 	if got := Load().Theme; got != "nord" {
-		t.Fatalf("Theme = %q after save/reload, want nord — the picker's choice was migrated away", got)
+		t.Fatalf("Theme = %q after save/reload, want nord: the picker's choice was migrated away", got)
 	}
 }
 
@@ -236,7 +236,7 @@ func TestConfigDirOverridePrecedence(t *testing.T) {
 	}
 
 	// Every path derives from the override, so credentials and import tokens
-	// stay isolated too — not just config.toml.
+	// stay isolated too: not just config.toml.
 	if got, _ := ConfigPath(); got != filepath.Join(flagDir, "config.toml") {
 		t.Fatalf("ConfigPath() = %q, not under the override", got)
 	}
@@ -252,7 +252,7 @@ func TestConfigDirOverridePrecedence(t *testing.T) {
 }
 
 // A round-trip through the override directory must actually create it and
-// persist the value — this is the path a throwaway test profile exercises.
+// persist the value: this is the path a throwaway test profile exercises.
 func TestSaveLoadUsesOverrideDir(t *testing.T) {
 	t.Cleanup(func() { SetDir("") })
 	dir := filepath.Join(t.TempDir(), "fresh")

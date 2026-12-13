@@ -22,8 +22,8 @@ External pull requests are **only accepted for confirmed bug fixes**:
 4. Reference the confirmed issue in your pull request body using a GitHub closing
    keyword (for example, `Fixes #123`).
 
-**Unsolicited pull requests** — including feature PRs, speculative refactors,
-or PRs that do not link an open `confirmed` or `accepted` issue — **are closed
+**Unsolicited pull requests** (including feature PRs, speculative refactors,
+or PRs that do not link an open `confirmed` or `accepted` issue) **are closed
 automatically without review**.
 
 ## Feature requests (GitHub Discussions only)
@@ -71,10 +71,10 @@ tools helped write it.
 musicTUI is a Go program that embeds a small Rust audio bridge, so you need both
 toolchains:
 
-- **Go** — the version in [`go.mod`](go.mod) or newer
-- **Rust** — stable toolchain (`rustup`)
-- **Linux only:** ALSA headers — `sudo apt-get install libasound2-dev`
-  (or your distro's equivalent)
+- **Go:** the version in [`go.mod`](go.mod) or newer
+- **Rust:** stable toolchain (`rustup`)
+- **Linux only:** ALSA headers (`sudo apt-get install libasound2-dev`
+  or your distro's equivalent)
 - **Windows only:** the Visual Studio C++ build tools. Rust's default Windows
   target links with MSVC's `link.exe`, which `rustup` does **not** install:
   `winget install --id Microsoft.VisualStudio.2022.BuildTools --override "--wait --quiet --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"`
@@ -92,7 +92,7 @@ go run ./tools/build          # -> dist/musicTUI[.exe] (bridge embedded)
 ```
 
 On Linux and macOS, `make build` / `make test` / `make clean` wrap it. Windows
-has no `make` — call `go run ./tools/build` directly.
+has no `make`, so call `go run ./tools/build` directly.
 
 A bare `go build` is **not** enough: it skips the Rust bridge, so the binary
 prints `Warning: player-bridge not found` and reports **No audio engine
@@ -123,13 +123,13 @@ sure `make test` and `gofmt` are clean before opening a PR.
 
 ## Project layout
 
-- `main.go`, `internal/tui/` — the Bubble Tea TUI (playback, onboarding, views)
-- `internal/spotify/` — Spotify playback OAuth (PKCE) + Web API client
-- `internal/audio/`, `bridge/` — the Go audio engine and the Rust `player-bridge`
-- `internal/importcore/` — the self-contained library-import engine
+- `main.go`, `internal/tui/`: the Bubble Tea TUI (playback, onboarding, views)
+- `internal/spotify/`: Spotify playback OAuth (PKCE) + Web API client
+- `internal/audio/`, `bridge/`: the Go audio engine and the Rust `player-bridge`
+- `internal/importcore/`: the self-contained library-import engine
   (importer, matching, OAuth loopback, YouTube/Spotify service clients)
-- `internal/importbackend/` — the TUI-facing wrapper around `importcore`
-- `cmd/musictui-import/` — a standalone CLI for the import engine
+- `internal/importbackend/`: the TUI-facing wrapper around `importcore`
+- `cmd/musictui-import/`: a standalone CLI for the import engine
 
 ## Pull request process
 

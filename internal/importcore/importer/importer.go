@@ -23,7 +23,7 @@ type Request struct {
 // ctx cancellation). Callers should range over it.
 //
 // The work runs in a goroutine so the caller can read events live
-// and doesn't block on setup — identical shape to the hosted
+// and doesn't block on setup; identical shape to the hosted
 // backend's SSE stream, just with Go channels instead of HTTP.
 func Run(ctx context.Context, yt *youtube.Client, sp *spotify.Client, req Request) <-chan Event {
 	out := make(chan Event, 64)
@@ -45,7 +45,7 @@ func run(ctx context.Context, yt *youtube.Client, sp *spotify.Client, req Reques
 	_ = user // available for debug logging; not user-visible yet
 
 	// Snapshot existing playlist names so we skip re-creating ones that
-	// already exist. Imports stay idempotent — safe to re-run without
+	// already exist. Imports stay idempotent; safe to re-run without
 	// producing duplicates.
 	existing, err := sp.ListMyPlaylistNames(ctx)
 	if err != nil {
@@ -134,14 +134,14 @@ func run(ctx context.Context, yt *youtube.Client, sp *spotify.Client, req Reques
 		})
 	}
 
-	// Liked videos — opt-in, also music-filtered.
+	// Liked videos: opt-in, also music-filtered.
 	if req.IncludeLiked {
 		liked, err := yt.ListLikedVideos(ctx)
 		if err != nil {
 			totalErrors++
 			emit(ctx, out, Event{Type: EventError, Message: fmt.Sprintf("list liked videos: %v", err)})
 		} else {
-			// Liked videos path doesn't have per-track categories yet —
+			// Liked videos path doesn't have per-track categories yet;
 			// filter by calling back to the categories endpoint. Cheap
 			// (1 unit per 50 IDs) and worth it for correctness.
 			ids := make([]string, len(liked))
@@ -205,7 +205,7 @@ func run(ctx context.Context, yt *youtube.Client, sp *spotify.Client, req Reques
 // matched URIs in 100-batches. Returns aggregate counts + the new
 // playlist's URL.
 //
-// A single failed search or create doesn't abort the outer loop —
+// A single failed search or create doesn't abort the outer loop;
 // errors are counted and the import continues. This mirrors the
 // hosted backend's behaviour and keeps long imports resilient to
 // transient Spotify hiccups.
@@ -296,7 +296,7 @@ func importTracks(
 }
 
 // filterMusic drops every track whose categoryId != "10" (Music).
-// Deleted/private videos have empty category — also dropped.
+// Deleted/private videos have empty category; also dropped.
 func filterMusic(tracks []match.Track, cats []string) []match.Track {
 	out := make([]match.Track, 0, len(tracks))
 	for i, t := range tracks {
@@ -307,7 +307,7 @@ func filterMusic(tracks []match.Track, cats []string) []match.Track {
 	return out
 }
 
-// emit sends an event or gives up if ctx is done — never blocks
+// emit sends an event or gives up if ctx is done; never blocks
 // forever on a slow consumer.
 func emit(ctx context.Context, out chan<- Event, ev Event) {
 	select {
@@ -317,7 +317,7 @@ func emit(ctx context.Context, out chan<- Event, ev Event) {
 }
 
 func roundf(v float64, places int) float64 {
-	// Simple rounding for event emission — we only use 3 decimals
+	// Simple rounding for event emission; we only use 3 decimals
 	// for display. Avoids pulling in math.Round to keep import count
 	// trivial.
 	mul := 1.0
