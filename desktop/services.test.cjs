@@ -356,3 +356,81 @@ test('pasting the same playlist again preserves the original pin title and posit
   assert.equal(result.saved, saved)
   assert.equal(result.tracks[0].ID, 'song')
 })
+
+test('account mode lists YouTube account playlists, filters, selects, and imports chosen ones', async () => {
+  const calls = []
+  const accountPlaylists = [
+    { ID: 'PL_pub', Title: 'Road Trip', TrackCount: 12, Privacy: 'public', Imported: false },
+    { ID: 'PL_priv', Title: 'Secret Demos', TrackCount: 5, Privacy: 'private', Imported: false },
+    { ID: 'PL_done', Title: 'Already Saved', TrackCount: 8, Privacy: 'unlisted', Imported: true },
+  ]
+  const app = fixture('youtube', async (op) => (op === 'pins' ? { Rows: [] } : { Rows: [] }))
+  app.action = (cmd) => `<button data-do="${cmd}"></button>`
+  app.window.go.main.Player.YouTubeAccount = async (op, payload) => {
+    calls.push([op, payload])
+    if (op === 'playlists') {
+      return { Configured: true, Connected: true, Playlists: accountPlaylists }
+    }
+    if (op === 'import') {
+      const chosen = JSON.parse(payload)
+      return {
+        Configured: true,
+        Connected: true,
+        Imported: chosen.length,
+        ImportedIDs: chosen.map((p) => p.ID),
+        Shelf: chosen.map((p) => ({
+          ID: p.Privacy === 'private' ? 'copy_yt_' + p.ID : p.ID,
+          Title: p.Title,
+          Kind: p.Privacy === 'private' ? 'localPlaylist' : 'playlist',
+          Detail: p.Privacy === 'private' ? 'Private copy · 5 tracks' : 'Pinned · 12 tracks',
+        })),
+      }
+    }
+    return { Configured: true, Connected: true }
+  }
+  const listNode = {
+    innerHTML: '',
+    querySelectorAll: () => [],
+  }
+  const controls = new Map()
+  const select = (selector) => {
+    if (selector === '.ytAccountList') return listNode
+    if (!controls.has(selector)) controls.set(selector, { focus() {}, parentElement: {}, setAttribute() {} })
+    return controls.get(selector)
+  }
+  app.$ = select
+  app.document.querySelector = select
+  app.dialog = {
+    open: true,
+    querySelector: select,
+    close() {
+      app.closed = true
+    },
+  }
+  app.showDialog = (_, title, body, buttons) => {
+    controls.clear()
+    app.page = [title, body, buttons].join(' ')
+  }
+  app.services.run('account')
+  await new Promise(setImmediate)
+  assert.equal(calls[0][0], 'playlists')
+  assert.match(listNode.innerHTML, /Road Trip/)
+  assert.match(listNode.innerHTML, /Secret Demos/)
+  assert.match(listNode.innerHTML, /Imported/)
+
+  // Select only new (unimported) playlists, then import
+  select('[data-guide="selectNew"]').onclick()
+  await select('[data-guide="acctImport"]').onclick()
+  const importCall = calls.find(([op]) => op === 'import')
+  assert.ok(importCall)
+  const importedIDs = JSON.parse(importCall[1]).map((p) => p.ID)
+  assert.deepEqual(importedIDs, ['PL_pub', 'PL_priv'])
+  assert.match(app.page, /2 playlists saved to Your playlists/)
+
+  // Shelf renders imported playlists and keeps them removable
+  const shelfHTML = app.services.page('youtube', () => '')
+  assert.match(shelfHTML, /Road Trip/)
+  assert.match(shelfHTML, /Secret Demos/)
+  assert.match(shelfHTML, /service:unpin:PL_pub/)
+  assert.match(shelfHTML, /service:unpin:copy_yt_PL_priv/)
+})

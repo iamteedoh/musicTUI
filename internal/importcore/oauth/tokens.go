@@ -40,9 +40,13 @@ type GoogleTokenManager struct {
 	mu sync.Mutex // serialize refresh to avoid double-spending a refresh
 }
 
+type conditionalStore interface {
+	SaveIfPresent(service string, tok *ServiceToken) (bool, error)
+}
+
 // AccessToken returns a live Google access token, refreshing if the
 // stored one is within skewSeconds of expiry. Persists the refreshed
-// token back to the Store.
+// token back to the Store unless the token was concurrently deleted.
 func (m *GoogleTokenManager) AccessToken(ctx context.Context) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -70,6 +74,16 @@ func (m *GoogleTokenManager) AccessToken(ctx context.Context) (string, error) {
 	tok.ExpiresAt = refreshed.ExpiresAt
 	if refreshed.Scope != "" {
 		tok.Scope = refreshed.Scope
+	}
+	if cs, ok := m.Store.(conditionalStore); ok {
+		saved, err := cs.SaveIfPresent("youtube", tok)
+		if err != nil {
+			return "", err
+		}
+		if !saved {
+			return "", fmt.Errorf("no youtube token; run auth")
+		}
+		return tok.AccessToken, nil
 	}
 	if err := m.Store.Save("youtube", tok); err != nil {
 		return "", err

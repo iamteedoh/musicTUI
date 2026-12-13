@@ -36,6 +36,9 @@ func init() {
 type Player struct{ player *tui.Desktop }
 
 func (p *Player) Discover(op, key string) studio.Result { return p.player.Discover(op, key) }
+func (p *Player) YouTubeAccount(op, payload string) tui.YTAccountResult {
+	return p.player.YouTubeAccount(op, payload)
+}
 func (p *Player) Service(service, op, q string) string {
 	dir, _ := config.ConfigDir()
 	return playerweb.Action(dir, service, op, q)

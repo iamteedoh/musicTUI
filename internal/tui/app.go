@@ -498,6 +498,8 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 	case tuiYTImportDoneMsg:
 		return a.handleYTImportDone(msg)
+	case tuiYTAccountMsg:
+		return a.handleYTAccountMsg(msg)
 	case sessionRequest:
 		// Serialize against queue edits on the player loop, never the audio callback.
 		if a.checkpoint == nil {

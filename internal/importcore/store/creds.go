@@ -20,9 +20,15 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/iamteedoh/musicTUI/internal/importcore/oauth"
 )
+
+// tokenMu serializes file-backed token reads, writes, conditional refreshes,
+// and deletes across FileStore instances within this process so an in-flight
+// refresh or sign-in write cannot race with a concurrent disconnect.
+var tokenMu sync.Mutex
 
 const (
 	keyFilename = "key"
@@ -51,6 +57,12 @@ func NewFileStore(dir string) (*FileStore, error) {
 // Load returns the stored token for `service`, or (nil, nil) if
 // absent. Errors propagate if the file exists but can't be decrypted.
 func (s *FileStore) Load(service string) (*oauth.ServiceToken, error) {
+	tokenMu.Lock()
+	defer tokenMu.Unlock()
+	return s.loadLocked(service)
+}
+
+func (s *FileStore) loadLocked(service string) (*oauth.ServiceToken, error) {
 	path := s.pathFor(service)
 	enc, err := os.ReadFile(path)
 	if err != nil {
@@ -76,6 +88,30 @@ func (s *FileStore) Load(service string) (*oauth.ServiceToken, error) {
 
 // Save encrypts and writes the token with 0600 perms.
 func (s *FileStore) Save(service string, tok *oauth.ServiceToken) error {
+	tokenMu.Lock()
+	defer tokenMu.Unlock()
+	return s.saveLocked(service, tok)
+}
+
+// SaveIfPresent writes `tok` only if a token file for `service` still exists
+// on disk, preventing a concurrent token refresh from recreating a token that
+// was deleted by disconnect. Returns (false, nil) if the token was deleted.
+func (s *FileStore) SaveIfPresent(service string, tok *oauth.ServiceToken) (bool, error) {
+	tokenMu.Lock()
+	defer tokenMu.Unlock()
+	if _, err := os.Stat(s.pathFor(service)); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	if err := s.saveLocked(service, tok); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *FileStore) saveLocked(service string, tok *oauth.ServiceToken) error {
 	plain, err := json.Marshal(tok)
 	if err != nil {
 		return err
@@ -96,6 +132,8 @@ func (s *FileStore) Save(service string, tok *oauth.ServiceToken) error {
 
 // Delete removes a stored token. Idempotent.
 func (s *FileStore) Delete(service string) error {
+	tokenMu.Lock()
+	defer tokenMu.Unlock()
 	err := os.Remove(s.pathFor(service))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err

@@ -5,8 +5,13 @@
 // ## Description: Walk listeners through playlist sharing, individual songs and local copies.
 
 const importOptions = {
+  account: {
+    title: 'Account',
+    icon: 'circle-user-round',
+    submit: 'Import selected',
+  },
   playlist: {
-    title: 'Playlist',
+    title: 'Link',
     icon: 'list-music',
     submit: 'Import playlist',
   },
@@ -59,7 +64,12 @@ const youtubePages = {
   songs: ['Open songs', 'https://music.youtube.com/library/songs'],
   studio: ['Open YouTube Studio', 'https://studio.youtube.com/channel/UC/videos'],
   takeout: ['Open Google Takeout', 'https://takeout.google.com/'],
+  gcloudProject: ['Open Cloud Console', 'https://console.cloud.google.com/projectcreate'],
+  gcloudAPI: ['Enable YouTube API', 'https://console.cloud.google.com/apis/library/youtube.googleapis.com'],
+  gcloudAudience: ['Open OAuth Audience', 'https://console.cloud.google.com/auth/audience'],
+  gcloudClients: ['Open OAuth Clients', 'https://console.cloud.google.com/auth/clients'],
 }
+const googleRedirectURI = 'http://127.0.0.1:8889/callback'
 const youtubeListKey = /^[A-Za-z0-9_-]{2,128}$/
 function youtubePlaylistID(link, fromSearch = false) {
   try {
@@ -123,25 +133,517 @@ async function importYouTubeSelection(discover, mode, title, input, existing = [
   return { ...shelf, tracks: list.Rows }
 }
 
-function openYouTubeImport(initial, onSaved, play, playlists, openExisting) {
-  let mode = 'playlist',
+let activeYouTubeImportToken = 0
+function openYouTubeImport(initial, onSaved, play, playlists, openExisting, savedPlaylists = playlists) {
+  const dialogToken = ++activeYouTubeImportToken
+  let dialogClosed = false
+  const isCurrentDialog = () => !dialogClosed && dialogToken === activeYouTubeImportToken && Boolean(dialog.open)
+  const accountAPI = () => window.go?.main?.Player?.YouTubeAccount
+  const hasAccountAPI = () => typeof accountAPI() === 'function'
+  let mode = initial.mode || (initial.link ? 'playlist' : hasAccountAPI() ? 'account' : 'playlist'),
     link = initial.link || '',
     title = initial.title || '',
     links = '',
     file = null
+  const acct = {
+    loaded: false,
+    loading: false,
+    editingCreds: false,
+    waitingAuth: false,
+    importing: false,
+    configured: false,
+    connected: false,
+    clientID: '',
+    clientSecret: '',
+    hasSecret: false,
+    playlists: [],
+    filter: '',
+    selected: new Set(),
+    error: '',
+    progress: '',
+    requestID: 0,
+  }
   const control = (id, label, cls = 'chip', glyph = '') =>
     `<button type="button" class="${cls}" data-guide="${id}">${glyph ? icon(glyph) : ''}${label}</button>`
   const bind = (id, fn) => {
-    dialog.querySelector(`[data-guide="${id}"]`).onclick = fn
+    const el = dialog.querySelector(`[data-guide="${id}"]`)
+    if (el) el.onclick = fn
   }
   const external = (key) => control('page-' + key, youtubePages[key][0], 'ytExternal', 'external-link')
+  function modeBar() {
+    const entries = Object.entries(importOptions).filter(([key]) => key !== 'account' || hasAccountAPI())
+    const choices = entries
+      .map(
+        ([key, route]) =>
+          `<button type="button" data-guide="${key}" aria-pressed="${key === mode}">${icon(route.icon)}${route.title}</button>`,
+      )
+      .join('')
+    return `<div class="ytModes" role="group" aria-label="Import method">${choices}</div>`
+  }
+  function bindModeTabs() {
+    for (const key of Object.keys(importOptions)) {
+      if (key === 'account' && !hasAccountAPI()) continue
+      bind(key, () => {
+        if (acct.waitingAuth || acct.importing) return
+        mode = key
+        prepare()
+      })
+    }
+  }
   function render(heading, body, buttons) {
     showDialog('youtubeImport', heading, `<div class="ytGuide">${body}</div>`, buttons)
-    dialog.querySelector('.ytGuide').scrollTop = 0
+    const guide = dialog.querySelector('.ytGuide')
+    if (guide) guide.scrollTop = 0
     for (const [key, [, url]] of Object.entries(youtubePages)) {
       const button = dialog.querySelector(`[data-guide="page-${key}"]`)
       if (button) button.onclick = () => window.runtime.BrowserOpenURL(url)
     }
+  }
+  function privacyLabel(privacy) {
+    if (privacy === 'private') return 'Private'
+    if (privacy === 'unlisted') return 'Unlisted'
+    return 'Public'
+  }
+  function filteredAccountLists() {
+    const q = acct.filter.trim().toLowerCase()
+    if (!q) return acct.playlists
+    return acct.playlists.filter((p) => (p.Title || '').toLowerCase().includes(q))
+  }
+  function accountRowHTML(p) {
+    const checked = acct.selected.has(p.ID)
+    const tracks = p.TrackCount === 1 ? '1 track' : `${p.TrackCount} tracks`
+    const badge = p.Imported
+      ? `<span class="ytAccountBadge imported">${icon('check')}Imported</span>`
+      : p.Privacy === 'private'
+        ? '<span class="ytAccountBadge private">Local copy</span>'
+        : ''
+    return `<label class="ytAccountRow${checked ? ' checked' : ''}" data-pl="${esc(p.ID)}">
+      <input type="checkbox" data-pick="${esc(p.ID)}"${checked ? ' checked' : ''}>
+      <span class="summary"><b>${esc(p.Title || 'Untitled playlist')}</b><span>${esc(tracks)} · ${esc(privacyLabel(p.Privacy))}</span></span>
+      ${badge}
+    </label>`
+  }
+  function updateAccountSelectionUI() {
+    const count = acct.selected.size
+    const counter = dialog.querySelector('#ytSelectedCount')
+    if (counter) counter.textContent = count ? `${count} selected` : 'None selected'
+    const submit = dialog.querySelector('[data-guide="acctImport"]')
+    if (submit) {
+      submit.disabled = count === 0 || acct.importing
+      submit.innerHTML = icon('import') + (count ? `Import selected (${count})` : 'Import selected')
+    }
+  }
+  function refreshAccountListDOM() {
+    const list = dialog.querySelector('.ytAccountList')
+    if (!list) return
+    const items = filteredAccountLists()
+    list.innerHTML = items.length
+      ? items.map(accountRowHTML).join('')
+      : `<div class="ytAccountEmpty">${acct.playlists.length ? 'No playlists match your filter.' : 'No playlists were found on this YouTube account.'}</div>`
+    for (const input of list.querySelectorAll('input[data-pick]')) {
+      input.onchange = () => {
+        const id = input.dataset.pick
+        if (input.checked) acct.selected.add(id)
+        else acct.selected.delete(id)
+        input.closest('.ytAccountRow')?.classList.toggle('checked', input.checked)
+        updateAccountSelectionUI()
+      }
+    }
+    updateAccountSelectionUI()
+  }
+  async function loadAccount(force = false) {
+    if (!hasAccountAPI()) return
+    if (acct.loading && !force) return
+    const req = ++acct.requestID
+    acct.loading = true
+    acct.error = ''
+    renderAccount()
+    try {
+      const res = await accountAPI()('playlists', '')
+      if (req !== acct.requestID) return
+      acct.loaded = true
+      acct.loading = false
+      acct.configured = !!res.Configured
+      acct.connected = !!res.Connected
+      if (res.ClientID && !acct.clientID) acct.clientID = res.ClientID
+      acct.hasSecret = !!res.HasSecret
+      acct.playlists = res.Playlists || []
+      acct.error = res.Error || ''
+      if (res.Connected) acct.editingCreds = false
+      const validIDs = new Set(acct.playlists.map((p) => p.ID))
+      for (const id of [...acct.selected]) {
+        if (!validIDs.has(id)) acct.selected.delete(id)
+      }
+    } catch {
+      if (req !== acct.requestID) return
+      acct.loaded = true
+      acct.loading = false
+      acct.error = 'Could not load your YouTube account status.'
+    }
+    if (mode === 'account' && isCurrentDialog()) renderAccount()
+  }
+  async function saveCredsAndAuth() {
+    if (acct.waitingAuth) return
+    const idInput = dialog.querySelector('#ytClientID')
+    const secretInput = dialog.querySelector('#ytClientSecret')
+    if (idInput) acct.clientID = idInput.value
+    if (secretInput) acct.clientSecret = secretInput.value
+    if (!acct.clientID.trim()) {
+      acct.error = 'Enter your Google OAuth Client ID.'
+      return renderAccount()
+    }
+    if (!acct.clientSecret.trim() && !acct.hasSecret) {
+      acct.error = 'Enter your Google OAuth Client Secret.'
+      return renderAccount()
+    }
+    acct.error = ''
+    try {
+      const saved = await accountAPI()(
+        'saveCreds',
+        JSON.stringify({ ClientID: acct.clientID.trim(), ClientSecret: acct.clientSecret.trim() }),
+      )
+      if (saved.Error) {
+        acct.error = saved.Error
+        return renderAccount()
+      }
+      acct.configured = !!saved.Configured
+      acct.hasSecret = !!saved.HasSecret
+      acct.clientSecret = ''
+      acct.editingCreds = false
+      return startGoogleAuth()
+    } catch {
+      acct.error = 'Could not save Google credentials.'
+      return renderAccount()
+    }
+  }
+  async function startGoogleAuth() {
+    if (acct.waitingAuth) return
+    const req = ++acct.requestID
+    acct.waitingAuth = true
+    acct.error = ''
+    renderAccount()
+    try {
+      const res = await accountAPI()('auth', '')
+      if (req !== acct.requestID) return
+      acct.waitingAuth = false
+      acct.loaded = true
+      acct.configured = !!res.Configured
+      acct.connected = !!res.Connected
+      acct.playlists = res.Playlists || []
+      acct.error = res.Error || ''
+    } catch {
+      if (req !== acct.requestID) return
+      acct.waitingAuth = false
+      acct.error = 'Could not complete Google sign-in.'
+    }
+    if (mode === 'account' && isCurrentDialog()) renderAccount()
+  }
+  async function cancelGoogleAuth() {
+    acct.requestID++
+    acct.waitingAuth = false
+    acct.error = 'Sign-in cancelled.'
+    try {
+      await accountAPI()('cancelAuth', '')
+    } catch {}
+    if (mode === 'account' && isCurrentDialog()) renderAccount()
+  }
+  async function disconnectAccount() {
+    acct.requestID++
+    acct.error = ''
+    try {
+      const res = await accountAPI()('disconnect', '')
+      acct.configured = !!res.Configured
+      acct.connected = !!res.Connected
+      if (res.Error) {
+        acct.error = res.Error
+      } else {
+        acct.playlists = []
+        acct.selected.clear()
+      }
+    } catch {
+      acct.error = 'Could not disconnect your YouTube account.'
+    }
+    if (mode === 'account' && isCurrentDialog()) renderAccount()
+  }
+  async function importSelectedAccountPlaylists() {
+    if (acct.importing || !acct.selected.size) return
+    const chosen = acct.playlists.filter((p) => acct.selected.has(p.ID))
+    if (!chosen.length) return
+    acct.importing = true
+    acct.error = ''
+    acct.progress = `Importing ${chosen.length === 1 ? chosen[0].Title : chosen.length + ' playlists'}…`
+    renderAccount()
+    let offProgress
+    if (typeof window.runtime?.EventsOn === 'function') {
+      offProgress = window.runtime.EventsOn('youtubeImportProgress', (p) => {
+        if (!acct.importing || !isCurrentDialog()) return
+        acct.progress = `Importing ${p.Done} of ${p.Total}: ${p.Title || 'playlist'}…`
+        const st = dialog.querySelector('#ytStatus')
+        if (st) st.textContent = acct.progress
+      })
+    }
+    try {
+      const res = await accountAPI()('import', JSON.stringify(chosen))
+      acct.importing = false
+      acct.progress = ''
+      if (res.Shelf) onSaved(res.Shelf, null, res.LastSaved || res.Shelf[0])
+      if (res.NeedsReauth) {
+        acct.connected = false
+        acct.error = res.Error || 'Your Google sign-in expired. Sign in again.'
+        if (isCurrentDialog()) renderAccount()
+        else notify(acct.error)
+        return
+      }
+      if (res.Error && !res.Imported) {
+        acct.error = res.Error
+        if (isCurrentDialog()) renderAccount()
+        else notify(acct.error)
+        return
+      }
+      const importedIDs = new Set(res.ImportedIDs || [])
+      for (const pl of chosen) {
+        if (importedIDs.has(pl.ID)) {
+          pl.Imported = true
+          pl.LocalCopy = pl.Privacy === 'private'
+        }
+      }
+      acct.selected.clear()
+      if (!isCurrentDialog()) return notify(`Imported ${res.Imported} playlist${res.Imported === 1 ? '' : 's'}`)
+      if (res.Imported === 1 && res.LastSaved && res.LastTracks?.length && !res.Error) {
+        onSaved(res.Shelf, res.LastTracks, res.LastSaved)
+        return ready(res.LastSaved, res.LastTracks)
+      }
+      return accountDone(res)
+    } catch {
+      acct.importing = false
+      acct.progress = ''
+      acct.error = 'Could not complete the import. Check your connection and try again.'
+      if (mode === 'account' && isCurrentDialog()) renderAccount()
+      else notify(acct.error)
+    } finally {
+      if (typeof offProgress === 'function') offProgress()
+    }
+  }
+  function accountDone(res) {
+    const n = res.Imported || 0
+    const skipped = (res.Skipped || []).length
+      ? `<div class="ytNote">${icon('eye')}<span>Skipped: ${esc(res.Skipped.join('; '))}</span></div>`
+      : ''
+    const partialErr = res.Error
+      ? `<div class="ytNote">${icon('eye')}<span>Interrupted: ${esc(res.Error)}</span></div>`
+      : ''
+    const openBtn =
+      n === 1 && res.LastSaved
+        ? control('openImported', 'Open playlist', 'primary', 'list-music')
+        : btn('cancel', 'Done', '', 'Done', 'primary')
+    render(
+      'Playlists imported',
+      `<div class="ytSaved">${icon('circle-check')}<div><strong>${n} playlist${n === 1 ? '' : 's'} saved to Your playlists</strong><p>Public and unlisted playlists stay live-synced. Private playlists are saved as local copies.</p></div></div>${skipped}${partialErr}`,
+      control('moreAccount', 'Import more') +
+        (n === 1 && res.LastSaved ? btn('cancel', 'Close') : '') +
+        openBtn,
+    )
+    bind('moreAccount', () => {
+      mode = 'account'
+      renderAccount()
+    })
+    bind('openImported', () => {
+      dialog.close()
+      openExisting(res.LastSaved, false)
+    })
+    dialog.querySelector('.primary')?.focus({ preventScroll: true })
+  }
+  function renderAccount() {
+    const modes = modeBar()
+    const statusHTML = `<div id="ytStatus" role="status">${esc(acct.progress || acct.error)}</div>`
+    if (acct.loading) {
+      render(
+        'Import from YouTube Music',
+        modes +
+          '<div class="ytAccountLoading"><span class="streamActivity"><span class="loadingWave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>Loading your YouTube playlists…</span></div>',
+        btn('cancel', 'Cancel'),
+      )
+      bindModeTabs()
+      return
+    }
+    if (acct.waitingAuth) {
+      render(
+        'Import from YouTube Music',
+        modes +
+          `<div class="ytAccountCard"><strong>Waiting for Google sign-in</strong><p>Approve read-only YouTube access in your browser tab, then return here. Your playlists will load automatically.</p><span class="streamActivity"><span class="loadingWave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>Listening on 127.0.0.1:8889…</span></div>` +
+          statusHTML,
+        control('cancelAuth', 'Cancel sign-in', 'chip', 'x'),
+      )
+      bind('cancelAuth', cancelGoogleAuth)
+      bindModeTabs()
+      return
+    }
+    if (!acct.configured || acct.editingCreds) {
+      const steps = [
+        ['Create a Google Cloud project', 'Create or pick any project in Google Cloud Console.', 'gcloudProject'],
+        ['Enable YouTube Data API v3', 'Turn on the YouTube Data API v3 for that project.', 'gcloudAPI'],
+        [
+          'Add yourself as a test user',
+          'Under <b>Audience</b>, set User type to <b>External</b> and add your Google email under <b>Test users</b>.',
+          'gcloudAudience',
+        ],
+        [
+          'Create an OAuth client',
+          'Choose <b>Web application</b>, add the redirect URI below, and paste your Client ID and Client Secret.',
+          'gcloudClients',
+        ],
+      ]
+        .map(
+          ([name, detail, page]) =>
+            `<li><strong>${name}</strong><p>${detail}</p>${external(page)}</li>`,
+        )
+        .join('')
+      const backBtn = acct.editingCreds ? control('cancelCreds', 'Back', 'chip', 'arrow-left') : ''
+      render(
+        'Connect YouTube account',
+        modes +
+          `<p>Connect your Google account once to browse all your YouTube Music playlists and choose which ones to import. Credentials stay on this device and are shared with musicTUI.</p>
+          <ol class="ytSetupSteps">${steps}</ol>
+          <div class="ytRedirectBox"><code>${googleRedirectURI}</code>${control('copyRedirect', 'Copy URI', 'chip', 'save')}</div>
+          <label>Google Client ID<input id="ytClientID" value="${esc(acct.clientID)}" placeholder="xxxx.apps.googleusercontent.com" autocomplete="off" spellcheck="false"></label>
+          <label>Google Client Secret<input id="ytClientSecret" type="password" value="${esc(acct.clientSecret)}" placeholder="${acct.hasSecret ? 'Leave blank to keep saved secret' : 'GOCSPX-…'}" autocomplete="off"></label>` +
+          statusHTML,
+        btn('cancel', 'Cancel') + backBtn + control('saveCreds', 'Save & Sign in with Google', 'primary', 'circle-user-round'),
+      )
+      bindModeTabs()
+      const idEl = dialog.querySelector('#ytClientID')
+      const secretEl = dialog.querySelector('#ytClientSecret')
+      if (idEl) idEl.oninput = () => (acct.clientID = idEl.value)
+      if (secretEl) secretEl.oninput = () => (acct.clientSecret = secretEl.value)
+      bind('copyRedirect', () => {
+        navigator.clipboard?.writeText(googleRedirectURI).catch(() => {})
+        const b = dialog.querySelector('[data-guide="copyRedirect"]')
+        if (b) {
+          b.textContent = 'Copied'
+          setTimeout(() => {
+            if (b.isConnected) b.innerHTML = icon('save') + 'Copy URI'
+          }, 1500)
+        }
+      })
+      bind('cancelCreds', () => {
+        acct.editingCreds = false
+        acct.error = ''
+        renderAccount()
+      })
+      bind('saveCreds', saveCredsAndAuth)
+      return
+    }
+    if (!acct.connected) {
+      render(
+        'Import from YouTube Music',
+        modes +
+          `<div class="ytAccountCard">
+            <strong>Sign in to your YouTube account</strong>
+            <p>musicGUI uses read-only YouTube Data API v3 access to list your playlists so you can pick which ones to import. Public and unlisted playlists stay live-synced; private playlists are imported as local copies.</p>
+            <div class="ytAccountActions">${control('editCreds', 'Edit credentials', 'chip', 'settings-2')}</div>
+          </div>` +
+          statusHTML,
+        btn('cancel', 'Cancel') + control('signIn', 'Sign in with Google', 'primary', 'circle-user-round'),
+      )
+      bindModeTabs()
+      bind('editCreds', () => {
+        acct.editingCreds = true
+        acct.error = ''
+        renderAccount()
+      })
+      bind('signIn', startGoogleAuth)
+      return
+    }
+    const disabled = acct.importing ? ' disabled' : ''
+    render(
+      'Import from YouTube Music',
+      modes +
+        `<div class="ytAccountBar">
+          <strong>Your YouTube playlists (${acct.playlists.length})</strong>
+          <div class="ytAccountBarTools">
+            ${control('acctRefresh', '', 'chip', 'refresh-cw')}
+            ${control('editCreds', 'Credentials', 'chip', 'settings-2')}
+            ${control('disconnect', 'Disconnect', 'chip', 'x')}
+          </div>
+        </div>
+        <div class="ytAccountControls">
+          <input type="search" id="ytAccountFilter" value="${esc(acct.filter)}" placeholder="Filter playlists…" aria-label="Filter playlists" autocomplete="off"${disabled}>
+          <div class="ytSelectTools">
+            ${control('selectAll', 'Select all', 'ytTextBtn')}
+            ${control('selectNew', 'Select new', 'ytTextBtn')}
+            ${control('selectNone', 'Clear', 'ytTextBtn')}
+            <span id="ytSelectedCount"></span>
+          </div>
+        </div>
+        <div class="ytAccountList" role="group" aria-label="YouTube account playlists"></div>
+        <div class="ytNote">${icon('eye')}<span>Public and unlisted playlists stay live-synced. Private playlists are imported as local copies via the API so they stay private.</span></div>` +
+        statusHTML,
+      btn('cancel', acct.importing ? 'Hide' : 'Cancel') +
+        control('acctImport', 'Import selected', 'primary', 'import'),
+    )
+    bindModeTabs()
+    const refreshBtn = dialog.querySelector('[data-guide="acctRefresh"]')
+    if (refreshBtn) {
+      refreshBtn.title = 'Refresh account playlists'
+      refreshBtn.setAttribute('aria-label', 'Refresh account playlists')
+    }
+    refreshAccountListDOM()
+    const filterEl = dialog.querySelector('#ytAccountFilter')
+    if (filterEl) {
+      filterEl.oninput = () => {
+        acct.filter = filterEl.value
+        refreshAccountListDOM()
+      }
+    }
+    bind('acctRefresh', () => {
+      if (!acct.importing) loadAccount(true)
+    })
+    bind('editCreds', () => {
+      if (acct.importing) return
+      acct.editingCreds = true
+      acct.error = ''
+      renderAccount()
+    })
+    bind('disconnect', () => {
+      if (!acct.importing) disconnectAccount()
+    })
+    bind('selectAll', () => {
+      if (acct.importing) return
+      for (const p of filteredAccountLists()) acct.selected.add(p.ID)
+      refreshAccountListDOM()
+    })
+    bind('selectNew', () => {
+      if (acct.importing) return
+      acct.selected.clear()
+      for (const p of filteredAccountLists()) {
+        if (!p.Imported) acct.selected.add(p.ID)
+      }
+      refreshAccountListDOM()
+    })
+    bind('selectNone', () => {
+      if (acct.importing) return
+      acct.selected.clear()
+      refreshAccountListDOM()
+    })
+    bind('acctImport', importSelectedAccountPlaylists)
+  }
+  function openYouTubeSourceID(id) {
+    if (typeof id !== 'string') return ''
+    return id.startsWith('copy_yt_') ? id.slice('copy_yt_'.length) : id
+  }
+  if (typeof dialog.addEventListener === 'function') {
+    const onClose = () => {
+      dialogClosed = true
+      if (acct.waitingAuth && hasAccountAPI()) {
+        acct.waitingAuth = false
+        acct.requestID++
+        try {
+          accountAPI()('cancelAuth', '')
+        } catch {}
+      }
+      dialog.removeEventListener('close', onClose)
+    }
+    dialog.addEventListener('close', onClose)
   }
   function access(list, failed) {
     const next = failed ? (initial.autoplay ? 'Retry & play' : 'Retry') : 'View tracks'
@@ -157,8 +659,11 @@ function openYouTubeImport(initial, onSaved, play, playlists, openExisting) {
         control('private', 'Takeout CSV', 'chip', 'file-music') +
         control('resume', next, 'primary', failed ? 'refresh-cw' : 'list-music'),
     )
-    bind('open', () => openYouTubePlaylist(list.ID))
-    bind('back', prepare)
+    bind('open', () => openYouTubePlaylist(openYouTubeSourceID(list.ID)))
+    bind('back', () => {
+      mode = hasAccountAPI() ? 'account' : 'playlist'
+      prepare()
+    })
     bind('private', () => {
       mode = 'csv'
       prepare()
@@ -171,13 +676,12 @@ function openYouTubeImport(initial, onSaved, play, playlists, openExisting) {
   }
   function prepare() {
     const opt = importOptions[mode]
-    const choices = Object.entries(importOptions)
-      .map(
-        ([key, route]) =>
-          `<button type="button" data-guide="${key}" aria-pressed="${key === mode}">${icon(route.icon)}${route.title}</button>`,
-      )
-      .join('')
-    const modes = `<div class="ytModes" role="group" aria-label="Import method">${choices}</div>`
+    const modes = modeBar()
+    if (mode === 'account') {
+      if (!acct.loaded && !acct.loading) loadAccount()
+      else renderAccount()
+      return
+    }
     if (mode === 'playlist') details(modes)
     else {
       const steps = opt.steps
@@ -194,12 +698,8 @@ function openYouTubeImport(initial, onSaved, play, playlists, openExisting) {
       )
       bind('next', () => details())
     }
-    for (const key of Object.keys(importOptions))
-      bind(key, () => {
-        mode = key
-        prepare()
-      })
-    if (mode !== 'playlist') dialog.querySelector('[aria-pressed="true"]').focus({ preventScroll: true })
+    bindModeTabs()
+    if (mode !== 'playlist') dialog.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true })
   }
   function details(modes = '') {
     const opt = importOptions[mode]
@@ -311,7 +811,7 @@ function openYouTubeImport(initial, onSaved, play, playlists, openExisting) {
         mode,
         title.trim(),
         input,
-        playlists(),
+        savedPlaylists(),
       )
       if (result.Error) {
         error(result.Error)

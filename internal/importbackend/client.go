@@ -16,13 +16,20 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
+	"sync"
 
 	"github.com/iamteedoh/musicTUI/internal/importcore/importer"
+	"github.com/iamteedoh/musicTUI/internal/importcore/match"
 	"github.com/iamteedoh/musicTUI/internal/importcore/oauth"
 	"github.com/iamteedoh/musicTUI/internal/importcore/services/spotify"
 	"github.com/iamteedoh/musicTUI/internal/importcore/services/youtube"
 	"github.com/iamteedoh/musicTUI/internal/importcore/store"
 )
+
+// ytAuthSaveMu serializes AuthYouTube's post-exchange token save against
+// DeleteServiceToken("youtube") so a cancelled sign-in cannot write a token
+// after disconnect has returned.
+var ytAuthSaveMu sync.Mutex
 
 // Client is the TUI-side handle into the shared import module.
 // Holds the token store + per-service OAuth configs + lazily-built
@@ -79,12 +86,27 @@ func (c *Client) Services() (ServicesStatus, error) {
 	return out, nil
 }
 
+// HasYouTubeToken reports whether a YouTube OAuth token is stored locally,
+// without reading Spotify token storage so unrelated Spotify store errors
+// never block YouTube features.
+func (c *Client) HasYouTubeToken() (bool, error) {
+	yt, err := c.store.Load("youtube")
+	if err != nil {
+		return false, err
+	}
+	return yt != nil, nil
+}
+
 // DeleteServiceToken removes the cached OAuth token for a service so the
 // next flow performs a fresh browser authorization instead of repeatedly
 // trying to refresh a stale/revoked token.
 func (c *Client) DeleteServiceToken(service string) error {
 	switch service {
-	case "youtube", "spotify":
+	case "youtube":
+		ytAuthSaveMu.Lock()
+		defer ytAuthSaveMu.Unlock()
+		return c.store.Delete(service)
+	case "spotify":
 		return c.store.Delete(service)
 	default:
 		return fmt.Errorf("unknown service %q", service)
@@ -120,6 +142,11 @@ func (c *Client) AuthYouTube(ctx context.Context) error {
 	tok, err := oauth.GoogleExchangeCode(ctx, c.google, lb.URL, res.Code, verifier)
 	if err != nil {
 		return fmt.Errorf("google token exchange: %w", err)
+	}
+	ytAuthSaveMu.Lock()
+	defer ytAuthSaveMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return c.store.Save("youtube", &oauth.ServiceToken{
 		AccessToken:  tok.AccessToken,
@@ -224,4 +251,18 @@ func (c *Client) YouTubePlaylists(ctx context.Context) ([]youtube.Playlist, erro
 		return nil, err
 	}
 	return youtube.NewClient(c.gmgr.AccessToken).ListPlaylists(ctx)
+}
+
+// YouTubePlaylistTracks fetches tracks for a specific playlist (including
+// private playlists owned by the signed-in user) using the read-only YouTube
+// OAuth grant. When limit > 0, pagination stops once limit items are collected.
+func (c *Client) YouTubePlaylistTracks(ctx context.Context, playlistID string, limit int) ([]match.Track, error) {
+	token, err := c.store.Load("youtube")
+	if err != nil {
+		return nil, err
+	}
+	if token == nil {
+		return nil, errors.New("no youtube token; sign in first")
+	}
+	return youtube.NewClient(c.gmgr.AccessToken).ListPlaylistItemsLimit(ctx, playlistID, limit)
 }

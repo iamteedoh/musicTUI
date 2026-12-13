@@ -36,6 +36,7 @@ type Playlist struct {
 	Name        string
 	TrackCount  int
 	Description string
+	Privacy     string // "public", "unlisted", or "private"
 }
 
 // APIError wraps a non-2xx response. Body is preserved for diagnosis.
@@ -72,7 +73,7 @@ func (c *Client) ListPlaylists(ctx context.Context) ([]Playlist, error) {
 	pageToken := ""
 	for {
 		params := url.Values{
-			"part":       []string{"snippet,contentDetails"},
+			"part":       []string{"snippet,contentDetails,status"},
 			"mine":       []string{"true"},
 			"maxResults": []string{"50"},
 		}
@@ -89,6 +90,7 @@ func (c *Client) ListPlaylists(ctx context.Context) ([]Playlist, error) {
 				Name:        item.Snippet.Title,
 				Description: item.Snippet.Description,
 				TrackCount:  item.ContentDetails.ItemCount,
+				Privacy:     item.Status.PrivacyStatus,
 			})
 		}
 		if body.NextPageToken == "" {
@@ -104,9 +106,17 @@ func (c *Client) ListPlaylists(ctx context.Context) ([]Playlist, error) {
 // categoryId metadata. Videos missing from /videos (deleted, private,
 // region-locked) fall back to the playlist-snippet title and owner.
 func (c *Client) ListPlaylistItems(ctx context.Context, playlistID string) ([]match.Track, error) {
-	var videoIDs []string
-	fallbackArtists := map[string]string{}
-	fallbackTitles := map[string]string{}
+	return c.ListPlaylistItemsLimit(ctx, playlistID, 0)
+}
+
+// ListPlaylistItemsLimit is like ListPlaylistItems, fetching successive pages
+// and resolving video metadata per page until at least `limit` unique playable
+// tracks (Duration > 0 with non-deleted/private title) are collected when
+// limit > 0, or until pagination ends.
+func (c *Client) ListPlaylistItemsLimit(ctx context.Context, playlistID string, limit int) ([]match.Track, error) {
+	var tracks []match.Track
+	seenPlayable := map[string]bool{}
+	playableCount := 0
 
 	pageToken := ""
 	for {
@@ -122,47 +132,66 @@ func (c *Client) ListPlaylistItems(ctx context.Context, playlistID string) ([]ma
 		if err := c.get(ctx, "/playlistItems", params, &body); err != nil {
 			return nil, err
 		}
+
+		pageIDs := make([]string, 0, len(body.Items))
+		fallbackArtists := map[string]string{}
+		fallbackTitles := map[string]string{}
 		for _, item := range body.Items {
 			vid := item.ContentDetails.VideoID
 			if vid == "" {
 				continue
 			}
-			videoIDs = append(videoIDs, vid)
+			pageIDs = append(pageIDs, vid)
 			fallbackTitles[vid] = item.Snippet.Title
 			if item.Snippet.VideoOwnerChannelTitle != "" {
 				fallbackArtists[vid] = item.Snippet.VideoOwnerChannelTitle
 			}
 		}
+
+		meta, err := c.videosByID(ctx, pageIDs)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, vid := range pageIDs {
+			info, ok := meta[vid]
+			if !ok {
+				// Deleted / private / region-locked; use playlist snippet.
+				artists := []string(nil)
+				if a, ok := fallbackArtists[vid]; ok {
+					artists = []string{a}
+				}
+				tracks = append(tracks, match.Track{
+					ID:      vid,
+					Title:   fallbackTitles[vid],
+					Artists: artists,
+				})
+				continue
+			}
+			tr := toTrack(vid, info)
+			tracks = append(tracks, tr)
+			if limit > 0 && tr.Duration > 0 && tr.Duration <= 86400 && isPlayableTrackTitle(tr.Title) && !seenPlayable[vid] {
+				seenPlayable[vid] = true
+				playableCount++
+				if playableCount >= limit {
+					return tracks, nil
+				}
+			}
+		}
+
 		if body.NextPageToken == "" {
-			break
+			return tracks, nil
 		}
 		pageToken = body.NextPageToken
 	}
+}
 
-	meta, err := c.videosByID(ctx, videoIDs)
-	if err != nil {
-		return nil, err
+func isPlayableTrackTitle(title string) bool {
+	switch strings.TrimSpace(title) {
+	case "", "Deleted video", "Private video", "[Deleted video]", "[Private video]":
+		return false
 	}
-
-	tracks := make([]match.Track, 0, len(videoIDs))
-	for _, vid := range videoIDs {
-		info, ok := meta[vid]
-		if !ok {
-			// Deleted / private / region-locked; use playlist snippet.
-			artists := []string(nil)
-			if a, ok := fallbackArtists[vid]; ok {
-				artists = []string{a}
-			}
-			tracks = append(tracks, match.Track{
-				ID:      vid,
-				Title:   fallbackTitles[vid],
-				Artists: artists,
-			})
-			continue
-		}
-		tracks = append(tracks, toTrack(vid, info))
-	}
-	return tracks, nil
+	return true
 }
 
 // ListLikedVideos returns the user's liked videos (the special "LL"
@@ -423,6 +452,9 @@ type playlistItem struct {
 	ContentDetails struct {
 		ItemCount int `json:"itemCount"`
 	} `json:"contentDetails"`
+	Status struct {
+		PrivacyStatus string `json:"privacyStatus"`
+	} `json:"status"`
 }
 
 type playlistItemsResp struct {
