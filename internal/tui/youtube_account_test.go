@@ -17,7 +17,7 @@ import (
 	"github.com/iamteedoh/musicTUI/internal/importcore/services/youtube"
 	"github.com/iamteedoh/musicTUI/internal/model"
 	"github.com/iamteedoh/musicTUI/internal/studio"
-	"github.com/iamteedoh/musicTUI/internal/termcap"
+	"github.com/iamteedoh/musicTUI/internal/theme"
 )
 
 func TestSaveGoogleCredentialsAndStatusNeverLeaksSecret(t *testing.T) {
@@ -115,9 +115,12 @@ func TestImportYouTubeAccountPublicPlaylists(t *testing.T) {
 }
 
 func TestTUIYouTubeAccountChecklistControls(t *testing.T) {
-	app := newPlayer(config.Default(), "", "test", termcap.Caps{})
-	app.view = model.ViewYouTube
-	app.focus = model.FocusContent
+	app := App{
+		view:   model.ViewYouTube,
+		focus:  model.FocusContent,
+		theme:  theme.Nord(),
+		studio: newTUIStudio(),
+	}
 	app.studio.ytGuide = ytImportGuide{
 		active:         true,
 		mode:           0,

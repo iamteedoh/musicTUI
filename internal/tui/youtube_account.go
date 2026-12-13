@@ -40,6 +40,7 @@ type YTAccountResult struct {
 	Playlists   []YTAccountPlaylist `json:",omitempty"`
 	Shelf       []studio.Item       `json:",omitempty"`
 	Imported    int                 `json:",omitempty"`
+	ImportedIDs []string            `json:",omitempty"`
 	Skipped     []string            `json:",omitempty"`
 	LastSaved   *studio.Item        `json:",omitempty"`
 	LastTracks  []studio.Item       `json:",omitempty"`
@@ -78,9 +79,8 @@ func youtubeAccountStatus(cfg config.ImportConfig) YTAccountResult {
 	if err != nil {
 		return res
 	}
-	st, err := client.Services()
-	if err == nil {
-		res.Connected = st.YouTube
+	if ok, err := client.HasYouTubeToken(); err == nil {
+		res.Connected = ok
 	}
 	return res
 }
@@ -97,9 +97,14 @@ func saveGoogleCredentials(cfg *config.Config, clientID, clientSecret string) er
 	if secret == "" {
 		return errors.New("enter your Google OAuth Client Secret")
 	}
-	cfg.Import.GoogleClientID = id
-	cfg.Import.GoogleClientSecret = secret
-	return config.Save(*cfg)
+	next := *cfg
+	next.Import.GoogleClientID = id
+	next.Import.GoogleClientSecret = secret
+	if err := config.Save(next); err != nil {
+		return err
+	}
+	*cfg = next
+	return nil
 }
 
 func isGoogleReauthError(err error) bool {
@@ -260,7 +265,7 @@ func importYouTubeAccountPlaylists(
 			progress(i+1, len(selected), pl.Title)
 		}
 		if strings.EqualFold(pl.Privacy, "private") {
-			rawTracks, err := client.YouTubePlaylistTracks(ctx, pl.ID, 300)
+			rawTracks, err := client.YouTubePlaylistTracks(ctx, pl.ID, 250)
 			if err != nil {
 				msg, reauth := formatYouTubeAccountError(err)
 				if reauth {
@@ -293,6 +298,7 @@ func importYouTubeAccountPlaylists(
 			lastSaved = saved
 			shelf = updated
 			res.Imported++
+			res.ImportedIDs = append(res.ImportedIDs, pl.ID)
 		} else {
 			saved, updated, err := cat.PinYouTubePlaylist(pl.ID, pl.Title, pl.TrackCount)
 			if err != nil {
@@ -302,6 +308,7 @@ func importYouTubeAccountPlaylists(
 			lastSaved = saved
 			shelf = updated
 			res.Imported++
+			res.ImportedIDs = append(res.ImportedIDs, pl.ID)
 		}
 	}
 

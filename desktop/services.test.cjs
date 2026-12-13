@@ -377,6 +377,7 @@ test('account mode lists YouTube account playlists, filters, selects, and import
         Configured: true,
         Connected: true,
         Imported: chosen.length,
+        ImportedIDs: chosen.map((p) => p.ID),
         Shelf: chosen.map((p) => ({
           ID: p.Privacy === 'private' ? 'copy_yt_' + p.ID : p.ID,
           Title: p.Title,

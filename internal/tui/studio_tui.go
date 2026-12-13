@@ -211,6 +211,7 @@ type ytImportGuide struct {
 	acctCursor        int
 	acctFilter        string
 	acctFiltering     bool
+	acctEmptyNew      bool
 	acctImportedCount int
 	acctSkipped       []string
 	acctAuthCancel    context.CancelFunc
@@ -844,29 +845,11 @@ func (a *App) studioLoad(view model.View, op, key, label string, auto bool) tea.
 func (a *App) refreshYTShelf() tea.Cmd {
 	s := a.studio
 	cat := s.ensureCatalog()
-	client := a.importClient
-	cfg := a.config.Import
 	return func() tea.Msg {
 		var msg tuiYTShelfMsg
 		if cat != nil {
 			res := cat.Query("pins", "")
 			msg.pins = res.Rows
-		}
-		if client == nil && cfg.GoogleClientID != "" && cfg.GoogleClientSecret != "" {
-			if dir, err := config.ConfigDir(); err == nil && dir != "" {
-				client, _ = importbackend.NewClient(filepath.Join(dir, "import"), oauth.GoogleConfig{ClientID: cfg.GoogleClientID, ClientSecret: cfg.GoogleClientSecret}, oauth.SpotifyConfig{})
-			}
-		}
-		if client != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			if lists, err := client.YouTubePlaylists(ctx); err == nil {
-				for _, p := range lists {
-					if studio.YouTubePlaylistURL(p.ID) != "" {
-						msg.lists = append(msg.lists, studio.Item{ID: p.ID, Title: p.Name, Detail: fmt.Sprintf("%d videos", p.TrackCount), Kind: "playlist"})
-					}
-				}
-			}
 		}
 		return msg
 	}
@@ -1411,7 +1394,7 @@ func (a *App) openYTImportGuide() tea.Cmd {
 		reqID:        reqID,
 		acctSelected: map[string]bool{},
 	}
-	if s.ytPlaylistID != "" {
+	if s.ytShowingRes && s.ytPlaylistID != "" {
 		g.mode = 1
 		g.input = studio.YouTubePlaylistURL(s.ytPlaylistID)
 		g.title = s.label
@@ -1472,7 +1455,7 @@ func (a *App) authYTAccountCmd(reqID int) tea.Cmd {
 		if cat != nil {
 			pins = cat.Query("pins", "").Rows
 		}
-		listCtx, listCancel := context.WithTimeout(context.Background(), 25*time.Second)
+		listCtx, listCancel := context.WithTimeout(ctx, 25*time.Second)
 		defer listCancel()
 		return tuiYTAccountMsg{
 			reqID:  reqID,
@@ -1485,13 +1468,18 @@ func (a *App) authYTAccountCmd(reqID int) tea.Cmd {
 func (a *App) disconnectYTAccountCmd(reqID int) tea.Cmd {
 	cfg := a.config.Import
 	return func() tea.Msg {
+		var delErr error
 		if client, err := googleOnlyClient(cfg); err == nil {
-			_ = client.DeleteServiceToken("youtube")
+			delErr = client.DeleteServiceToken("youtube")
+		}
+		res := youtubeAccountStatus(cfg)
+		if delErr != nil {
+			res.Error = "Could not disconnect YouTube account: " + delErr.Error()
 		}
 		return tuiYTAccountMsg{
 			reqID:  reqID,
 			op:     "disconnect",
-			result: youtubeAccountStatus(cfg),
+			result: res,
 		}
 	}
 }
@@ -1525,8 +1513,12 @@ func (g *ytImportGuide) filteredAccountPlaylists() []YTAccountPlaylist {
 }
 
 func (a App) handleYTAccountMsg(msg tuiYTAccountMsg) (tea.Model, tea.Cmd) {
-	if msg.op == "import" && len(msg.result.Shelf) > 0 {
-		a.studio.ytPins = msg.result.Shelf
+	if msg.op == "import" {
+		if cat := a.studio.ensureCatalog(); cat != nil {
+			a.studio.ytPins = cat.Query("pins", "").Rows
+		} else if len(msg.result.Shelf) > 0 {
+			a.studio.ytPins = msg.result.Shelf
+		}
 	}
 	g := &a.studio.ytGuide
 	if !g.active || msg.reqID != g.reqID {
@@ -1541,9 +1533,14 @@ func (a App) handleYTAccountMsg(msg tuiYTAccountMsg) (tea.Model, tea.Cmd) {
 	}
 	if msg.op == "disconnect" {
 		g.acctConfigured = res.Configured
-		g.acctConnected = false
+		g.acctConnected = res.Connected
+		if res.Error != "" {
+			g.status = res.Error
+			return a, nil
+		}
 		g.acctPlaylists = nil
 		g.acctSelected = map[string]bool{}
+		g.acctEmptyNew = false
 		g.acctCursor = 0
 		g.status = "Disconnected YouTube account."
 		return a, nil
@@ -1558,19 +1555,18 @@ func (a App) handleYTAccountMsg(msg tuiYTAccountMsg) (tea.Model, tea.Cmd) {
 			g.status = res.Error
 			return a, nil
 		}
-		skippedTitles := map[string]bool{}
-		for _, s := range res.Skipped {
-			if idx := strings.Index(s, " ("); idx > 0 {
-				skippedTitles[s[:idx]] = true
-			}
+		importedIDs := map[string]bool{}
+		for _, id := range res.ImportedIDs {
+			importedIDs[id] = true
 		}
 		for i := range g.acctPlaylists {
-			if g.acctSelected[g.acctPlaylists[i].ID] && !skippedTitles[g.acctPlaylists[i].Title] {
+			if importedIDs[g.acctPlaylists[i].ID] {
 				g.acctPlaylists[i].Imported = true
 				g.acctPlaylists[i].LocalCopy = g.acctPlaylists[i].Privacy == "private"
 			}
 		}
 		g.acctSelected = map[string]bool{}
+		g.acctEmptyNew = false
 		g.acctImportedCount = res.Imported
 		g.acctSkipped = res.Skipped
 		if res.LastSaved != nil {
@@ -1578,7 +1574,7 @@ func (a App) handleYTAccountMsg(msg tuiYTAccountMsg) (tea.Model, tea.Cmd) {
 			g.saved = &cp
 		}
 		g.samples = res.LastTracks
-		g.status = ""
+		g.status = res.Error
 		return a, nil
 	}
 	g.acctLoaded = true
@@ -1591,7 +1587,17 @@ func (a App) handleYTAccountMsg(msg tuiYTAccountMsg) (tea.Model, tea.Cmd) {
 	if res.Connected {
 		g.acctEditing = false
 		g.acctPlaylists = res.Playlists
-		g.acctCursor = min(g.acctCursor, max(0, len(g.acctPlaylists)-1))
+		validIDs := make(map[string]bool, len(res.Playlists))
+		for _, pl := range res.Playlists {
+			validIDs[pl.ID] = true
+		}
+		for id := range g.acctSelected {
+			if !validIDs[id] {
+				delete(g.acctSelected, id)
+			}
+		}
+		filtered := g.filteredAccountPlaylists()
+		g.acctCursor = min(g.acctCursor, max(0, len(filtered)-1))
 	}
 	g.status = res.Error
 	return a, nil
@@ -1609,7 +1615,13 @@ func (a App) handleYTGuideKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.studio.ytGuideSeq++
 			g.reqID = a.studio.ytGuideSeq
 			g.acctWaitingAuth = false
-			g.status = "Sign-in cancelled."
+			st := youtubeAccountStatus(a.config.Import)
+			g.acctConnected = st.Connected
+			if st.Connected {
+				g.status = "Playlist loading cancelled. Press R to load your playlists."
+			} else {
+				g.status = "Sign-in cancelled."
+			}
 		}
 		return a, nil
 	}
@@ -1631,10 +1643,14 @@ func (a App) handleYTGuideKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			g.active = false
 			g.saved = nil
 			g.acctImportedCount = 0
+			g.status = ""
 			if n == 1 && len(tracks) > 0 {
 				return a.playStudioList(tracks, 0)
 			}
-			if n == 1 && saved != nil && saved.Kind != "localPlaylist" {
+			if n == 1 && saved != nil {
+				if saved.Kind == "localPlaylist" {
+					return a, a.studioLoad(model.ViewYouTube, "localPlaylist", saved.ID, saved.Title, false)
+				}
 				return a, a.studioLoad(model.ViewYouTube, "checkPlaylist", studio.YouTubePlaylistURL(saved.ID), saved.Title, false)
 			}
 			return a, nil
@@ -1643,11 +1659,13 @@ func (a App) handleYTGuideKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			g.acctSkipped = nil
 			g.saved = nil
 			g.samples = nil
+			g.status = ""
 			return a, nil
 		case "esc":
 			g.active = false
 			g.saved = nil
 			g.acctImportedCount = 0
+			g.status = ""
 		}
 		return a, nil
 	}
@@ -1881,18 +1899,23 @@ func (a App) handleYTAccountGuideKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "/":
 		g.acctFiltering = true
 	case "j", "down":
+		g.acctEmptyNew = false
 		if len(filtered) > 0 {
 			g.acctCursor = min(len(filtered)-1, g.acctCursor+1)
 		}
 	case "k", "up":
+		g.acctEmptyNew = false
 		g.acctCursor = max(0, g.acctCursor-1)
 	case "pgdown":
+		g.acctEmptyNew = false
 		if len(filtered) > 0 {
 			g.acctCursor = min(len(filtered)-1, g.acctCursor+10)
 		}
 	case "pgup":
+		g.acctEmptyNew = false
 		g.acctCursor = max(0, g.acctCursor-10)
 	case " ":
+		g.acctEmptyNew = false
 		if g.acctCursor < len(filtered) {
 			id := filtered[g.acctCursor].ID
 			if g.acctSelected == nil {
@@ -1905,6 +1928,7 @@ func (a App) handleYTAccountGuideKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case "a":
+		g.acctEmptyNew = false
 		if g.acctSelected == nil {
 			g.acctSelected = map[string]bool{}
 		}
@@ -1931,19 +1955,31 @@ func (a App) handleYTAccountGuideKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				g.acctSelected[pl.ID] = true
 			}
 		}
+		if len(g.acctSelected) == 0 {
+			g.acctEmptyNew = true
+			g.status = "All visible playlists are already imported."
+		} else {
+			g.acctEmptyNew = false
+			g.status = ""
+		}
 	case "R":
+		g.acctEmptyNew = false
 		a.studio.ytGuideSeq++
 		g.reqID = a.studio.ytGuideSeq
 		g.acctLoading = true
 		g.status = ""
 		return a, a.loadYTAccountCmd(g.reqID)
 	case "c":
+		g.acctEmptyNew = false
 		g.acctEditing = true
 		g.acctField = 0
 		g.status = ""
 	case "D":
+		g.acctEmptyNew = false
 		a.studio.ytGuideSeq++
 		g.reqID = a.studio.ytGuideSeq
+		g.busy = true
+		g.status = "Disconnecting YouTube account…"
 		return a, a.disconnectYTAccountCmd(g.reqID)
 	case "enter":
 		var chosen []YTAccountPlaylist
@@ -1952,7 +1988,7 @@ func (a App) handleYTAccountGuideKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				chosen = append(chosen, pl)
 			}
 		}
-		if len(chosen) == 0 && g.acctCursor < len(filtered) {
+		if len(chosen) == 0 && !g.acctEmptyNew && g.acctCursor < len(filtered) {
 			chosen = []YTAccountPlaylist{filtered[g.acctCursor]}
 			if g.acctSelected == nil {
 				g.acctSelected = map[string]bool{}
@@ -1960,9 +1996,14 @@ func (a App) handleYTAccountGuideKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			g.acctSelected[filtered[g.acctCursor].ID] = true
 		}
 		if len(chosen) == 0 {
-			g.status = "Select at least one playlist to import."
+			if g.acctEmptyNew {
+				g.status = "All visible playlists are already imported. Press Space to select one to re-import."
+			} else {
+				g.status = "Select at least one playlist to import."
+			}
 			return a, nil
 		}
+		g.acctEmptyNew = false
 		a.studio.ytGuideSeq++
 		g.reqID = a.studio.ytGuideSeq
 		g.busy = true
@@ -2438,6 +2479,9 @@ func (a App) ytGuideView(w, h int) string {
 			)
 			if len(g.acctSkipped) > 0 {
 				lines = append(lines, "", " "+errStyle.Render("Skipped: "+ansi.Truncate(strings.Join(g.acctSkipped, "; "), max(20, w-12), "…")))
+			}
+			if g.status != "" {
+				lines = append(lines, "", " "+errStyle.Render("Interrupted: "+ansi.Truncate(g.status, max(20, w-16), "…")))
 			}
 			actionHint := "Enter Done"
 			if g.acctImportedCount == 1 && len(g.samples) > 0 {

@@ -109,12 +109,14 @@ func (c *Client) ListPlaylistItems(ctx context.Context, playlistID string) ([]ma
 	return c.ListPlaylistItemsLimit(ctx, playlistID, 0)
 }
 
-// ListPlaylistItemsLimit is like ListPlaylistItems, stopping pagination once
-// at least `limit` video IDs have been collected when limit > 0.
+// ListPlaylistItemsLimit is like ListPlaylistItems, fetching successive pages
+// and resolving video metadata per page until at least `limit` unique playable
+// tracks (Duration > 0 with non-deleted/private title) are collected when
+// limit > 0, or until pagination ends.
 func (c *Client) ListPlaylistItemsLimit(ctx context.Context, playlistID string, limit int) ([]match.Track, error) {
-	var videoIDs []string
-	fallbackArtists := map[string]string{}
-	fallbackTitles := map[string]string{}
+	var tracks []match.Track
+	seenPlayable := map[string]bool{}
+	playableCount := 0
 
 	pageToken := ""
 	for {
@@ -130,50 +132,66 @@ func (c *Client) ListPlaylistItemsLimit(ctx context.Context, playlistID string, 
 		if err := c.get(ctx, "/playlistItems", params, &body); err != nil {
 			return nil, err
 		}
+
+		pageIDs := make([]string, 0, len(body.Items))
+		fallbackArtists := map[string]string{}
+		fallbackTitles := map[string]string{}
 		for _, item := range body.Items {
 			vid := item.ContentDetails.VideoID
 			if vid == "" {
 				continue
 			}
-			videoIDs = append(videoIDs, vid)
+			pageIDs = append(pageIDs, vid)
 			fallbackTitles[vid] = item.Snippet.Title
 			if item.Snippet.VideoOwnerChannelTitle != "" {
 				fallbackArtists[vid] = item.Snippet.VideoOwnerChannelTitle
 			}
-			if limit > 0 && len(videoIDs) >= limit {
-				break
+		}
+
+		meta, err := c.videosByID(ctx, pageIDs)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, vid := range pageIDs {
+			info, ok := meta[vid]
+			if !ok {
+				// Deleted / private / region-locked; use playlist snippet.
+				artists := []string(nil)
+				if a, ok := fallbackArtists[vid]; ok {
+					artists = []string{a}
+				}
+				tracks = append(tracks, match.Track{
+					ID:      vid,
+					Title:   fallbackTitles[vid],
+					Artists: artists,
+				})
+				continue
+			}
+			tr := toTrack(vid, info)
+			tracks = append(tracks, tr)
+			if limit > 0 && tr.Duration > 0 && tr.Duration <= 86400 && isPlayableTrackTitle(tr.Title) && !seenPlayable[vid] {
+				seenPlayable[vid] = true
+				playableCount++
+				if playableCount >= limit {
+					return tracks, nil
+				}
 			}
 		}
-		if body.NextPageToken == "" || (limit > 0 && len(videoIDs) >= limit) {
-			break
+
+		if body.NextPageToken == "" {
+			return tracks, nil
 		}
 		pageToken = body.NextPageToken
 	}
+}
 
-	meta, err := c.videosByID(ctx, videoIDs)
-	if err != nil {
-		return nil, err
+func isPlayableTrackTitle(title string) bool {
+	switch strings.TrimSpace(title) {
+	case "", "Deleted video", "Private video", "[Deleted video]", "[Private video]":
+		return false
 	}
-
-	tracks := make([]match.Track, 0, len(videoIDs))
-	for _, vid := range videoIDs {
-		info, ok := meta[vid]
-		if !ok {
-			// Deleted / private / region-locked; use playlist snippet.
-			artists := []string(nil)
-			if a, ok := fallbackArtists[vid]; ok {
-				artists = []string{a}
-			}
-			tracks = append(tracks, match.Track{
-				ID:      vid,
-				Title:   fallbackTitles[vid],
-				Artists: artists,
-			})
-			continue
-		}
-		tracks = append(tracks, toTrack(vid, info))
-	}
-	return tracks, nil
+	return true
 }
 
 // ListLikedVideos returns the user's liked videos (the special "LL"

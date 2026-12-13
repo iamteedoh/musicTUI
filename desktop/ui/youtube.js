@@ -133,7 +133,11 @@ async function importYouTubeSelection(discover, mode, title, input, existing = [
   return { ...shelf, tracks: list.Rows }
 }
 
-function openYouTubeImport(initial, onSaved, play, playlists, openExisting) {
+let activeYouTubeImportToken = 0
+function openYouTubeImport(initial, onSaved, play, playlists, openExisting, savedPlaylists = playlists) {
+  const dialogToken = ++activeYouTubeImportToken
+  let dialogClosed = false
+  const isCurrentDialog = () => !dialogClosed && dialogToken === activeYouTubeImportToken && Boolean(dialog.open)
   const accountAPI = () => window.go?.main?.Player?.YouTubeAccount
   const hasAccountAPI = () => typeof accountAPI() === 'function'
   let mode = initial.mode || (initial.link ? 'playlist' : hasAccountAPI() ? 'account' : 'playlist'),
@@ -276,7 +280,7 @@ function openYouTubeImport(initial, onSaved, play, playlists, openExisting) {
       acct.loading = false
       acct.error = 'Could not load your YouTube account status.'
     }
-    if (mode === 'account' && dialog.open) renderAccount()
+    if (mode === 'account' && isCurrentDialog()) renderAccount()
   }
   async function saveCredsAndAuth() {
     if (acct.waitingAuth) return
@@ -332,7 +336,7 @@ function openYouTubeImport(initial, onSaved, play, playlists, openExisting) {
       acct.waitingAuth = false
       acct.error = 'Could not complete Google sign-in.'
     }
-    if (mode === 'account' && dialog.open) renderAccount()
+    if (mode === 'account' && isCurrentDialog()) renderAccount()
   }
   async function cancelGoogleAuth() {
     acct.requestID++
@@ -341,21 +345,25 @@ function openYouTubeImport(initial, onSaved, play, playlists, openExisting) {
     try {
       await accountAPI()('cancelAuth', '')
     } catch {}
-    if (mode === 'account' && dialog.open) renderAccount()
+    if (mode === 'account' && isCurrentDialog()) renderAccount()
   }
   async function disconnectAccount() {
     acct.requestID++
     acct.error = ''
-    acct.playlists = []
-    acct.selected.clear()
     try {
       const res = await accountAPI()('disconnect', '')
       acct.configured = !!res.Configured
       acct.connected = !!res.Connected
+      if (res.Error) {
+        acct.error = res.Error
+      } else {
+        acct.playlists = []
+        acct.selected.clear()
+      }
     } catch {
       acct.error = 'Could not disconnect your YouTube account.'
     }
-    if (mode === 'account' && dialog.open) renderAccount()
+    if (mode === 'account' && isCurrentDialog()) renderAccount()
   }
   async function importSelectedAccountPlaylists() {
     if (acct.importing || !acct.selected.size) return
@@ -368,7 +376,7 @@ function openYouTubeImport(initial, onSaved, play, playlists, openExisting) {
     let offProgress
     if (typeof window.runtime?.EventsOn === 'function') {
       offProgress = window.runtime.EventsOn('youtubeImportProgress', (p) => {
-        if (!acct.importing) return
+        if (!acct.importing || !isCurrentDialog()) return
         acct.progress = `Importing ${p.Done} of ${p.Total}: ${p.Title || 'playlist'}…`
         const st = dialog.querySelector('#ytStatus')
         if (st) st.textContent = acct.progress
@@ -382,22 +390,26 @@ function openYouTubeImport(initial, onSaved, play, playlists, openExisting) {
       if (res.NeedsReauth) {
         acct.connected = false
         acct.error = res.Error || 'Your Google sign-in expired. Sign in again.'
-        return renderAccount()
+        if (isCurrentDialog()) renderAccount()
+        else notify(acct.error)
+        return
       }
       if (res.Error && !res.Imported) {
         acct.error = res.Error
-        return renderAccount()
+        if (isCurrentDialog()) renderAccount()
+        else notify(acct.error)
+        return
       }
-      const skippedTitles = new Set((res.Skipped || []).map((s) => s.split(' (')[0]))
+      const importedIDs = new Set(res.ImportedIDs || [])
       for (const pl of chosen) {
-        if (!skippedTitles.has(pl.Title)) {
+        if (importedIDs.has(pl.ID)) {
           pl.Imported = true
           pl.LocalCopy = pl.Privacy === 'private'
         }
       }
       acct.selected.clear()
-      if (!dialog.open) return notify(`Imported ${res.Imported} playlist${res.Imported === 1 ? '' : 's'}`)
-      if (res.Imported === 1 && res.LastSaved && res.LastTracks?.length) {
+      if (!isCurrentDialog()) return notify(`Imported ${res.Imported} playlist${res.Imported === 1 ? '' : 's'}`)
+      if (res.Imported === 1 && res.LastSaved && res.LastTracks?.length && !res.Error) {
         onSaved(res.Shelf, res.LastTracks, res.LastSaved)
         return ready(res.LastSaved, res.LastTracks)
       }
@@ -406,7 +418,8 @@ function openYouTubeImport(initial, onSaved, play, playlists, openExisting) {
       acct.importing = false
       acct.progress = ''
       acct.error = 'Could not complete the import. Check your connection and try again.'
-      if (mode === 'account' && dialog.open) renderAccount()
+      if (mode === 'account' && isCurrentDialog()) renderAccount()
+      else notify(acct.error)
     } finally {
       if (typeof offProgress === 'function') offProgress()
     }
@@ -416,13 +429,16 @@ function openYouTubeImport(initial, onSaved, play, playlists, openExisting) {
     const skipped = (res.Skipped || []).length
       ? `<div class="ytNote">${icon('eye')}<span>Skipped: ${esc(res.Skipped.join('; '))}</span></div>`
       : ''
+    const partialErr = res.Error
+      ? `<div class="ytNote">${icon('eye')}<span>Interrupted: ${esc(res.Error)}</span></div>`
+      : ''
     const openBtn =
       n === 1 && res.LastSaved
         ? control('openImported', 'Open playlist', 'primary', 'list-music')
         : btn('cancel', 'Done', '', 'Done', 'primary')
     render(
       'Playlists imported',
-      `<div class="ytSaved">${icon('circle-check')}<div><strong>${n} playlist${n === 1 ? '' : 's'} saved to Your playlists</strong><p>Public and unlisted playlists stay live-synced. Private playlists are saved as local copies.</p></div></div>${skipped}`,
+      `<div class="ytSaved">${icon('circle-check')}<div><strong>${n} playlist${n === 1 ? '' : 's'} saved to Your playlists</strong><p>Public and unlisted playlists stay live-synced. Private playlists are saved as local copies.</p></div></div>${skipped}${partialErr}`,
       control('moreAccount', 'Import more') +
         (n === 1 && res.LastSaved ? btn('cancel', 'Close') : '') +
         openBtn,
@@ -617,6 +633,7 @@ function openYouTubeImport(initial, onSaved, play, playlists, openExisting) {
   }
   if (typeof dialog.addEventListener === 'function') {
     const onClose = () => {
+      dialogClosed = true
       if (acct.waitingAuth && hasAccountAPI()) {
         acct.waitingAuth = false
         acct.requestID++
@@ -794,7 +811,7 @@ function openYouTubeImport(initial, onSaved, play, playlists, openExisting) {
         mode,
         title.trim(),
         input,
-        playlists(),
+        savedPlaylists(),
       )
       if (result.Error) {
         error(result.Error)

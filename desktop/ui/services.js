@@ -29,6 +29,7 @@ const Services = (() => {
     return activity(data.StreamStatus || (data.Live ? 'Tuning in…' : 'Loading audio…'))
   }
   const shelfItems = () => pins
+  const savedRemoteLists = () => pins.filter((t) => t.Kind !== 'localPlaylist')
   const remoteLists = () =>
     [...pins, ...lists.filter((t) => !pins.some((p) => p.ID === t.ID))].filter((t) => t.Kind !== 'localPlaylist')
   const sourcePlaylistID = (t) =>
@@ -244,6 +245,7 @@ const Services = (() => {
         if (failed && entry === catalogs.youtube) return run('retry')
         return run('playlist', list.ID)
       },
+      savedRemoteLists,
     )
   }
   function run(op, id) {

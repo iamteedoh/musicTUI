@@ -64,6 +64,7 @@ type Desktop struct {
 	ytMu            sync.Mutex
 	ytImportCfg     config.ImportConfig
 	ytAuthCancel    context.CancelFunc
+	ytAuthSeq       uint64
 }
 
 type ytGoogleCredsMsg struct {
@@ -688,7 +689,11 @@ func (d *Desktop) YouTubeAccount(op, payload string) YTAccountResult {
 	case "disconnect":
 		d.cancelYouTubeAuth()
 		if client, err := googleOnlyClient(cfg); err == nil {
-			_ = client.DeleteServiceToken("youtube")
+			if err := client.DeleteServiceToken("youtube"); err != nil {
+				res := youtubeAccountStatus(cfg)
+				res.Error = "Could not disconnect YouTube account: " + err.Error()
+				return res
+			}
 		}
 		return youtubeAccountStatus(cfg)
 	case "auth":
@@ -701,12 +706,16 @@ func (d *Desktop) YouTubeAccount(op, payload string) YTAccountResult {
 		d.cancelYouTubeAuth()
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		d.ytMu.Lock()
+		d.ytAuthSeq++
+		seq := d.ytAuthSeq
 		d.ytAuthCancel = cancel
 		d.ytMu.Unlock()
 		defer func() {
 			cancel()
 			d.ytMu.Lock()
-			d.ytAuthCancel = nil
+			if d.ytAuthSeq == seq {
+				d.ytAuthCancel = nil
+			}
 			d.ytMu.Unlock()
 		}()
 		if err := client.AuthYouTube(ctx); err != nil {
@@ -716,7 +725,7 @@ func (d *Desktop) YouTubeAccount(op, payload string) YTAccountResult {
 			res.NeedsReauth = reauth
 			return res
 		}
-		listCtx, listCancel := context.WithTimeout(context.Background(), 25*time.Second)
+		listCtx, listCancel := context.WithTimeout(ctx, 25*time.Second)
 		defer listCancel()
 		return listYouTubeAccountPlaylists(listCtx, cfg, pins)
 	case "playlists":
