@@ -26,6 +26,7 @@ type YTAccountPlaylist struct {
 	Title      string
 	TrackCount int
 	Privacy    string // "public", "unlisted", or "private"
+	IsMusic    bool
 	Imported   bool
 	LocalCopy  bool
 }
@@ -33,19 +34,20 @@ type YTAccountPlaylist struct {
 // YTAccountResult is returned by YouTube account operations for both musicGUI
 // and musicTUI. Client secrets are never included in this struct.
 type YTAccountResult struct {
-	Configured  bool
-	Connected   bool
-	ClientID    string              `json:",omitempty"`
-	HasSecret   bool                `json:",omitempty"`
-	Playlists   []YTAccountPlaylist `json:",omitempty"`
-	Shelf       []studio.Item       `json:",omitempty"`
-	Imported    int                 `json:",omitempty"`
-	ImportedIDs []string            `json:",omitempty"`
-	Skipped     []string            `json:",omitempty"`
-	LastSaved   *studio.Item        `json:",omitempty"`
-	LastTracks  []studio.Item       `json:",omitempty"`
-	Error       string              `json:",omitempty"`
-	NeedsReauth bool                `json:",omitempty"`
+	Configured      bool
+	Connected       bool
+	MusicClassified bool                `json:",omitempty"`
+	ClientID        string              `json:",omitempty"`
+	HasSecret       bool                `json:",omitempty"`
+	Playlists       []YTAccountPlaylist `json:",omitempty"`
+	Shelf           []studio.Item       `json:",omitempty"`
+	Imported        int                 `json:",omitempty"`
+	ImportedIDs     []string            `json:",omitempty"`
+	Skipped         []string            `json:",omitempty"`
+	LastSaved       *studio.Item        `json:",omitempty"`
+	LastTracks      []studio.Item       `json:",omitempty"`
+	Error           string              `json:",omitempty"`
+	NeedsReauth     bool                `json:",omitempty"`
 }
 
 func googleOnlyClient(cfg config.ImportConfig) (*importbackend.Client, error) {
@@ -162,7 +164,7 @@ func formatYouTubeAccountError(err error) (string, bool) {
 	return "Could not reach your YouTube account: " + err.Error(), false
 }
 
-func annotateAccountPlaylists(lists []youtube.Playlist, pins []studio.Item) []YTAccountPlaylist {
+func annotateAccountPlaylists(lists []youtube.Playlist, pins []studio.Item, musicMap map[string]bool) []YTAccountPlaylist {
 	pinned := make(map[string]studio.Item, len(pins))
 	for _, p := range pins {
 		pinned[p.ID] = p
@@ -187,6 +189,7 @@ func annotateAccountPlaylists(lists []youtube.Playlist, pins []studio.Item) []YT
 			Title:      pl.Name,
 			TrackCount: pl.TrackCount,
 			Privacy:    privacy,
+			IsMusic:    musicMap[pl.ID],
 			Imported:   imported,
 			LocalCopy:  imported && existing.Kind == "localPlaylist",
 		})
@@ -217,7 +220,17 @@ func listYouTubeAccountPlaylists(ctx context.Context, cfg config.ImportConfig, p
 		}
 		return res
 	}
-	res.Playlists = annotateAccountPlaylists(lists, pins)
+	// Classify which playlists contain Music-category ("10") tracks so the picker
+	// can hide non-music YouTube video playlists by default. Classification errors
+	// fall back gracefully to showing all playlists.
+	var musicMap map[string]bool
+	if len(lists) > 0 {
+		if classified, cerr := client.ClassifyYouTubeMusicPlaylists(ctx, lists, 5); cerr == nil {
+			musicMap = classified
+			res.MusicClassified = true
+		}
+	}
+	res.Playlists = annotateAccountPlaylists(lists, pins, musicMap)
 	return res
 }
 

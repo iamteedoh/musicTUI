@@ -157,6 +157,9 @@ function openYouTubeImport(initial, onSaved, play, playlists, openExisting, save
     clientSecret: '',
     hasSecret: false,
     playlists: [],
+    musicClassified: false,
+    musicOnly: true,
+    musicToggleTouched: false,
     filter: '',
     selected: new Set(),
     error: '',
@@ -206,8 +209,14 @@ function openYouTubeImport(initial, onSaved, play, playlists, openExisting, save
   }
   function filteredAccountLists() {
     const q = acct.filter.trim().toLowerCase()
-    if (!q) return acct.playlists
-    return acct.playlists.filter((p) => (p.Title || '').toLowerCase().includes(q))
+    return acct.playlists.filter((p) => {
+      if (acct.musicOnly && acct.musicClassified && !p.IsMusic) return false
+      if (q && !(p.Title || '').toLowerCase().includes(q)) return false
+      return true
+    })
+  }
+  function musicPlaylistCount() {
+    return acct.playlists.filter((p) => p.IsMusic).length
   }
   function accountRowHTML(p) {
     const checked = acct.selected.has(p.ID)
@@ -237,9 +246,14 @@ function openYouTubeImport(initial, onSaved, play, playlists, openExisting, save
     const list = dialog.querySelector('.ytAccountList')
     if (!list) return
     const items = filteredAccountLists()
+    const emptyText = acct.playlists.length
+      ? acct.musicOnly && acct.musicClassified
+        ? 'No music playlists match. Switch to All to include YouTube video playlists.'
+        : 'No playlists match your filter.'
+      : 'No playlists were found on this YouTube account.'
     list.innerHTML = items.length
       ? items.map(accountRowHTML).join('')
-      : `<div class="ytAccountEmpty">${acct.playlists.length ? 'No playlists match your filter.' : 'No playlists were found on this YouTube account.'}</div>`
+      : `<div class="ytAccountEmpty">${emptyText}</div>`
     for (const input of list.querySelectorAll('input[data-pick]')) {
       input.onchange = () => {
         const id = input.dataset.pick
@@ -249,7 +263,24 @@ function openYouTubeImport(initial, onSaved, play, playlists, openExisting, save
         updateAccountSelectionUI()
       }
     }
+    const musicBtn = dialog.querySelector('[data-guide="filterMusic"]')
+    const allBtn = dialog.querySelector('[data-guide="filterAll"]')
+    if (musicBtn) musicBtn.setAttribute('aria-pressed', String(acct.musicOnly))
+    if (allBtn) allBtn.setAttribute('aria-pressed', String(!acct.musicOnly))
     updateAccountSelectionUI()
+  }
+  function applyAccountPlaylists(res) {
+    acct.playlists = res.Playlists || []
+    acct.musicClassified = !!res.MusicClassified
+    if (acct.musicClassified && !acct.musicToggleTouched) {
+      acct.musicOnly = acct.playlists.some((p) => p.IsMusic)
+    }
+    const validIDs = new Set(
+      acct.playlists.filter((p) => !acct.musicOnly || !acct.musicClassified || p.IsMusic).map((p) => p.ID),
+    )
+    for (const id of [...acct.selected]) {
+      if (!validIDs.has(id)) acct.selected.delete(id)
+    }
   }
   async function loadAccount(force = false) {
     if (!hasAccountAPI()) return
@@ -267,13 +298,9 @@ function openYouTubeImport(initial, onSaved, play, playlists, openExisting, save
       acct.connected = !!res.Connected
       if (res.ClientID && !acct.clientID) acct.clientID = res.ClientID
       acct.hasSecret = !!res.HasSecret
-      acct.playlists = res.Playlists || []
+      applyAccountPlaylists(res)
       acct.error = res.Error || ''
       if (res.Connected) acct.editingCreds = false
-      const validIDs = new Set(acct.playlists.map((p) => p.ID))
-      for (const id of [...acct.selected]) {
-        if (!validIDs.has(id)) acct.selected.delete(id)
-      }
     } catch {
       if (req !== acct.requestID) return
       acct.loaded = true
@@ -329,7 +356,7 @@ function openYouTubeImport(initial, onSaved, play, playlists, openExisting, save
       acct.loaded = true
       acct.configured = !!res.Configured
       acct.connected = !!res.Connected
-      acct.playlists = res.Playlists || []
+      applyAccountPlaylists(res)
       acct.error = res.Error || ''
     } catch {
       if (req !== acct.requestID) return
@@ -555,17 +582,25 @@ function openYouTubeImport(initial, onSaved, play, playlists, openExisting, save
       return
     }
     const disabled = acct.importing ? ' disabled' : ''
+    const musicTotal = musicPlaylistCount()
+    const scopeToggle = acct.musicClassified
+      ? `<div class="ytScopeToggle" role="group" aria-label="Playlist type filter">
+          <button type="button" data-guide="filterMusic" aria-pressed="${acct.musicOnly}"${disabled}>${icon('music-2')}Music only (${musicTotal})</button>
+          <button type="button" data-guide="filterAll" aria-pressed="${!acct.musicOnly}"${disabled}>All playlists (${acct.playlists.length})</button>
+        </div>`
+      : ''
     render(
       'Import from YouTube Music',
       modes +
         `<div class="ytAccountBar">
-          <strong>Your YouTube playlists (${acct.playlists.length})</strong>
+          <strong>Your YouTube playlists</strong>
           <div class="ytAccountBarTools">
             ${control('acctRefresh', '', 'chip', 'refresh-cw')}
             ${control('editCreds', 'Credentials', 'chip', 'settings-2')}
             ${control('disconnect', 'Disconnect', 'chip', 'x')}
           </div>
         </div>
+        ${scopeToggle}
         <div class="ytAccountControls">
           <input type="search" id="ytAccountFilter" value="${esc(acct.filter)}" placeholder="Filter playlists…" aria-label="Filter playlists" autocomplete="off"${disabled}>
           <div class="ytSelectTools">
@@ -588,6 +623,21 @@ function openYouTubeImport(initial, onSaved, play, playlists, openExisting, save
       refreshBtn.setAttribute('aria-label', 'Refresh account playlists')
     }
     refreshAccountListDOM()
+    bind('filterMusic', () => {
+      if (acct.importing) return
+      acct.musicToggleTouched = true
+      acct.musicOnly = true
+      for (const p of acct.playlists) {
+        if (!p.IsMusic) acct.selected.delete(p.ID)
+      }
+      refreshAccountListDOM()
+    })
+    bind('filterAll', () => {
+      if (acct.importing) return
+      acct.musicToggleTouched = true
+      acct.musicOnly = false
+      refreshAccountListDOM()
+    })
     const filterEl = dialog.querySelector('#ytAccountFilter')
     if (filterEl) {
       filterEl.oninput = () => {

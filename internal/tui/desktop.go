@@ -725,11 +725,11 @@ func (d *Desktop) YouTubeAccount(op, payload string) YTAccountResult {
 			res.NeedsReauth = reauth
 			return res
 		}
-		listCtx, listCancel := context.WithTimeout(ctx, 25*time.Second)
+		listCtx, listCancel := context.WithTimeout(ctx, 45*time.Second)
 		defer listCancel()
 		return listYouTubeAccountPlaylists(listCtx, cfg, pins)
 	case "playlists":
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 		return listYouTubeAccountPlaylists(ctx, cfg, pins)
 	case "import":
