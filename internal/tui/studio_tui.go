@@ -460,12 +460,25 @@ func (a *App) tuneStream(list tuiStreamList, start int64) tea.Cmd {
 					evCh <- e
 					return
 				case "error", "stopped":
-					select {
-					case err := <-in.done:
-						if err != nil {
-							e.Error = err.Error()
+					if e.Kind == "error" && e.Error == "No playable audio received" {
+						timer := time.NewTimer(500 * time.Millisecond)
+						select {
+						case err := <-in.done:
+							if err != nil {
+								e.Error = err.Error()
+							}
+						case <-in.ctx.Done():
+						case <-timer.C:
 						}
-					default:
+						timer.Stop()
+					} else {
+						select {
+						case err := <-in.done:
+							if err != nil {
+								e.Error = err.Error()
+							}
+						default:
+						}
 					}
 					evCh <- e
 					return

@@ -41,6 +41,8 @@ func TestPublicMediaQueries(t *testing.T) {
 func TestSourceRows(t *testing.T) {
 	entries := []byte(`{"id":"sMcWOaJFuw0","title":"Carefree","channel":"Kevin MacLeod - Topic","duration":206}
 {"id":"sMcWOaJFuw1","title":"private","availability":"private"}
+{"id":"sMcWOaJFuw3","title":"[Private video]"}
+{"id":"sMcWOaJFuw4","title":"[Deleted video]"}
 {"id":"sMcWOaJFuw2","title":"live","live_status":"is_live"}
 {"id":"../track","title":"bad"}`)
 	list, err := sourceRows("youtube", entries)

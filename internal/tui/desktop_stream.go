@@ -81,12 +81,27 @@ func (in *streamInput) forward(events <-chan audio.Event, send func(audio.Event)
 			case "error", "stopped":
 				// An output device failure can precede the first byte of
 				// audio. Never wait on a writer blocked on a dead bridge.
-				select {
-				case err := <-in.done:
-					if err != nil {
-						e.Error = err.Error()
+				// When the bridge reports zero audio received, the pipe writer
+				// has already hit EOF, so give Decode's error a moment to land.
+				if e.Kind == "error" && e.Error == "No playable audio received" {
+					timer := time.NewTimer(500 * time.Millisecond)
+					select {
+					case err := <-in.done:
+						if err != nil {
+							e.Error = err.Error()
+						}
+					case <-in.ctx.Done():
+					case <-timer.C:
 					}
-				default:
+					timer.Stop()
+				} else {
+					select {
+					case err := <-in.done:
+						if err != nil {
+							e.Error = err.Error()
+						}
+					default:
+					}
 				}
 			default:
 				send(e)

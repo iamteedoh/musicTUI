@@ -191,9 +191,18 @@ func (c *Catalog) lookupTracks(ctx context.Context, service, key string) ([]reco
 			}
 		}
 	}
+	playlist := PlaylistID(target)
+	if service == "youtube" && playlist != "" {
+		// Prefer YouTube Music's playlist view so replaced or Music Premium-only
+		// Art Track IDs resolve to their playable official audio counterparts.
+		if data, lookupErr := musicLookup(ctx, "playlist", playlist, 12*time.Second); lookupErr == nil {
+			if tracks, parseErr := sourceRows(service, data); parseErr == nil {
+				return tracks, nil
+			}
+		}
+	}
 	cmd := sourceCommand(ctx, target, "--flat-playlist", "--playlist-end", "250", "--print", "%(.{id,title,channel,uploader,duration,artist,thumbnail,thumbnails,webpage_url,live_status,availability,playlist_title})j")
 	var diagnostic limitedOutput
-	playlist := PlaylistID(target)
 	if playlist != "" {
 		cmd.Stderr = &diagnostic
 	}
@@ -206,12 +215,6 @@ func (c *Catalog) lookupTracks(ctx context.Context, service, key string) ([]reco
 	if playlist != "" {
 		if tracks, parseErr := sourceRows(service, out.buf.Bytes()); parseErr == nil {
 			return tracks, nil
-		}
-		// Some Music playlists do not resolve through the regular video catalog.
-		if data, lookupErr := musicLookup(ctx, "playlist", playlist, 12*time.Second); lookupErr == nil {
-			if tracks, parseErr := sourceRows(service, data); parseErr == nil {
-				return tracks, nil
-			}
 		}
 		if err != nil {
 			return nil, playlistFailure(diagnostic.buf.String())
@@ -228,7 +231,7 @@ func sourceRows(service string, b []byte) ([]record, error) {
 	rows := []record{}
 	for _, line := range bytes.Split(b, []byte("\n")) {
 		var e sourceEntry
-		if json.Unmarshal(line, &e) != nil || e.Title == "" || e.Status == "is_upcoming" || e.Status == "is_live" || e.Status == "post_live" || e.Duration < 0 || e.Duration > 86400 {
+		if json.Unmarshal(line, &e) != nil || e.Title == "" || e.Title == "[Private video]" || e.Title == "[Deleted video]" || e.Status == "is_upcoming" || e.Status == "is_live" || e.Status == "post_live" || e.Duration < 0 || e.Duration > 86400 {
 			continue
 		}
 		if e.Availability != "" && e.Availability != "public" && e.Availability != "unlisted" {
