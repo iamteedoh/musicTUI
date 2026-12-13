@@ -18,6 +18,12 @@ function fixture(view, discover) {
     view,
     actions,
     URL,
+    $: () => null,
+    icon: () => '',
+    esc: (value) => value,
+    btn: () => '',
+    group: () => '',
+    action: () => '',
     document: { querySelector: () => null },
     browser: { querySelector: () => null },
     screenView() {},
@@ -44,6 +50,55 @@ test('Library and Streaming have distinct source buttons', () => {
   assert.doesNotMatch(library, /data-go="(spotify|radio)"/)
   assert.match(streaming, /data-go="spotify"[^>]*>Spotify<\/button>/)
   assert.match(streaming, /data-go="radio"[^>]*>Radio<\/button>/)
+})
+
+test('loading feedback follows audio startup and retries, never paused or finished playback', () => {
+  const { audioActivity } = fixture('youtube').services
+  const waiting = { Broadcast: 'youtube', Buffering: true }
+  assert.match(audioActivity(waiting), /loadingWave.*Loading audio…/)
+  assert.match(audioActivity({ ...waiting, StreamStatus: 'Reconnecting…' }), /Reconnecting…/)
+  assert.match(audioActivity({ ...waiting, Live: true }), /Tuning in…/)
+  for (const state of [
+    {},
+    { Buffering: true },
+    { Broadcast: 'youtube', Playing: true, Buffering: false },
+    { Broadcast: 'youtube', Playing: false, Buffering: false },
+    { Broadcast: 'youtube', StreamStatus: 'Playback interrupted' },
+    { Broadcast: 'youtube', StreamStatus: 'Queue ended' },
+  ])
+    assert.equal(audioActivity(state), '')
+})
+
+test('YouTube shows lookup activity until completion, failure or cancellation', async () => {
+  let finish
+  const app = fixture(
+    'youtube',
+    () =>
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+  )
+  const page = () => app.services.page('youtube', () => '')
+  const pending = app.services.run('search', 'https://youtu.be/sMcWOaJFuw0')
+  assert.match(page(), /role="status".*loadingWave.*Loading track…/)
+  app.services.run('clear')
+  assert.doesNotMatch(page(), /loadingWave/)
+  finish({ Rows: [{ ID: 'late' }] })
+  await pending
+  assert.deepEqual(app.actions, [])
+
+  const playlist = app.services.run('search', 'https://music.youtube.com/playlist?list=PLexample')
+  assert.match(page(), /loadingWave.*Loading playlist…/)
+  finish({ Rows: [] })
+  await playlist
+  assert.doesNotMatch(page(), /loadingWave/)
+
+  const search = app.services.run('search', 'demo')
+  assert.match(page(), /loadingWave.*Searching YouTube Music…/)
+  finish({ Error: 'Unavailable' })
+  await search
+  assert.doesNotMatch(page(), /loadingWave/)
+  assert.match(page(), /Unavailable/)
 })
 
 test('playing a result opens Now Playing with the selected queue index and no web player', async () => {
@@ -163,8 +218,6 @@ function dialogFixture(app) {
       app.closed = true
     },
   }
-  app.esc = (s) => s
-  app.icon = app.btn = () => ''
   app.showDialog = (_, title, body, buttons) => {
     controls.clear()
     app.page = [title, body, buttons].join(' ')

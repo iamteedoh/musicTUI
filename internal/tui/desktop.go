@@ -184,7 +184,7 @@ func (d *Desktop) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if b := d.live; b != nil {
 		if a.playback.IsPlaying || a.playback.Track != nil && !a.resumePending && (a.playback.Track != old.playback.Track || old.resumePending) {
 			d.stopBroadcast()
-		} else {
+		} else if b.engine != nil {
 			if a.playback.Volume != old.playback.Volume {
 				_ = b.engine.SetVolume(a.playback.Volume)
 			}

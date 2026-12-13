@@ -21,6 +21,13 @@ const Services = (() => {
     visit = 0
   const btnFor = (op, label, glyph = '', cls = 'chip') => btn('service:' + op, label, glyph, label, cls)
   const api = () => window.go.main.Player
+  function activity(message) {
+    return `<span class="streamActivity"><span class="loadingWave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>${esc(message)}</span>`
+  }
+  function audioActivity(data) {
+    if (!data.Broadcast || !data.Buffering) return ''
+    return activity(data.StreamStatus || (data.Live ? 'Tuning in…' : 'Loading audio…'))
+  }
   const shelfItems = () => [...pins, ...lists.filter((t) => !pins.some((p) => p.ID === t.ID))]
   const remoteLists = () => shelfItems().filter((t) => t.Kind !== 'localPlaylist')
   function renderPins(result) {
@@ -96,6 +103,7 @@ const Services = (() => {
     if (autoplay && requestedAt === visit && entry.items.length) start(entry.items, 0)
   }
   function lookupStatus(entry, status) {
+    if (entry.loading) return `<div class="lookupLoading" role="status">${activity(status)}</div>`
     if (!entry.error) return `<div class="empty" role="status">${esc(status)}</div>`
     const help = entry.access
       ? '<p>If you own this playlist, choose <b>Edit playlist → Privacy → Unlisted → Save</b> in YouTube Music. Return here and choose <b>Retry</b>. Anyone with the link can view it.</p>'
@@ -131,9 +139,12 @@ const Services = (() => {
       const tools =
         save + (entry.items?.length > 1 && !radio ? btnFor('track:0', 'Play all', 'play', 'primary') : '')
       const close = action('service:clear', 'x', 'Close results')
-      const status = entry.loading
-        ? 'Searching ' + name + '…'
-        : entry.error || (!entry.items.length ? 'No matches. Try another search.' : '')
+      let status = entry.error || (!entry.items.length ? 'No matches. Try another search.' : '')
+      if (entry.loading) {
+        if (entry.playlistID || entry.operation === 'localPlaylist') status = 'Loading playlist…'
+        else if (entry.autoplay) status = 'Loading track…'
+        else status = 'Searching ' + name + '…'
+      }
       return (
         form +
         group(
@@ -292,6 +303,7 @@ const Services = (() => {
   }
   return {
     providers,
+    audioActivity,
     native,
     has,
     init,
