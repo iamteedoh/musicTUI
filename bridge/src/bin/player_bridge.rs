@@ -140,6 +140,9 @@ fn emit_spectrum(buf: &mut Vec<u8>, data: &SpectrumData) {
 
 #[tokio::main]
 async fn main() {
+    #[cfg(target_os = "linux")]
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
     // Initialize env_logger so librespot's log:: macros actually emit to
     // stderr. Without this, every librespot error/warning was silently
     // swallowed, leaving us with an empty bridge.log and nothing to

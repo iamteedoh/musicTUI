@@ -4,16 +4,28 @@ DIST        := dist
 # The real build lives in ./tools/build, a Go program, so it runs identically
 # on Linux, macOS and Windows (where there is no make). This Makefile is a thin
 # convenience wrapper; keep the logic there so the two can't drift.
-.PHONY: build clean install test test-go test-bridge
+.PHONY: build clean install uninstall test test-go test-bridge check-go
+
+check-go:
+	@if ! go version >/dev/null 2>&1; then \
+		echo "Error: Go is not available (or its mise shim has no active version)."; \
+		if command -v mise >/dev/null 2>&1; then \
+			echo "  Fix with mise: mise use -g go@latest"; \
+		else \
+			echo "  Install Go from https://go.dev/dl/"; \
+		fi; \
+		echo "  Or run the guided installer: ./install.sh"; \
+		exit 1; \
+	fi
 
 # ── Default: build single binary with embedded bridge ────
-build:
+build: check-go
 	go run ./tools/build
 
-test:
+test: check-go
 	go run ./tools/build test
 
-test-go:
+test-go: check-go
 	go test ./...
 
 test-bridge:
@@ -22,23 +34,38 @@ test-bridge:
 # ── Install to ~/.local/bin ──────────────────────────────
 install: build
 	@mkdir -p $(HOME)/.local/bin
-	cp $(DIST)/$(APP_NAME) $(HOME)/.local/bin/$(APP_NAME)
+	install -m755 $(DIST)/$(APP_NAME) $(HOME)/.local/bin/$(APP_NAME)
 	@echo "Installed to ~/.local/bin/$(APP_NAME)"
+	@case ":$$PATH:" in *":$(HOME)/.local/bin:"*) ;; *) echo "Note: add ~/.local/bin to your PATH to run $(APP_NAME) directly.";; esac
 
-clean:
+uninstall:
+	rm -f $(HOME)/.local/bin/$(APP_NAME)
+	@echo "Removed ~/.local/bin/$(APP_NAME)"
+
+clean: check-go
 	go run ./tools/build clean
 
-.PHONY: gui install-gui test-gui
-test-gui:
+.PHONY: gui install-gui uninstall-gui test-gui
+test-gui: check-go
 	go test -tags musicgui,desktop,production,webkit2_41 ./...
 
-gui:
+gui: check-go
 	go run ./tools/build gui
 
 install-gui: gui
 	install -Dm755 dist/musicGUI $(HOME)/.local/bin/musicGUI
 	install -Dm644 desktop/musicGUI.desktop $(HOME)/.local/share/applications/musicGUI.desktop
 	install -Dm644 desktop/musicGUI.svg $(HOME)/.local/share/icons/hicolor/scalable/apps/musicGUI.svg
+	@if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database $(HOME)/.local/share/applications >/dev/null 2>&1 || true; fi
+	@if command -v gtk-update-icon-cache >/dev/null 2>&1; then gtk-update-icon-cache -f -t $(HOME)/.local/share/icons/hicolor >/dev/null 2>&1 || true; fi
+	@echo "Installed musicGUI to ~/.local/bin/musicGUI (launcher entry and icon refreshed)"
+	@case ":$$PATH:" in *":$(HOME)/.local/bin:"*) ;; *) echo "Note: add ~/.local/bin to your PATH to launch musicGUI from the app menu or terminal.";; esac
+
+uninstall-gui:
+	rm -f $(HOME)/.local/bin/musicGUI $(HOME)/.local/share/applications/musicGUI.desktop $(HOME)/.local/share/icons/hicolor/scalable/apps/musicGUI.svg
+	@if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database $(HOME)/.local/share/applications >/dev/null 2>&1 || true; fi
+	@if command -v gtk-update-icon-cache >/dev/null 2>&1; then gtk-update-icon-cache -f -t $(HOME)/.local/share/icons/hicolor >/dev/null 2>&1 || true; fi
+	@echo "Removed musicGUI binary, launcher entry, and icon"
 
 # Optional, isolated song search for the native YouTube Music source.
 .PHONY: install-ytmusic
