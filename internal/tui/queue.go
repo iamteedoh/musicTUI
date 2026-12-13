@@ -70,6 +70,9 @@ func (a App) selection() ([]model.Track, int) {
 
 func (a *App) queueChanged() {
 	a.mixFade = 0
+	if a.mix != nil {
+		a.mix.confirmed = false
+	}
 	a.edit.changed = true
 	a.edit.undo = nil
 	a.status = ""
@@ -258,6 +261,11 @@ func (a App) handleRightKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 	q := &a.queue
+	if q.IsEmpty() {
+		a.queueCursor = 0
+	} else {
+		a.queueCursor = min(max(0, a.queueCursor), q.Len()-1)
+	}
 	i := a.queueCursor
 	if a.edit.clear {
 		switch key {

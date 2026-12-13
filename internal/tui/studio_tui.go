@@ -166,6 +166,7 @@ type tuiYTShelfMsg struct {
 }
 
 type tuiYTImportDoneMsg struct {
+	reqID  int
 	result studio.Result
 	tracks []studio.Item
 	saved  studio.Item
@@ -176,6 +177,7 @@ type tuiYTImportDoneMsg struct {
 // ytImportGuide implements musicGUI's 3-mode YouTube Music import guide in TUI.
 type ytImportGuide struct {
 	active  bool
+	reqID   int
 	mode    int // 0=Playlist URL, 1=Song links, 2=Takeout CSV path
 	field   int // 0=input (URL/links/csv path), 1=title (optional for playlist)
 	input   string
@@ -226,6 +228,7 @@ type tuiStudio struct {
 	ytShowingRes bool
 	ytPlaylistID string
 	ytGuide      ytImportGuide
+	ytGuideSeq   int
 
 	// Output volume watcher (Linux pactl/wpctl)
 	outputVol   int
@@ -284,6 +287,11 @@ func (s *tuiStudio) stopBroadcast(a *App) {
 	s.live = nil
 	a.previewURL = ""
 	a.previewTarget = ""
+	if a.queue.IsEmpty() {
+		a.queueCursor = 0
+	} else {
+		a.queueCursor = min(max(0, a.queue.Index), a.queue.Len()-1)
+	}
 	if a.engine != nil {
 		a.viz.SetSpectrum(a.engine.Spectrum)
 	} else {
@@ -523,7 +531,7 @@ func (a *App) finishStream(b *tuiBroadcast, e audio.Event) tea.Cmd {
 		}
 		return cmd
 	}
-	if !b.retried && (b.playing || b.buffering) {
+	if !b.retried && (b.playing || b.buffering) && !strings.Contains(strings.ToLower(e.Error), "restricted") {
 		if cmd := a.tuneStream(b.list, b.position); cmd != nil {
 			if a.studio.live != nil {
 				a.studio.live.retried = true
@@ -531,7 +539,11 @@ func (a *App) finishStream(b *tuiBroadcast, e audio.Event) tea.Cmd {
 			return cmd
 		}
 	}
-	a.holdStream(b, "Playback interrupted")
+	status := "Playback interrupted"
+	if strings.Contains(strings.ToLower(e.Error), "restricted") {
+		status = "Track restricted"
+	}
+	a.holdStream(b, status)
 	if e.Error != "" {
 		a.notice(e.Error)
 	}
@@ -833,7 +845,7 @@ func (s *tuiStudio) ytShelfItems() []studio.Item {
 
 func (a App) handleStudioResult(msg tuiStudioResultMsg) (tea.Model, tea.Cmd) {
 	s := a.studio
-	if msg.serial != s.serial {
+	if msg.serial != s.serial || msg.view != a.view {
 		return a, nil
 	}
 	if msg.op == "preview" {
@@ -885,18 +897,24 @@ func (a App) handleStudioActionResult(msg tuiStudioActionMsg) (tea.Model, tea.Cm
 	case "delete":
 		a.notice("Removed offline download")
 		a.markStudioSaved(msg.id, false)
-		if s.podMode == "files" {
+		if a.view == model.ViewPodcasts && s.podMode == "files" {
 			return a, a.studioLoad(model.ViewPodcasts, "files", "", "", false)
 		}
 	case "follow":
 		a.notice("Subscribed to podcast")
-		return a, a.studioLoad(model.ViewPodcasts, "library", "", "", false)
+		if a.view == model.ViewPodcasts {
+			return a, a.studioLoad(model.ViewPodcasts, "library", "", "", false)
+		}
 	case "unfollow":
 		a.notice("Unsubscribed from podcast")
-		return a, a.studioLoad(model.ViewPodcasts, "library", "", "", false)
+		if a.view == model.ViewPodcasts {
+			return a, a.studioLoad(model.ViewPodcasts, "library", "", "", false)
+		}
 	case "auto":
 		a.notice("Toggled auto-download for latest episode")
-		return a, a.studioLoad(model.ViewPodcasts, "library", "", "", false)
+		if a.view == model.ViewPodcasts {
+			return a, a.studioLoad(model.ViewPodcasts, "library", "", "", false)
+		}
 	case "unpin":
 		s.ytPins = msg.result.Rows
 		a.notice("Removed from playlist shelf")
@@ -1134,6 +1152,8 @@ func (a App) handleStudioKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, nil
 	case "esc", "h":
 		if a.view == model.ViewYouTube && s.ytShowingRes {
+			s.serial++
+			s.loading = false
 			s.ytShowingRes = false
 			s.rows = nil
 			s.err = ""
@@ -1176,7 +1196,8 @@ func (a App) handleStudioKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "i":
 		if a.view == model.ViewYouTube {
-			s.ytGuide = ytImportGuide{active: true}
+			s.ytGuideSeq++
+			s.ytGuide = ytImportGuide{active: true, reqID: s.ytGuideSeq}
 			if s.ytPlaylistID != "" {
 				s.ytGuide.input = studio.YouTubePlaylistURL(s.ytPlaylistID)
 				s.ytGuide.title = s.label
@@ -1354,7 +1375,9 @@ func (a App) handleYTGuideKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	if g.busy {
 		if key == "esc" {
+			a.studio.ytGuideSeq++
 			g.active = false
+			g.busy = false
 		}
 		return a, nil
 	}
@@ -1400,6 +1423,9 @@ func (a App) handleYTGuideKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			g.field = 1
 			return a, nil
 		}
+		a.studio.ytGuideSeq++
+		reqID := a.studio.ytGuideSeq
+		g.reqID = reqID
 		g.busy = true
 		g.status = "Checking available tracks…"
 		g.access = false
@@ -1407,15 +1433,15 @@ func (a App) handleYTGuideKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		cat := a.studio.ensureCatalog()
 		return a, func() tea.Msg {
 			if cat == nil {
-				return tuiYTImportDoneMsg{err: "Listening library unavailable"}
+				return tuiYTImportDoneMsg{reqID: reqID, err: "Listening library unavailable"}
 			}
 			if mode == 0 {
 				check := cat.Query("checkPlaylist", in)
 				if check.Error != "" {
-					return tuiYTImportDoneMsg{err: check.Error, access: check.PlaylistAccess}
+					return tuiYTImportDoneMsg{reqID: reqID, err: check.Error, access: check.PlaylistAccess}
 				}
 				if len(check.Rows) == 0 {
-					return tuiYTImportDoneMsg{err: "No available tracks were found."}
+					return tuiYTImportDoneMsg{reqID: reqID, err: "No available tracks were found."}
 				}
 				name := title
 				if name == "" && check.Focus != nil {
@@ -1424,13 +1450,13 @@ func (a App) handleYTGuideKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				payload, _ := json.Marshal(struct{ Link, Title string }{in, name})
 				shelf := cat.Query("pin", string(payload))
 				if shelf.Error != "" {
-					return tuiYTImportDoneMsg{err: shelf.Error}
+					return tuiYTImportDoneMsg{reqID: reqID, err: shelf.Error}
 				}
 				saved := studio.Item{Title: name, Kind: "playlist", Detail: fmt.Sprintf("%d tracks", len(check.Rows))}
 				if len(shelf.Rows) > 0 {
 					saved = shelf.Rows[0]
 				}
-				return tuiYTImportDoneMsg{result: shelf, tracks: check.Rows, saved: saved}
+				return tuiYTImportDoneMsg{reqID: reqID, result: shelf, tracks: check.Rows, saved: saved}
 			}
 			var rawText string
 			if mode == 2 {
@@ -1442,7 +1468,7 @@ func (a App) handleYTGuideKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 				data, err := os.ReadFile(path)
 				if err != nil {
-					return tuiYTImportDoneMsg{err: "Could not read CSV file: " + err.Error()}
+					return tuiYTImportDoneMsg{reqID: reqID, err: "Could not read CSV file: " + err.Error()}
 				}
 				rawText = string(data)
 			} else {
@@ -1451,13 +1477,13 @@ func (a App) handleYTGuideKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			payload, _ := json.Marshal(struct{ Title, Text string }{title, rawText})
 			shelf := cat.Query("importTracks", string(payload))
 			if shelf.Error != "" {
-				return tuiYTImportDoneMsg{err: shelf.Error}
+				return tuiYTImportDoneMsg{reqID: reqID, err: shelf.Error}
 			}
 			if len(shelf.Rows) == 0 {
-				return tuiYTImportDoneMsg{err: "Could not save local playlist"}
+				return tuiYTImportDoneMsg{reqID: reqID, err: "Could not save local playlist"}
 			}
 			list := cat.Query("localPlaylist", shelf.Rows[0].ID)
-			return tuiYTImportDoneMsg{result: shelf, tracks: list.Rows, saved: shelf.Rows[0]}
+			return tuiYTImportDoneMsg{reqID: reqID, result: shelf, tracks: list.Rows, saved: shelf.Rows[0]}
 		}
 	default:
 		if g.field == 0 {
@@ -1470,14 +1496,19 @@ func (a App) handleYTGuideKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (a App) handleYTImportDone(msg tuiYTImportDoneMsg) (tea.Model, tea.Cmd) {
+	if msg.err == "" && len(msg.result.Rows) > 0 {
+		a.studio.ytPins = msg.result.Rows
+	}
 	g := &a.studio.ytGuide
+	if !g.active || msg.reqID != g.reqID {
+		return a, nil
+	}
 	g.busy = false
 	if msg.err != "" {
 		g.status = msg.err
 		g.access = msg.access
 		return a, nil
 	}
-	a.studio.ytPins = msg.result.Rows
 	saved := msg.saved
 	g.saved = &saved
 	g.samples = msg.tracks

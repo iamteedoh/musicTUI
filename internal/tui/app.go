@@ -146,7 +146,7 @@ type App struct {
 	eq          components.Equalizer
 	eqFocused   bool
 	themePicker components.ThemePicker
-	mix         tuiMix
+	mix         *tuiMix
 	rightTab    int // 0=Queue, 1=Lyrics
 	lastVolume  int
 }
@@ -475,8 +475,8 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return a, nil
 	case mixIndex:
-		if msg.matches(a.plex) {
-			a.mix.populate(msg)
+		if a.mix != nil {
+			a.mix.settle(msg, a.plex)
 		}
 		return a, nil
 	case tuiStreamEventMsg:

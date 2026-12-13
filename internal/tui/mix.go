@@ -70,19 +70,32 @@ func (a App) transition() uint32 {
 
 // tuiMix holds interactive DJ Automix form state for the terminal UI.
 type tuiMix struct {
-	index     mixIndex
-	loading   bool
-	genres    []string // "" = All genres
-	eras      []string // "" = All years, "2020s", ..., "2024", ...
-	genreIdx  int
-	eraIdx    int
-	fadeSec   int  // 2..12, default 6
-	field     int  // 0=genre, 1=era, 2=fade, 3=start/reset, 4=turn off fades
-	confirmed bool // confirm before replacing non-empty queue
+	index         mixIndex
+	loading       bool
+	pendingClient *plex.Client
+	pendingGen    int
+	genres        []string // "" = All genres
+	eras          []string // "" = All years, "2020s", ..., "2024", ...
+	genreIdx      int
+	eraIdx        int
+	fadeSec       int  // 2..12, default 6
+	field         int  // 0=genre, 1=era, 2=fade, 3=start/reset, 4=turn off fades
+	confirmed     bool // confirm before replacing non-empty queue
 }
 
-func newTUIMix() tuiMix {
-	return tuiMix{fadeSec: 6}
+func newTUIMix() *tuiMix {
+	return &tuiMix{fadeSec: 6}
+}
+
+func (m *tuiMix) settle(idx mixIndex, b plexBrowser) {
+	if idx.client == m.pendingClient && idx.generation == m.pendingGen {
+		m.loading = false
+		m.pendingClient = nil
+		m.pendingGen = 0
+	}
+	if idx.matches(b) {
+		m.populate(idx)
+	}
 }
 
 func (m *tuiMix) populate(idx mixIndex) {
@@ -173,6 +186,9 @@ func (m tuiMix) matchCount() int {
 }
 
 func (a *App) ensureMixIndex() tea.Cmd {
+	if a.mix == nil {
+		return nil
+	}
 	b := a.plex
 	if b.client == nil || len(b.all) == 0 {
 		return nil
@@ -180,10 +196,12 @@ func (a *App) ensureMixIndex() tea.Cmd {
 	if a.mix.index.matches(b) && !a.mix.index.partial {
 		return nil
 	}
-	if a.mix.loading {
+	if a.mix.loading && a.mix.pendingClient == b.client && a.mix.pendingGen == b.generation {
 		return nil
 	}
 	a.mix.loading = true
+	a.mix.pendingClient = b.client
+	a.mix.pendingGen = b.generation
 	client, gen, lib, all := b.client, b.generation, b.profile.Library, b.all
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -195,13 +213,17 @@ func (a *App) ensureMixIndex() tea.Cmd {
 
 func (a App) handleMixKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
-	m := &a.mix
+	m := a.mix
+	if m == nil {
+		return a, nil
+	}
 	if a.plex.client == nil || len(a.plex.all) == 0 {
 		switch key {
 		case "enter":
 			a.openPlex()
 			return a, nil
 		case "esc", "h":
+			m.confirmed = false
 			a.focus = model.FocusSidebar
 		}
 		return a, nil
@@ -212,6 +234,7 @@ func (a App) handleMixKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	switch key {
 	case "esc":
+		m.confirmed = false
 		a.focus = model.FocusSidebar
 	case "j", "down":
 		m.field = min(maxField, m.field+1)
@@ -227,6 +250,7 @@ func (a App) handleMixKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		} else if m.field == 2 {
 			m.fadeSec = max(2, m.fadeSec-1)
 		} else if key == "h" {
+			m.confirmed = false
 			a.focus = model.FocusSidebar
 		}
 	case "right", "l":
@@ -311,7 +335,7 @@ func (a App) mixView(w, h int) string {
 		)
 		return strings.Join(lines, "\n")
 	}
-	if a.mix.loading || !a.mix.index.matches(a.plex) {
+	if a.mix == nil || (a.mix.loading && a.mix.pendingClient == a.plex.client && a.mix.pendingGen == a.plex.generation) || !a.mix.index.matches(a.plex) {
 		lines = append(lines, " "+accent.Render("◌  Reading genres and release years…"))
 		return strings.Join(lines, "\n")
 	}

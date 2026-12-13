@@ -505,6 +505,107 @@ func TestParitySpatialNavigationGridAndSceneKeys(t *testing.T) {
 	}
 }
 
+func TestParityCodeRabbitRegressions(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	app := queueFixture(t)
+	app.width, app.height = 140, 42
+
+	// 1. Clamping queueCursor on stopBroadcast and handleRightKey prevents panic when saved queue is shorter than stream queue
+	app.queue.SetQueue([]model.Track{app.plex.all[0]}, 0)
+	app.studio.live = &tuiBroadcast{
+		item: studio.Item{ID: "s1", Kind: "youtube", Title: "One", MS: 120000},
+		list: tuiStreamList{tracks: []studio.Selection{
+			{Item: studio.Item{ID: "s1", Kind: "youtube", Title: "One", MS: 120000}},
+			{Item: studio.Item{ID: "s2", Kind: "youtube", Title: "Two", MS: 120000}},
+			{Item: studio.Item{ID: "s3", Kind: "youtube", Title: "Three", MS: 120000}},
+		}, at: 0},
+	}
+	app.focus = model.FocusRight
+	app.queueCursor = 2
+	m, _ := app.handleRightKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	app = m.(App)
+	if app.queueCursor != 0 {
+		t.Fatalf("stopBroadcast did not clamp queueCursor: got %d, want 0", app.queueCursor)
+	}
+	// Even if cursor is forced out of range, handleRightKey clamps without panicking
+	app.queueCursor = 99
+	m, _ = app.handleRightKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	app = m.(App)
+
+	// 2. Automix confirmation resets when queue changes or leaving view
+	app.mix.confirmed = true
+	app.queueChanged()
+	if app.mix.confirmed {
+		t.Fatal("queueChanged did not clear mix.confirmed")
+	}
+	app.mix.confirmed = true
+	m, _ = app.activateView(model.ViewHome)
+	app = m.(App)
+	if app.mix.confirmed {
+		t.Fatal("leaving Mix view did not clear mix.confirmed")
+	}
+
+	// 3. Automix pending request settles and releases loading flag even after Plex library changes
+	app.mix.loading = true
+	app.mix.pendingClient = app.plex.client
+	app.mix.pendingGen = app.plex.generation
+	oldClient, oldGen := app.plex.client, app.plex.generation
+	app.plex.generation++ // library changed while index was in flight
+	app.mix.settle(mixIndex{client: oldClient, generation: oldGen}, app.plex)
+	if app.mix.loading {
+		t.Fatal("stale mixIndex did not release mix.loading")
+	}
+
+	// 4. Esc from YouTube results invalidates pending autoplay lookup
+	app.view = model.ViewYouTube
+	app.focus = model.FocusContent
+	app.studio.ytShowingRes = true
+	app.studio.loading = true
+	pendingSerial := app.studio.serial
+	m, _ = app.handleStudioKey(tea.KeyMsg{Type: tea.KeyEsc})
+	app = m.(App)
+	if app.studio.serial == pendingSerial || app.studio.loading {
+		t.Fatal("Esc from YouTube results did not invalidate pending request")
+	}
+	// Late autoplay result with old serial is ignored
+	m, _ = app.handleStudioResult(tuiStudioResultMsg{
+		serial: pendingSerial,
+		view:   model.ViewYouTube,
+		auto:   true,
+		result: studio.Result{Rows: []studio.Item{{ID: "late", Kind: "youtube", Title: "Late"}}},
+	})
+	app = m.(App)
+	if app.view != model.ViewYouTube {
+		t.Fatalf("stale autoplay hijacked view: %v", app.view)
+	}
+
+	// 5. Podcast action completing while on Radio does not replace Radio rows
+	app.view = model.ViewRadio
+	app.studio.rows = []studio.Item{{ID: "rad1", Kind: "radio", Title: "Jazz FM"}}
+	radioSerial := app.studio.serial
+	m, cmd := app.handleStudioActionResult(tuiStudioActionMsg{op: "follow", id: "show1"})
+	app = m.(App)
+	if cmd != nil || app.studio.serial != radioSerial || len(app.studio.rows) != 1 || app.studio.rows[0].ID != "rad1" {
+		t.Fatal("podcast follow action while on Radio clobbered Radio state")
+	}
+
+	// 6. Dismissed YT import completion does not overwrite a newer open import guide
+	app.studio.ytGuideSeq = 5
+	app.studio.ytGuide = ytImportGuide{active: true, reqID: 5, input: "new-url"}
+	m, _ = app.handleYTImportDone(tuiYTImportDoneMsg{
+		reqID:  4, // stale request from dismissed guide
+		saved:  studio.Item{ID: "old-pl", Title: "Old Playlist"},
+		result: studio.Result{Rows: []studio.Item{{ID: "old-pl", Title: "Old Playlist"}}},
+	})
+	app = m.(App)
+	if app.studio.ytGuide.saved != nil || app.studio.ytGuide.input != "new-url" {
+		t.Fatal("stale YT import completion overwrote newer import guide")
+	}
+	if len(app.studio.ytPins) != 1 || app.studio.ytPins[0].ID != "old-pl" {
+		t.Fatal("dismissed YT import should still refresh the shelf")
+	}
+}
+
 func BenchmarkMiniVizFrameAllScenes(b *testing.B) {
 	viz := components.NewMiniVisualizer()
 	sp := audio.NewSharedSpectrum()

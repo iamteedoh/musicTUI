@@ -916,6 +916,13 @@ func (a *App) navigate(view model.View) {
 }
 
 func (a App) activateView(v model.View) (tea.Model, tea.Cmd) {
+	if a.mix != nil && v != model.ViewMix {
+		a.mix.confirmed = false
+	}
+	if a.studio != nil && isStudioView(a.view) && v != a.view {
+		a.studio.serial++
+		a.studio.loading = false
+	}
 	if v == model.ViewVisualizer {
 		a.immersive = true
 		if !a.sceneChosen {
