@@ -152,14 +152,16 @@ var unwantedVariants = []string{
 }
 
 type scoredCandidate struct {
-	url   string
-	score float64
+	url            string
+	score          float64
+	artistMismatch bool
+	musicSource    bool
 }
 
-// rankYouTubeFallbacks scores flat-playlist yt-dlp JSON lines against the
-// original track's title, artist, and duration, returning up to 2 best public
-// watch URLs (excluding the original failed video ID).
-func rankYouTubeFallbacks(orig record, rawJSON []byte) []string {
+// scoreYouTubeFallbacks scores flat-playlist yt-dlp or ytmusicapi JSON lines
+// against the original track's title, artist, and duration, returning up to 2
+// best public watch candidates (excluding the original failed video ID).
+func scoreYouTubeFallbacks(orig record, rawJSON []byte, musicSource bool) []scoredCandidate {
 	origID := youtubeVideoID(orig.URL)
 	origTitleLow := foldText(orig.Title)
 	titleTokens := normalizeTokens(orig.Title)
@@ -221,7 +223,8 @@ func rankYouTubeFallbacks(orig record, rawJSON []byte) []string {
 			score += 15.0
 		}
 
-		// Artist match bonus
+		// Artist match bonus and mismatch tracking
+		artistMismatch := false
 		if len(artistTokens) > 0 {
 			matchedArtist := 0
 			for _, tok := range artistTokens {
@@ -230,6 +233,7 @@ func rankYouTubeFallbacks(orig record, rawJSON []byte) []string {
 				}
 			}
 			score += 20.0 * (float64(matchedArtist) / float64(len(artistTokens)))
+			artistMismatch = matchedArtist == 0
 		}
 
 		// Closest duration bonus (up to +25 pts)
@@ -247,17 +251,31 @@ func rankYouTubeFallbacks(orig record, rawJSON []byte) []string {
 
 		if score >= 35.0 {
 			cands = append(cands, scoredCandidate{
-				url:   "https://www.youtube.com/watch?v=" + e.ID,
-				score: score,
+				url:            "https://www.youtube.com/watch?v=" + e.ID,
+				score:          score,
+				artistMismatch: artistMismatch,
+				musicSource:    musicSource,
 			})
 		}
 	}
 
-	sort.Slice(cands, func(i, j int) bool { return cands[i].score > cands[j].score })
-	n := min(2, len(cands))
-	out := make([]string, n)
-	for i := range n {
-		out[i] = cands[i].url
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].artistMismatch != cands[j].artistMismatch {
+			return !cands[i].artistMismatch
+		}
+		return cands[i].score > cands[j].score
+	})
+	return cands[:min(2, len(cands))]
+}
+
+// rankYouTubeFallbacks scores flat-playlist yt-dlp JSON lines against the
+// original track's title, artist, and duration, returning up to 2 best public
+// watch URLs (excluding the original failed video ID).
+func rankYouTubeFallbacks(orig record, rawJSON []byte) []string {
+	cands := scoreYouTubeFallbacks(orig, rawJSON, false)
+	out := make([]string, len(cands))
+	for i, c := range cands {
+		out[i] = c.url
 	}
 	return out
 }
@@ -286,20 +304,51 @@ func (c *Catalog) setFallback(trackID, rawURL string) {
 	c.fallbacks[trackID] = rawURL
 }
 
-func mergeFallbackLists(primary, secondary []string, limit int) []string {
-	out := make([]string, 0, min(limit, len(primary)+len(secondary)))
-	seen := map[string]bool{}
-	for _, list := range [][]string{primary, secondary} {
-		for _, u := range list {
-			if u == "" || seen[u] {
+// mergeScoredFallbacks deduplicates candidates from YouTube Music and yt-dlp,
+// keeping artist-matched candidates ahead of artist mismatches and preferring
+// YouTube Music matches among equally verified candidates.
+func mergeScoredFallbacks(musicCands, searchCands []scoredCandidate, limit int) []string {
+	byURL := make(map[string]scoredCandidate, len(musicCands)+len(searchCands))
+	for _, list := range [][]scoredCandidate{musicCands, searchCands} {
+		for _, c := range list {
+			if c.url == "" {
 				continue
 			}
-			seen[u] = true
-			out = append(out, u)
-			if len(out) >= limit {
-				return out
+			prev, ok := byURL[c.url]
+			if !ok {
+				byURL[c.url] = c
+				continue
 			}
+			// Preserve best artist evidence, highest score, and Music source flag.
+			merged := prev
+			merged.artistMismatch = prev.artistMismatch && c.artistMismatch
+			merged.musicSource = prev.musicSource || c.musicSource
+			if c.score > merged.score {
+				merged.score = c.score
+			}
+			byURL[c.url] = merged
 		}
+	}
+	all := make([]scoredCandidate, 0, len(byURL))
+	for _, c := range byURL {
+		all = append(all, c)
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].artistMismatch != all[j].artistMismatch {
+			return !all[i].artistMismatch
+		}
+		if all[i].musicSource != all[j].musicSource {
+			return all[i].musicSource
+		}
+		if all[i].score != all[j].score {
+			return all[i].score > all[j].score
+		}
+		return all[i].url < all[j].url
+	})
+	n := min(limit, len(all))
+	out := make([]string, n)
+	for i := range n {
+		out[i] = all[i].url
 	}
 	return out
 }
@@ -314,14 +363,14 @@ func (c *Catalog) findPublicYouTubeFallbacks(ctx context.Context, orig record) [
 	}
 	var (
 		wg          sync.WaitGroup
-		musicCands  []string
-		searchCands []string
+		musicCands  []scoredCandidate
+		searchCands []scoredCandidate
 	)
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		if data, err := musicLookup(ctx, "search", query, 6*time.Second); err == nil && len(data) > 0 {
-			musicCands = rankYouTubeFallbacks(orig, data)
+			musicCands = scoreYouTubeFallbacks(orig, data, true)
 		}
 	}()
 	go func() {
@@ -332,9 +381,9 @@ func (c *Catalog) findPublicYouTubeFallbacks(ctx context.Context, orig record) [
 		var out limitedOutput
 		cmd.Stdout = &out
 		if err := cmd.Run(); err == nil || len(out.buf.Bytes()) > 0 {
-			searchCands = rankYouTubeFallbacks(orig, out.buf.Bytes())
+			searchCands = scoreYouTubeFallbacks(orig, out.buf.Bytes(), false)
 		}
 	}()
 	wg.Wait()
-	return mergeFallbackLists(musicCands, searchCands, 4)
+	return mergeScoredFallbacks(musicCands, searchCands, 4)
 }

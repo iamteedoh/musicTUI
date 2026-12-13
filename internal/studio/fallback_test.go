@@ -71,7 +71,7 @@ func TestRankYouTubeFallbacksFoldsDiacriticsAndMergesSources(t *testing.T) {
 			`{"id":"W86ShJrShdM","title":"Super Jon-Z (Residente Challenge)","channel":"Jon Z","duration":487}` + "\n" +
 			`{"id":"J-WZG4xDO2g","title":"Súper Jon.Z (Residente Challenge) Prod by Duran The Coach","channel":"Jon Z","duration":487}` + "\n",
 	)
-	merged := mergeFallbackLists(rankYouTubeFallbacks(orig, musicRaw), rankYouTubeFallbacks(orig, searchRaw), 4)
+	merged := mergeScoredFallbacks(scoreYouTubeFallbacks(orig, musicRaw, true), scoreYouTubeFallbacks(orig, searchRaw, false), 4)
 	if len(merged) != 2 {
 		t.Fatalf("expected 2 deduplicated fallbacks, got %v", merged)
 	}
@@ -80,5 +80,25 @@ func TestRankYouTubeFallbacksFoldsDiacriticsAndMergesSources(t *testing.T) {
 	}
 	if merged[1] != "https://www.youtube.com/watch?v=J-WZG4xDO2g" {
 		t.Fatalf("expected accented secondary candidate second, got %q", merged[1])
+	}
+}
+
+func TestMergeScoredFallbacksRequiresArtistMatchForMusicPriority(t *testing.T) {
+	orig := record{
+		Item: Item{ID: "orig", Kind: "youtube", Title: "Hello", Detail: "Adele", MS: 295000},
+		URL:  "https://www.youtube.com/watch?v=orig1234567",
+	}
+	musicRaw := []byte(
+		`{"id":"wrongArt123","title":"Hello","artist":"Someone Else","duration":295}` + "\n",
+	)
+	searchRaw := []byte(
+		`{"id":"adeleExact1","title":"Adele - Hello","channel":"Adele","duration":295}` + "\n",
+	)
+	merged := mergeScoredFallbacks(scoreYouTubeFallbacks(orig, musicRaw, true), scoreYouTubeFallbacks(orig, searchRaw, false), 4)
+	if len(merged) != 2 {
+		t.Fatalf("expected 2 fallbacks, got %v", merged)
+	}
+	if merged[0] != "https://www.youtube.com/watch?v=adeleExact1" {
+		t.Fatalf("expected artist-verified search match ahead of mismatched Music candidate, got %v", merged)
 	}
 }
