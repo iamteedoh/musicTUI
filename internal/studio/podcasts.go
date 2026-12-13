@@ -24,6 +24,7 @@ import (
 type episode struct {
 	published   time.Time
 	Images      []feedImage `xml:"image"`
+	Encoded     string      `xml:"http://purl.org/rss/1.0/modules/content/ encoded"`
 	Description string      `xml:"description"`
 	Summary     string      `xml:"summary"`
 	GUID        string      `xml:"guid"`
@@ -87,7 +88,7 @@ func parseFeed(b []byte, raw string) (feed, error) {
 	if ch.Description == "" {
 		ch.Description = ch.Summary
 	}
-	f := feed{record: record{Item: Item{ID: id(raw), Title: strings.TrimSpace(ch.Title), Kind: "feed", Publisher: plain(ch.Author, 240), Language: strings.TrimSpace(ch.Language), Genres: labels(genres), About: plain(ch.Description, 6000), Site: siteName(ch.Link)}, URL: raw, Artwork: artwork(ch.Images, raw)}}
+	f := feed{record: record{Item: Item{ID: id(raw), Title: strings.TrimSpace(ch.Title), Kind: "feed", Publisher: plain(ch.Author, 240), Language: strings.TrimSpace(ch.Language), Genres: labels(genres), About: formatNotes(ch.Description, 6000), Site: siteName(ch.Link)}, URL: raw, Artwork: artwork(ch.Images, raw)}}
 	switch strings.ToLower(ch.Explicit) {
 	case "true", "yes", "explicit":
 		f.Rating = "Explicit"
@@ -136,14 +137,18 @@ func parseFeed(b []byte, raw string) (feed, error) {
 		if live {
 			ms = 0
 		}
-		if e.Description == "" {
-			e.Description = e.Summary
+		notes := e.Description
+		if len(strings.TrimSpace(e.Encoded)) > len(strings.TrimSpace(notes)) {
+			notes = e.Encoded
+		}
+		if strings.TrimSpace(notes) == "" {
+			notes = e.Summary
 		}
 		date := displayDate(e.published)
 		if f.Published == "" && !live {
 			f.Published = date
 		}
-		f.Episodes = append(f.Episodes, record{Item: Item{ID: id(identity), Title: e.Title, Detail: detail, Kind: "episode", MS: ms, Live: live, Published: date, About: plain(e.Description, 2000)}, URL: media, Artwork: artwork(e.Images, raw)})
+		f.Episodes = append(f.Episodes, record{Item: Item{ID: id(identity), Title: e.Title, Detail: detail, Kind: "episode", MS: ms, Live: live, Published: date, About: formatNotes(notes, 6000)}, URL: media, Artwork: artwork(e.Images, raw)})
 	}
 	for _, e := range ch.Live {
 		if e.Status == "live" {

@@ -19,10 +19,10 @@
 //!   {"event":"end_of_track"}
 //!   {"event":"error","message":"..."}
 
-use std::io::{self, BufRead};
+use std::io::{self, BufRead, Write};
 use std::sync::{Arc, RwLock};
 
-use audio_engine::spectrum::{Percussion, SpectrumData, Vocal};
+use audio_engine::spectrum::SpectrumData;
 use audio_engine::{plex::PlexPlayer, AudioEvent, AudioPlayer};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering::Relaxed;
@@ -56,34 +56,86 @@ struct EventOut {
     position_ms: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    magnitudes: Option<Vec<f32>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    vocal: Option<Vocal>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    percussion: Option<Percussion>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    scope: Option<Vec<[i16; 2]>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    bass: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    mids: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    highs: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    energy: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    beat: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    beat_intensity: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    bpm: Option<f32>,
 }
 
 fn emit(ev: EventOut) {
     if let Ok(json) = serde_json::to_string(&ev) {
-        eprintln!("{}", json);
+        let stderr = io::stderr();
+        let mut lock = stderr.lock();
+        let _ = lock.write_all(json.as_bytes());
+        let _ = lock.write_all(b"\n");
     }
+}
+
+fn is_silent(data: &SpectrumData) -> bool {
+    data.energy < 1e-4
+        && data.beat_intensity < 1e-4
+        && !data.beat
+        && data.bpm == 0.
+        && data.vocal.map_or(true, |v| v.level < 1e-4)
+        && data
+            .percussion
+            .map_or(true, |p| p.low < 1e-4 && p.mid < 1e-4 && p.high < 1e-4)
+        && data.magnitudes.iter().all(|&m| m < 1e-4)
+        && data.scope.iter().all(|&[l, r]| l == 0 && r == 0)
+}
+
+// Write compact spectrum JSON into a reused buffer: avoids per-frame Vec clones,
+// cuts JSON payload ~60% (192 scope pairs, 4-decimal floats), and emits in one syscall.
+fn emit_spectrum(buf: &mut Vec<u8>, data: &SpectrumData) {
+    buf.clear();
+    let _ = write!(buf, "{{\"event\":\"spectrum\",\"magnitudes\":[");
+    for (i, &m) in data.magnitudes.iter().enumerate() {
+        if i > 0 {
+            buf.push(b',');
+        }
+        if m <= 0.0001 {
+            buf.push(b'0');
+        } else {
+            let _ = write!(buf, "{m:.4}");
+        }
+    }
+    let _ = write!(buf, "],\"scope\":[");
+    const SCOPE_OUT: usize = 192;
+    let src_len = data.scope.len();
+    if src_len > 0 {
+        for i in 0..SCOPE_OUT {
+            if i > 0 {
+                buf.push(b',');
+            }
+            let [l, r] = data.scope[i * src_len / SCOPE_OUT];
+            let _ = write!(buf, "[{l},{r}]");
+        }
+    }
+    let _ = write!(
+        buf,
+        "],\"bass\":{:.4},\"mids\":{:.4},\"highs\":{:.4},\"energy\":{:.4},\"beat\":{},\"beat_intensity\":{:.4},\"bpm\":{:.2}",
+        data.bands.bass,
+        data.bands.mids,
+        data.bands.highs,
+        data.energy,
+        data.beat,
+        data.beat_intensity,
+        data.bpm
+    );
+    if let Some(v) = data.vocal {
+        let _ = write!(
+            buf,
+            ",\"vocal\":{{\"level\":{:.4},\"pitch\":{:.2}}}",
+            v.level, v.pitch
+        );
+    }
+    if let Some(p) = data.percussion {
+        let _ = write!(
+            buf,
+            ",\"percussion\":{{\"low\":{:.4},\"mid\":{:.4},\"high\":{:.4}}}",
+            p.low, p.mid, p.high
+        );
+    }
+    buf.extend_from_slice(b"}\n");
+    let stderr = io::stderr();
+    let mut lock = stderr.lock();
+    let _ = lock.write_all(buf);
 }
 
 #[tokio::main]
@@ -121,6 +173,8 @@ async fn main() {
     let mut player: Option<AudioPlayer> = None;
     let mut event_rx: Option<mpsc::UnboundedReceiver<AudioEvent>> = None;
     let mut spectrum: Option<Arc<RwLock<SpectrumData>>> = None;
+    let mut spec_buf = Vec::with_capacity(6144);
+    let mut sent_silence = false;
 
     // Spectrum at ~60Hz. The FFT thread analyses at ~172Hz; emitting at 60Hz
     // gives the renderer smooth, beat-accurate motion (10Hz aliased away every
@@ -150,24 +204,15 @@ async fn main() {
                 }
                 if let Some(ref spec) = spectrum {
                     if let Ok(data) = spec.read() {
-                        let frame = EventOut {
-                            event: "spectrum".into(),
-                            magnitudes: Some(data.magnitudes.clone()),
-                            vocal: data.vocal,
-                            percussion: data.percussion,
-                            scope: Some(data.scope.clone()),
-                            bass: Some(data.bands.bass),
-                            mids: Some(data.bands.mids),
-                            highs: Some(data.bands.highs),
-                            energy: Some(data.energy),
-                            beat: Some(data.beat),
-                            beat_intensity: Some(data.beat_intensity),
-                            bpm: Some(data.bpm),
-                            ..Default::default()
-                        };
+                        let silent = is_silent(&data);
+                        if silent && sent_silence {
+                            continue;
+                        }
+                        sent_silence = silent;
+                        let snap = data.clone();
                         // A slow terminal must never stall the analyzer.
                         drop(data);
-                        emit(frame);
+                        emit_spectrum(&mut spec_buf, &snap);
                     }
                 }
             }
@@ -185,6 +230,7 @@ async fn main() {
                         Ok(p) => {
                             plex = Some(p);
                             spectrum = Some(spec);
+                            sent_silence = false;
                         }
                         Err(reason) => emit(EventOut {event:"error".into(), message:Some(reason.into()),..Default::default()}),
                     }
@@ -213,6 +259,7 @@ async fn main() {
                                     player = Some(p);
                                     event_rx = Some(rx);
                                     spectrum = Some(spec);
+                                    sent_silence = false;
                                 }
                                 Err(e) => {
                                     emit(EventOut {

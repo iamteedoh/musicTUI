@@ -6,7 +6,7 @@
 
 const Scenes = (() => {
   const canvas = document.querySelector('#viz'),
-    c = canvas.getContext('2d')
+    c = canvas.getContext('2d', { desynchronized: true }) || canvas.getContext('2d')
   const names = [
     'Aurora',
     'Mariposa',
@@ -31,11 +31,16 @@ const Scenes = (() => {
     t = 1,
     w,
     h,
+    dpr = 1,
     glow = 0,
     energy = 0,
+    kickHit = 0,
+    snareHit = 0,
+    hatHit = 0,
     seed = 0,
     gradient,
-    sky
+    sky,
+    curtainGrads = []
   let bins = new Float32Array(128),
     wave = []
   const { sin, cos, PI } = Math,
@@ -110,11 +115,26 @@ const Scenes = (() => {
 
   // Keep the melody independent of the beat. Map octaves to equal distances.
   // A voice-like harmonic series can stay present even with no new attack.
+  let lastVocalCss = -1
+  function publishVocal(v) {
+    const rounded = Math.round(v * 25) / 25
+    if (rounded === lastVocalCss) return
+    lastVocalCss = rounded
+    if (document.documentElement?.style) {
+      document.documentElement.style.setProperty('--vocal', rounded.toFixed(2))
+    }
+  }
   function followVoice(v) {
     const level = response === 'Off' ? 0 : Math.max(0, (v?.Level || 0) - 0.04)
     // Lift quiet syllables in both modes without adding a line at rest.
-    voice = Math.min(1, Math.sqrt(level) * (response === 'Focus' ? 1.6 : 1.2))
-    pitch = voice && v.Pitch > 0 ? Math.tanh(Math.log2(v.Pitch / 220) * 0.85) : 0
+    voice = Math.min(1, Math.sqrt(level) * (response === 'Focus' ? 1.65 : 1.3))
+    publishVocal(voice)
+    if (!voice) {
+      pitch = 0
+      return
+    }
+    const targetPitch = v.Pitch > 0 ? Math.tanh(Math.log2(v.Pitch / 220) * 0.85) : 0
+    pitch = pitch ? pitch + (targetPitch - pitch) * 0.55 : targetPitch
   }
 
   // Give each attack band a smooth footprint across the scene. The scope
@@ -129,15 +149,18 @@ const Scenes = (() => {
   let traceFrames = 0
   function followRhythm({ Low = 0, Mid = 0, High = 0 } = {}) {
     voice = pitch = 0
+    kickHit = Low
+    snareHit = Mid
+    hatHit = High
     for (const trace of drums) trace.copyWithin(0, 1)
     if (response === 'Beats') {
       // The full-mix Beat can fire on a syllable or hi-hat. Use the kick
       // envelope alone, trim its quiet tail and mirror it on both traces.
-      energy = glow = Math.max(0, (Low - 0.1) / 0.9)
+      energy = glow = Math.max(0, (Low - 0.08) / 0.92)
       for (let i = 0; i < bins.length; i++) bins[i] = pulseShape[i] * energy
       for (const trace of drums) trace[traceLength - 1] = energy
     } else {
-      glow = Math.max(Low, Mid * 0.85, High * 0.6)
+      glow = Math.max(Low, Mid * 0.88, High * 0.65)
       energy = Math.max(Low, Mid, High)
       for (let i = 0; i < bins.length; i++) {
         bins[i] = Math.max(kick[i] * Low, snare[i] * Mid, cymbal[i] * High)
@@ -153,22 +176,72 @@ const Scenes = (() => {
       traceFrames = 0
       bins.fill(0)
       wave = []
-      voice = pitch = glow = energy = 0
+      voice = pitch = glow = energy = kickHit = snareHit = hatHit = 0
+      publishVocal(0)
     }
     if (data) {
       if (percussionOnly()) {
         followRhythm(data.Percussion)
-      } else {
-        // Losing a syllable should only fade the vocal layer. The backing
-        // spectrum, beat and waveform have their own uninterrupted signal.
+        publishVocal(0)
+      } else if (response === 'Focus') {
+        // Vocal focus: sculpt the entire scene around the live singer's voice
+        // and pitch rather than drums or bass, keeping only a quiet ambient bed
+        // between phrases so the canvas never freezes dead.
         followVoice(data.Vocal)
-        energy = data.Energy
-        glow = data.Beat
+        kickHit = snareHit = hatHit = 0
+        energy = voice * 0.88 + (data.Energy || 0) * 0.12
+        glow = voice * 0.85
         wave = data.Wave
-        for (let i = 0; i < bins.length; i++) bins[i] += (data.Bins[i] - bins[i]) * (reset ? 1 : 0.52)
+        const src = data.Bins
+        const centerBin = 58 + pitch * 26
+        const formant2 = centerBin + 20
+        const formant3 = centerBin + 36
+        for (let i = 0; i < bins.length; i++) {
+          let target = src[i] * 0.15
+          if (voice > 0) {
+            const d1 = (i - centerBin) / 14
+            const d2 = (i - formant2) / 16
+            const d3 = (i - formant3) / 14
+            const vocalShape = Math.exp(-d1 * d1) + 0.65 * Math.exp(-d2 * d2) + 0.4 * Math.exp(-d3 * d3)
+            const bandGate = i >= 28 && i <= 104 ? src[i] * voice * 0.72 : 0
+            target = Math.min(1, Math.max(target, voice * Math.min(1, vocalShape * 0.92), bandGate))
+          }
+          if (reset) {
+            bins[i] = target
+          } else {
+            const rate = target > bins[i] ? 0.88 : 0.34
+            bins[i] += (target - bins[i]) * rate
+          }
+        }
+      } else {
+        // Blend / Original: full-mix spectrum, beats & percussion drive the scene,
+        // and in Blend mode the live vocal visibly sculpts the vocal-frequency core.
+        followVoice(data.Vocal)
+        const p = data.Percussion || {}
+        kickHit = Math.max(p.Low || 0, (data.Beat || 0) * 0.75)
+        snareHit = p.Mid || 0
+        hatHit = p.High || 0
+        energy = Math.min(1, (data.Energy || 0) * 0.85 + voice * 0.25)
+        glow = Math.max(data.Beat || 0, kickHit * 0.95, snareHit * 0.5, voice * 0.45)
+        wave = data.Wave
+        const src = data.Bins
+        const centerBin = 58 + pitch * 26
+        for (let i = 0; i < bins.length; i++) {
+          let target = src[i]
+          if (voice > 0 && i >= 24 && i <= 108) {
+            const d = (i - centerBin) / 18
+            target = Math.min(1, target + voice * 0.28 * Math.exp(-d * d))
+          }
+          if (reset) {
+            bins[i] = target
+          } else {
+            const rate = target > bins[i] ? 0.86 : 0.36
+            bins[i] += (target - bins[i]) * rate
+          }
+        }
       }
     }
-    const pulse = amplify(percussionOnly() ? energy : voice)
+    const pulse = amplify(percussionOnly() ? energy : response === 'Focus' ? voice : Math.max(voice, glow * 0.45))
     responseButton.style.setProperty('--pulse', (0.52 + pulse * 0.72).toFixed(2))
   }
   // Derive a luminous palette from the most saturated thumbnail pixels.
@@ -196,19 +269,68 @@ const Scenes = (() => {
     },
     true,
   )
+  // Precomputed lookup tables & reusable typed arrays eliminate per-frame
+  // allocations and tens of thousands of repeated trig calls at 60 fps.
+  const MAX_AURORA = 200
+  const auroraY = new Float32Array(MAX_AURORA + 1)
+  const auroraBend = new Float32Array(MAX_AURORA + 1)
+
+  const BUTTERFLY_N = 240
+  const bSin = new Float32Array(BUTTERFLY_N + 1)
+  const bCos = new Float32Array(BUTTERFLY_N + 1)
+  const bBase = new Float32Array(BUTTERFLY_N + 1)
+  const bSin2 = new Float32Array(BUTTERFLY_N + 1)
+  const bAbsSin = new Float32Array(BUTTERFLY_N + 1)
+  const b7a = new Float32Array(BUTTERFLY_N + 1)
+  for (let i = 0; i <= BUTTERFLY_N; i++) {
+    const a = (tau * i) / BUTTERFLY_N
+    const sa = sin(a),
+      ca = cos(a)
+    bSin[i] = sa
+    bCos[i] = ca
+    bBase[i] = Math.exp(ca) - 2 * cos(4 * a)
+    bSin2[i] = sa * sa
+    bAbsSin[i] = Math.abs(sa)
+    b7a[i] = 7 * a
+  }
+
+  const ORBIT_N = 180
+  const oSin = new Float32Array(ORBIT_N + 1)
+  const oCos = new Float32Array(ORBIT_N + 1)
+  const oAngle = new Float32Array(ORBIT_N + 1)
+  const oAbsSinHalf = new Float32Array(ORBIT_N + 1)
+  for (let i = 0; i <= ORBIT_N; i++) {
+    const a = (tau * i) / ORBIT_N
+    oAngle[i] = a
+    oSin[i] = sin(a)
+    oCos[i] = cos(a)
+    oAbsSinHalf[i] = Math.abs(sin(a * 0.5))
+  }
+
+  const CONTOUR_N = 128
+  const cX = new Float32Array(CONTOUR_N + 1)
+  const cU = new Float32Array(CONTOUR_N + 1)
+  const cEnv = new Float32Array(CONTOUR_N + 1)
+  for (let i = 0; i <= CONTOUR_N; i++) {
+    const x = i / CONTOUR_N,
+      u = (x - 0.5) * 2
+    cX[i] = x
+    cU[i] = u
+    cEnv[i] = cos(u * PI * 0.5) ** 3
+  }
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
-  const stars = Array.from({ length: 550 }, () => [Math.random(), Math.random(), Math.random()])
-  const bin = (x) => amplify(bins[Math.max(0, Math.min(127, Math.floor(x * 127)))] || 0)
+  const stars = Array.from({ length: 280 }, () => [Math.random(), Math.random(), Math.random()])
+  const bin = (x) => amplify(bins[Math.max(0, Math.min(127, (x * 127) | 0))] || 0)
   const tone = (x) => colors[Math.floor(x * 4.99) % 5]
   function resize() {
     const box = canvas.getBoundingClientRect()
     w = box.width
     h = box.height
     if (!w || !h) return
-    const ratio = Math.min(devicePixelRatio, 2, Math.sqrt(3100000 / (w * h)))
-    canvas.width = w * ratio
-    canvas.height = h * ratio
-    c.setTransform(ratio, 0, 0, ratio, 0, 0)
+    dpr = Math.min(devicePixelRatio, 2, Math.sqrt(1800000 / (w * h)))
+    canvas.width = Math.round(w * dpr)
+    canvas.height = Math.round(h * dpr)
+    c.setTransform(dpr, 0, 0, dpr, 0, 0)
     gradient = c.createLinearGradient(0, 0, w, 0)
     colors.forEach((v, i) => gradient.addColorStop(i / 4, v))
     vocalGradient = c.createLinearGradient(w * 0.08, 0, w * 0.92, 0)
@@ -221,6 +343,15 @@ const Scenes = (() => {
     sky.addColorStop(0, '#0000')
     sky.addColorStop(0.48, colors === defaults ? '#788eff22' : colors[2] + '22')
     sky.addColorStop(1, '#0000')
+    // Pre-build 5 reusable vertical curtain gradients so curtains() allocates 0 gradients per frame.
+    curtainGrads = colors.map((color) => {
+      const g = c.createLinearGradient(0, -0.38 * h, 0, 0.18 * h)
+      g.addColorStop(0, color + '00')
+      g.addColorStop(0.66, color + '25')
+      g.addColorStop(0.84, color + '88')
+      g.addColorStop(1, color + '00')
+      return g
+    })
     draw()
     // Returning from Settings makes the hidden canvas measurable again.
     if (playing) wake()
@@ -231,176 +362,213 @@ const Scenes = (() => {
     c.strokeStyle = color
     c.stroke()
   }
-  function dust() {
+  function dust(hat) {
     c.globalCompositeOperation = 'lighter'
     c.fillStyle = gradient
-    for (const [x, y, z] of stars) {
-      const size = 0.3 + z * 1.35,
-        dy = (y + t * (0.005 + z * 0.016)) % 1
-      c.globalAlpha = (0.16 + 0.64 * z) * sin(dy * PI) ** 2
-      c.fillRect(w * x, h * dy, size, size)
+    const sparkle = 1 + hat * 0.7
+    // Batch stars into 4 alpha buckets to avoid hundreds of state changes per frame.
+    const alphas = [0.18, 0.36, 0.56, 0.78]
+    const n = stars.length
+    const per = (n / 4) | 0
+    for (let b = 0; b < 4; b++) {
+      c.globalAlpha = Math.min(1, alphas[b] * sparkle)
+      const end = b === 3 ? n : (b + 1) * per
+      for (let i = b * per; i < end; i++) {
+        const s = stars[i]
+        const z = s[2]
+        const size = (0.35 + z * 1.35) * (1 + hat * 0.28)
+        const dy = (s[1] + t * (0.005 + z * 0.016)) % 1
+        c.fillRect(w * s[0], h * dy, size, size)
+      }
     }
   }
   // Superimpose ribbons with displaced folds. Moving the strands independently
   // keeps a wide field of fine detail even with very little treble.
-  function aurora(loom, energy, glow, voice) {
-    let n = Math.min(360, Math.ceil(w / 3))
+  function aurora(loom, energy, glow, voice, snare) {
+    const n = Math.min(MAX_AURORA, Math.max(48, Math.ceil(w / 5)))
+    const invN = 1 / n
     c.fillStyle = sky
     c.globalAlpha = 0.6
     c.fillRect(0, 0, w, h)
-    const height = h * (0.65 + 0.19 * energy + 0.06 * glow + 0.14 * voice)
+    const height = h * (0.63 + 0.19 * energy + 0.11 * glow + 0.05 * snare + 0.14 * voice)
+    const midY = h * 0.46
+    const normH = h * 0.39
+    const invScale = 1 / (h * 0.37)
+    const vocalShift = voice * pitch * 0.14
     for (let j = 0; j < 3; j++) {
-      const Y = new Float32Array(n + 1),
-        bend = new Float32Array(n + 1)
+      const phase = t * 0.48 + j * 2.05
+      const t64 = -t * 0.64 + j
+      const t57 = t * 0.57 + j
+      const t13 = -t + j * 1.3
       for (let i = 0; i <= n; i++) {
-        const x = i / n,
-          k = x * tau,
-          phase = t * 0.48 + j * 2.05
-        const spectrum = (bin(x) + bin(x - 0.017) + bin(x + 0.017)) * 0.33
-        const amp = (0.14 + 0.143 * sin(x * PI) + 0.2 * spectrum) * height
-        Y[i] =
-          h * (0.46 - voice * pitch * 0.13 * sin(x * PI)) +
-          amp *
-            (0.65 * sin(k * 1.56 + phase) + 0.31 * sin(k * 3.3 - t * 0.64 + j) + 0.12 * cos(k * 5 + phase))
-        bend[i] = amp * (0.62 * cos(k * 2.4 + t * 0.57 + j) + 0.22 * sin(k * 5.5 - t + j * 1.3))
+        const x = i * invN,
+          k = x * tau
+        const spectrum = (bin(x) + bin(x - 0.017) + bin(x + 0.017)) * 0.3333
+        const sx = sin(x * PI)
+        const amp = (0.14 + 0.143 * sx + 0.22 * spectrum + 0.06 * snare) * height
+        auroraY[i] =
+          h * (0.46 - vocalShift * sx) +
+          amp * (0.65 * sin(k * 1.56 + phase) + 0.31 * sin(k * 3.3 + t64) + 0.12 * cos(k * 5 + phase))
+        auroraBend[i] = amp * (0.62 * cos(k * 2.4 + t57) + 0.22 * sin(k * 5.5 + t13))
       }
-      for (let q = -13; q <= 13; q++) {
-        let f = q / 13
+      for (let q = -9; q <= 9; q++) {
+        const f = q / 9
+        const ff = height * 0.065 * f * f
+        const f2tj = 2 * f + t + j
+        const loomF = 5 * f + t
         c.beginPath()
         for (let i = 0; i <= n; i++) {
-          const x = i / n
+          const x = i * invN
           const offset =
-            Y[i] -
-            h * 0.46 +
-            f * bend[i] +
-            height * 0.065 * f * f * sin(13 * x + 2 * f + t + j) +
-            (loom ? height * 0.14 * sin(x * 24 + 5 * f + t) : 0)
-          c.lineTo(x * w, h * 0.46 + h * 0.39 * Math.tanh(offset / (h * 0.37)))
+            auroraY[i] -
+            midY +
+            f * auroraBend[i] +
+            ff * sin(13 * x + f2tj) +
+            (loom ? height * 0.14 * sin(x * 24 + loomF) : 0)
+          c.lineTo(x * w, midY + normH * Math.tanh(offset * invScale))
         }
-        stroke(0.085 + 0.16 * (1 - Math.abs(f)) ** 3, 0.75)
-        if (q === 0 || q === -10) {
-          stroke(0.47, 1.5)
-          stroke(0.078, 6)
+        stroke(0.095 + 0.17 * (1 - Math.abs(f)) ** 3, 0.8)
+        if (q === 0 || q === -7) {
+          stroke(0.47 + 0.12 * glow, 1.5)
+          stroke(0.08 + 0.04 * snare, 6)
           stroke(0.043, 16)
           stroke(0.023, 34)
         }
       }
       c.fillStyle = gradient
-      for (let i = 0; i < stars.length; i++) {
-        let [x, y, z] = stars[i],
-          k = Math.floor(n * ((x + t * 0.021 * (1 + j)) % 1))
-        c.globalAlpha = 0.6 * z
+      c.globalAlpha = 0.45 + 0.25 * snare
+      const drift = t * 0.021 * (1 + j)
+      for (let i = 0; i < 150; i++) {
+        const s = stars[i],
+          k = (n * ((s[0] + drift) % 1)) | 0,
+          sz = 1 + s[2]
         c.fillRect(
-          (w * k) / n,
-          h * 0.46 + h * 0.39 * Math.tanh((Y[k] - h * 0.46 + (y - 0.5) * bend[k] * 1.9) / (h * 0.37)),
-          1 + z,
-          1 + z,
+          w * k * invN,
+          midY + normH * Math.tanh((auroraY[k] - midY + (s[1] - 0.5) * auroraBend[k] * 1.9) * invScale),
+          sz,
+          sz,
         )
       }
     }
   }
-  function butterfly(glow, voice) {
-    const scale = Math.min(w * 0.154, h * 0.166) * (1 + 0.045 * glow)
-    const lift = voice * (0.13 + 0.1 * pitch)
-    for (let j = 0; j < 64; j++) {
-      const f = j / 64
+  function butterfly(glow, voice, snare) {
+    const scale = Math.min(w * 0.154, h * 0.166) * (1 + 0.085 * glow + 0.04 * snare)
+    const lift = voice * (0.14 + 0.11 * pitch)
+    const cx = w * 0.5,
+      cy = h * 0.55
+    const t07 = t * 0.7 + seed
+    for (let j = 0; j < 48; j++) {
+      const f = j / 48
+      const flap = 1 + 0.26 * cos(t * 2 + f + seed) + voice * 0.19 + glow * 0.07
+      const bob = sin(t + f * 8) * scale * 0.09
+      const fScale = (0.38 + 0.62 * f) * scale
       c.beginPath()
-      for (let i = 0; i <= 320; i++) {
-        let a = (tau * i) / 320,
-          r =
-            (Math.exp(cos(a)) - 2 * cos(4 * a) + 0.32 * sin(7 * a + t * 0.7 + seed)) *
-            (0.38 + 0.62 * f) *
-            scale *
-            (1 + bin(Math.abs(sin(a))) * 0.14)
-        c.lineTo(
-          w / 2 + sin(a) * r * (1 + 0.26 * cos(t * 2 + f + seed) + voice * 0.18),
-          h * 0.55 - cos(a) * r * (0.79 + lift * sin(a) ** 2) + sin(t + f * 8) * scale * 0.09,
-        )
+      for (let i = 0; i <= BUTTERFLY_N; i++) {
+        const r = (bBase[i] + 0.32 * sin(b7a[i] + t07)) * fScale * (1 + bin(bAbsSin[i]) * 0.16)
+        c.lineTo(cx + bSin[i] * r * flap, cy - bCos[i] * r * (0.79 + lift * bSin2[i]) + bob)
       }
-      stroke(0.09 + 0.3 * f ** 4, 1, wingColors[Math.floor(f * 5)])
-      if (voice && j % 8 === 7) stroke(voice * 0.8, 1.5, '#ff9a69')
+      stroke(0.1 + 0.32 * f ** 4, 1, wingColors[(f * 5) | 0])
+      if (voice && j % 6 === 5) stroke(voice * 0.8, 1.5, '#ff9a69')
     }
   }
-  function orbit(glow, voice) {
+  function orbit(glow, voice, snare) {
     const size = Math.min(w, h) * 0.36
-    for (let j = 0; j < 45; j++) {
-      const f = j / 45
+    const cx = w * 0.5,
+      cy = h * 0.48
+    const sx = mode === 9 ? 1.8 : 1.16,
+      sy = mode === 9 ? 0.54 : 1
+    for (let j = 0; j < 38; j++) {
+      const f = j / 38
+      const f3 = t + f * 3,
+        f6 = f * 6 + t,
+        f9 = t - f * 9,
+        f4 = t * 1.7 + f * 4,
+        vPhase = pitch * 4 + f * 2
+      const pulseRing = (f + t * 0.25) % 1
       c.beginPath()
-      for (let i = 0; i <= 240; i++) {
-        const a = (tau * i) / 240,
-          k = sin(a * 4 + t + f * 3),
-          b = bin(Math.abs(sin(a * 0.5)))
-        let r = size * (0.38 + 0.52 * f + 0.14 * k + 0.21 * b + 0.07 * glow)
-        if (mode === 2) r *= 0.88 + 0.32 * sin(a * 3 + f * 6 + t)
-        if (mode === 4) r = size * (0.3 + ((f + t * 0.25) % 1) * (0.75 + b * 0.32))
+      for (let i = 0; i <= ORBIT_N; i++) {
+        const a = oAngle[i],
+          k = sin(a * 4 + f3),
+          b = bin(oAbsSinHalf[i])
+        let r = size * (0.38 + 0.52 * f + 0.14 * k + 0.22 * b + 0.11 * glow + 0.04 * snare)
+        if (mode === 2) r *= 0.88 + 0.32 * sin(a * 3 + f6)
+        if (mode === 4) r = size * (0.3 + pulseRing * (0.75 + b * 0.32 + glow * 0.12))
         if (mode === 9) {
-          r = size * (0.4 + 0.7 * f + 0.16 * sin(a * 2 + t - f * 9))
+          r = size * (0.4 + 0.7 * f + 0.16 * sin(a * 2 + f9))
           if (percussionOnly()) r *= 1 + 0.18 * glow + 0.12 * b
         }
-        if (mode === 12) r *= 1 + 0.18 * cos(a * 3 + t * 1.7 + f * 4)
-        r += size * voice * (0.07 + 0.1 * sin(a * 5 + pitch * 4 + f * 2))
-        c.lineTo(
-          w * 0.5 + r * cos(a) * (mode === 9 ? 1.8 : 1.16),
-          h * 0.48 + r * sin(a) * (mode === 9 ? 0.54 : 1),
-        )
+        if (mode === 12) r *= 1 + 0.18 * cos(a * 3 + f4)
+        r += size * voice * (0.08 + 0.11 * sin(a * 5 + vPhase))
+        c.lineTo(cx + r * oCos[i] * sx, cy + r * oSin[i] * sy)
       }
-      stroke(0.18, 0.95, tone(f))
-      if (voice && j % 9 === 0) stroke(voice * 0.85, 1.4, '#ff9a69')
+      stroke(0.19, 0.95, tone(f))
+      if (voice && j % 8 === 0) stroke(voice * 0.85, 1.4, '#ff9a69')
     }
   }
-  function curtains(voice) {
+  function curtains(voice, glow) {
     c.globalAlpha = 1
-    for (let i = 0; i < 200; i++) {
-      const x = i / 200
+    const cols = 140
+    const colW = w / cols + 1
+    for (let i = 0; i < cols; i++) {
+      const x = i / cols
       const y =
         h *
         (0.54 +
           0.11 * sin(x * 11 + t * 0.46) +
           0.05 * cos(x * 21 - t * 0.52) -
-          bin(x) * 0.2 -
+          bin(x) * 0.22 -
+          glow * 0.06 -
           voice * (0.14 + pitch * 0.1) * sin(x * PI))
-      const curtain = c.createLinearGradient(0, y - 0.38 * h, 0, y + 0.18 * h)
-      const color = tone(x)
-      curtain.addColorStop(0, color + '00')
-      curtain.addColorStop(0.66, color + '25')
-      curtain.addColorStop(0.84, color + '88')
-      curtain.addColorStop(1, color + '00')
-      c.fillStyle = curtain
-      c.fillRect(x * w, 0, w / 200 + 1, h)
+      c.setTransform(dpr, 0, 0, dpr, 0, y * dpr)
+      c.fillStyle = curtainGrads[((x * 4.99) | 0) % 5]
+      c.fillRect(x * w, -0.38 * h, colW, 0.56 * h)
     }
+    c.setTransform(dpr, 0, 0, dpr, 0, 0)
   }
-  function bars() {
+  function bars(glow, snare) {
     const gap = w / 128
+    if (mode === 11) {
+      c.fillStyle = gradient
+      const barW = gap * 0.64
+      // Batch by trail opacity step (16 state switches instead of 2,560).
+      for (let j = 0; j < 16; j++) {
+        c.globalAlpha = 0.88 - j * 0.05
+        const bh = 2 + j * 0.06
+        const jOff = j * 0.022
+        for (let i = 0; i < 128; i++) {
+          const b = bin(i / 128)
+          const y = ((stars[i][1] + t * 0.28 + b * 0.22 + glow * 0.05 - jOff + 1) % 1) * h
+          c.fillRect(i * gap, y, barW, bh)
+        }
+      }
+      return
+    }
+    if (mode === 6) {
+      c.beginPath()
+      for (let i = 0; i < 128; i++) {
+        const x = i / 128,
+          b = bin(x),
+          v = h * (0.04 + b * 0.79 + glow * 0.06 + 0.055 * cos(22 * x + t))
+        c.moveTo(w * (x - 0.5) * 0.1 + w * 0.5, h * 0.48)
+        c.lineTo(i * gap, h * 0.5 + v * sin(x * 17 + t) * 0.62)
+      }
+      stroke(0.64 + snare * 0.2, 2)
+      return
+    }
+    c.fillStyle = gradient
+    c.globalAlpha = 0.86
+    const bw = Math.max(1, gap - 2)
     for (let i = 0; i < 128; i++) {
       const x = i / 128,
         b = bin(x),
-        v = h * (0.04 + b * 0.79 + 0.055 * cos(22 * x + t))
-      c.fillStyle = gradient
-      c.globalAlpha = 0.84
-      if (mode === 11) {
-        for (let j = 0; j < 20; j++) {
-          c.globalAlpha = 0.84 - j * 0.04
-          c.fillRect(
-            i * gap,
-            ((stars[i][1] + t * 0.28 + b * 0.19 - j * 0.019 + 1) % 1) * h,
-            gap * 0.64,
-            2 + j * 0.04,
-          )
-        }
-      } else if (mode === 6) {
-        c.beginPath()
-        c.moveTo(w * (x - 0.5) * 0.1 + w / 2, h * 0.48)
-        c.lineTo(i * gap, h * 0.5 + v * sin(x * 17 + t) * 0.62)
-        stroke(0.6, 2)
-      } else {
-        c.fillRect(i * gap, h * 0.48 - v * 0.5, Math.max(1, gap - 2), v)
-      }
+        v = h * (0.04 + b * 0.81 + glow * 0.05 + 0.045 * cos(22 * x + t))
+      c.fillRect(i * gap, h * 0.48 - v * 0.5, bw, v)
     }
   }
   function scope() {
     const rhythm = percussionOnly()
     const count = rhythm ? traceLength : 192
-    for (let j = 0; j < (mode === 7 ? 19 : 2); j++) {
+    for (let j = 0; j < (mode === 7 ? 15 : 2); j++) {
       c.beginPath()
       for (let i = 0; i < count; i++) {
         const x = i / (count - 1)
@@ -421,16 +589,25 @@ const Scenes = (() => {
       stroke(0.04, 15)
     }
   }
-  function rush(energy) {
-    for (let [x, y, z] of stars) {
-      const a = x * tau,
-        r = ((y + t * 0.38) % 1) ** 2
-      const dx = cos(a) * r * w * 0.7,
-        dy = sin(a) * r * h * 0.72
+  function rush(energy, glow) {
+    const cx = w * 0.5,
+      cy = h * 0.5
+    const boost = 1.1 + energy * 0.5 + glow * 0.35
+    // Batch starfield streaks by color bucket (5 strokes instead of 550).
+    for (let ci = 0; ci < 5; ci++) {
       c.beginPath()
-      c.moveTo(w / 2 + dx, h / 2 + dy)
-      c.lineTo(w / 2 + dx * (1.1 + z * 0.15 + energy * 0.5), h / 2 + dy * (1.1 + z * 0.15 + energy * 0.5))
-      stroke(0.75 * r, 2, tone(x))
+      for (let i = 0; i < stars.length; i++) {
+        const s = stars[i]
+        if (((s[0] * 4.99) | 0) % 5 !== ci) continue
+        const a = s[0] * tau,
+          r = ((s[1] + t * 0.38) % 1) ** 2
+        const dx = cos(a) * r * w * 0.7,
+          dy = sin(a) * r * h * 0.72
+        const tail = boost + s[2] * 0.18
+        c.moveTo(cx + dx, cy + dy)
+        c.lineTo(cx + dx * tail, cy + dy * tail)
+      }
+      stroke(0.68, 2, colors[ci])
     }
   }
   // A warm contour gives syllables their own shape without moving the
@@ -439,22 +616,24 @@ const Scenes = (() => {
     if (!voice) return
     const focus = response === 'Focus'
     const y = h * 0.46
-    const reach = h * voice * (focus ? 0.35 : 0.28)
+    const reach = h * voice * (focus ? 0.36 : 0.29)
     // Preserve the warm color where the trace crosses bright blue waves.
     // The height still follows the syllable even when its line is faint.
     const ink = voice * (1.65 - 0.65 * voice)
     c.globalCompositeOperation = 'source-over'
     const folds = 2.5 + pitch * 1.5
+    const pitchBias = -0.72 * pitch - 0.28
+    const t3 = t * 3
     for (let j = -3; j <= 3; j++) {
       const f = j / 3
+      const f85 = f * 0.85,
+        f26 = f * 0.26
       c.beginPath()
-      for (let i = 0; i <= 160; i++) {
-        const x = i / 160,
-          u = (x - 0.5) * 2
-        const envelope = cos(u * PI * 0.5) ** 3
-        const arc = cos(u * PI * folds + f * 0.85)
-        const ripple = sin(u * 15 - t * 3 + f)
-        c.lineTo(w * x, y + reach * envelope * (0.61 * arc + f * 0.26 + 0.15 * ripple - 0.72 * pitch - 0.28))
+      for (let i = 0; i <= CONTOUR_N; i++) {
+        const u = cU[i]
+        const arc = cos(u * PI * folds + f85)
+        const ripple = sin(u * 15 - t3 + f)
+        c.lineTo(w * cX[i], y + reach * cEnv[i] * (0.61 * arc + f26 + 0.15 * ripple + pitchBias))
       }
       if (!j) {
         stroke(ink * 0.12, 16, vocalGradient)
@@ -466,35 +645,37 @@ const Scenes = (() => {
   function draw() {
     if (!w || !h) return
     c.clearRect(0, 0, w, h)
-    dust()
     const level = amplify(energy)
     const pulse = amplify(glow)
     const vocal = amplify(voice)
+    const snare = amplify(snareHit)
+    const hat = amplify(hatHit)
+    dust(hat)
     switch (mode) {
       case 0:
       case 3:
-        aurora(mode === 3, level, pulse, vocal)
+        aurora(mode === 3, level, pulse, vocal, snare)
         break
       case 1:
-        butterfly(pulse, vocal)
+        butterfly(pulse, vocal, snare)
         break
       case 5:
-        rush(level)
+        rush(level, pulse)
         break
       case 7:
       case 10:
         scope()
         break
       case 8:
-        curtains(vocal)
+        curtains(vocal, pulse)
         break
       case 6:
       case 11:
       case 13:
-        bars()
+        bars(pulse, snare)
         break
       default:
-        orbit(pulse, vocal)
+        orbit(pulse, vocal, snare)
     }
     if (response === 'Focus') {
       c.globalCompositeOperation = 'destination-in'
@@ -537,9 +718,9 @@ const Scenes = (() => {
     frame = 0
     if (!playing || !intensity || document.hidden || reduced.matches || !w || !h) return
     const elapsed = now - last
-    if (!busy && elapsed >= 31) {
+    if (!busy && elapsed >= 15) {
       last = now
-      sample(Math.min(65, elapsed) * 0.001)
+      sample(Math.min(50, elapsed) * 0.001)
     }
     frame = requestAnimationFrame(animate)
   }

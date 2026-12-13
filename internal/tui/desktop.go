@@ -196,10 +196,17 @@ func (d *Desktop) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if d.live == nil && a.engine != nil && a.engine != old.engine {
 		d.spectrum.Store(a.engine.Spectrum)
 	}
-	// Providers may restore the session before the webview is ready.
-	// Select the page containing the saved occurrence, including duplicates.
+	// Keep the user's current queue window stationary when they pick a track
+	// that is already visible on this page. Only re-page if the active track
+	// falls outside the visible page (e.g. session restore or crossing page bounds).
 	if old.queue.Index != a.queue.Index || old.queue.Len() != a.queue.Len() {
-		d.queuePage = max(0, a.queue.Index-1)
+		if a.queue.Len() == 0 {
+			d.queuePage = 0
+		} else if a.queue.Index >= 0 && (a.queue.Index < d.queuePage || a.queue.Index >= d.queuePage+pageSize) {
+			d.queuePage = max(0, a.queue.Index-1)
+		} else if d.queuePage >= a.queue.Len() {
+			d.queuePage = max(0, a.queue.Len()-1)
+		}
 	}
 	p, prior := a.activeLists(), old.activeLists()
 	if old.view != a.view || prior.Mode != p.Mode || old.search.StatusTitle != a.search.StatusTitle {

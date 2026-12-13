@@ -23,9 +23,9 @@ struct Attack {
 impl Attack {
     // Require a fast rise above both the recent peak and a noise floor.
     // Release at the analysis clock so the GUI can sample between hits.
-    fn update(&mut self, level: f32, floor: f32, ratio: f32, release: f32) -> f32 {
+    fn update(&mut self, level: f32, floor: f32, ratio: f32, recent_decay: f32, release: f32) -> f32 {
         let rise = (level - ratio * self.recent - floor).max(0.);
-        self.recent = level.max(self.recent * 0.92);
+        self.recent = level.max(self.recent * recent_decay);
         self.pulse = (rise / (rise + 3. * floor)).max(self.pulse * release);
         if self.pulse < 0.01 {
             self.pulse = 0.;
@@ -60,23 +60,33 @@ fn broadband(fft: &[Complex32], start: usize, end: usize) -> f32 {
 
 impl Tracker {
     pub(super) fn update(&mut self, long: &[Complex32], short: &[Complex32]) -> Percussion {
-        // At 44.1 kHz the long FFT resolves the kick's 32–75 Hz body.
+        // At 44.1 kHz the long FFT resolves the kick's 32–75 Hz body while
+        // the short FFT catches the initial sub-bass transient ~25 ms earlier.
         // Discount leakage from stronger fundamentals just above that band.
-        let peak = |range: std::ops::Range<usize>| {
-            2. * range.map(|i| power(long, i)).fold(0., f32::max).sqrt() / long.len() as f32
+        let peak = |fft: &[Complex32], range: std::ops::Range<usize>| {
+            2. * range.map(|i| power(fft, i)).fold(0., f32::max).sqrt() / fft.len() as f32
         };
-        let bass = (peak(3..8) - 0.55 * peak(8..15)).max(0.);
+        let long_bass = (peak(long, 3..8) - 0.55 * peak(long, 8..15)).max(0.);
+        let short_kick = (peak(short, 1..2) - 0.65 * peak(short, 2..5)).max(0.);
+        // Only let the fast short-FFT transient boost when the long sub-bass band
+        // confirms genuine low-end kick energy rather than vocal/mid leakage.
+        let bass = if long_bass > 0.001 {
+            long_bass.max(short_kick * 0.85)
+        } else {
+            long_bass
+        };
         // The shorter window catches fast noise bursts at ~1–5 and 6–16 kHz.
         // Favor midrange hits with a high-frequency snap. Keep some response
-        // to muffled snares, and require faster rises than for the long FFT.
+        // to muffled snares, and use band-appropriate recent-peak decay so rapid
+        // 16th-note hi-hats and snare rolls remain crisp.
         let mid = broadband(short, 24, 116);
         let high = broadband(short, 140, 372);
         Percussion {
-            low: self.low.update(bass, 0.004, 1.22, 0.94),
+            low: self.low.update(bass, 0.004, 1.20, 0.90, 0.94),
             mid: self
                 .mid
-                .update(mid.min(0.25 * mid + 4. * high), 0.00065, 2., 0.92),
-            high: self.high.update(high, 0.00045, 2., 0.89),
+                .update(mid.min(0.25 * mid + 4. * high), 0.00065, 1.95, 0.87, 0.92),
+            high: self.high.update(high, 0.00045, 1.90, 0.83, 0.89),
         }
     }
 }

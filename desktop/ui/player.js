@@ -39,11 +39,34 @@ const dialog = $('#dialog'),
 const search = $('#search'),
   seek = $('#seek'),
   volume = $('#volume'),
-  visualizer = $('#viz')
+  visualizer = $('#viz'),
+  elapsedEl = $('#elapsed'),
+  captionEl = $('#caption'),
+  toastEl = $('#toast'),
+  playEl = $('#play'),
+  muteEl = $('#mute'),
+  repeatEl = $('#repeat'),
+  presetEl = $('#preset'),
+  bypassEl = $('#bypass'),
+  eqEl = $('#eq'),
+  linePathEl = $('#line'),
+  fillPathEl = $('#fill'),
+  captionsBtn = $('#captions'),
+  navButtons = all('nav button'),
+  tabButtons = all('[data-tab]')
 let state = {},
   view = 'player',
   tab = 'queue',
   position = 0,
+  clockBaseMs = 0,
+  clockBaseAt = 0,
+  lastElapsedSec = -1,
+  lastSeekMs = -1,
+  lyricFrame = 0,
+  manualScrollUntil = 0,
+  activeLineIdx = -2,
+  activeWordIdx = -2,
+  cachedLines = [],
   lastVolume = 65,
   toastTimer,
   modalType = '',
@@ -60,10 +83,10 @@ const send = (Op, Key = '', Index = 0, more = {}) => {
 const transport = (key) => send('transport', key)
 function notify(message) {
   if (!message) return
-  text('#toast', message)
-  $('#toast').hidden = false
+  toastEl.textContent = message
+  toastEl.hidden = false
   clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => ($('#toast').hidden = true), 3300)
+  toastTimer = setTimeout(() => (toastEl.hidden = true), 3300)
 }
 all('[data-icon]').forEach((el) => {
   if (el.matches('nav button')) el.title = el.textContent
@@ -80,6 +103,7 @@ Scenes.change(Scenes.index)
 let gains = Array(10).fill(0),
   bypass = false
 const frequencies = ['31', '62', '125', '250', '500', '1k', '2k', '4k', '8k', '16k']
+const bandNodes = []
 frequencies.forEach((f, i) => {
   const band = document.createElement('label')
   band.className = 'band'
@@ -91,6 +115,7 @@ frequencies.forEach((f, i) => {
   band.innerHTML = `<input type="range" aria-label="${f} Hz" min="-12" max="12" step="1" value="0"><b></b><em></em><span>${f}</span>`
   $('#graph').append(band)
   const slider = band.firstChild
+  bandNodes.push({ band, slider, readout: band.querySelector('em') })
   slider.oninput = () => {
     gains[i] = +slider.value
     bypass = false
@@ -112,23 +137,24 @@ function saveEQ() {
 }
 function drawEQ() {
   const name = state.Presets?.find((p) => p.Gains.every((v, i) => v === gains[i]))?.Name || 'Custom'
-  update($('#preset'), esc(name) + icon('chevron-down'))
-  $('#bypass').setAttribute('aria-checked', String(!bypass))
-  $('#eq').classList.toggle('bypassed', bypass)
+  update(presetEl, esc(name) + icon('chevron-down'))
+  bypassEl.setAttribute('aria-checked', String(!bypass))
+  eqEl.classList.toggle('bypassed', bypass)
   let path = 'M0 ' + (120 - gains[0] * 10)
-  all('.band').forEach((el, i) => {
+  for (let i = 0; i < bandNodes.length; i++) {
+    const { band, slider, readout } = bandNodes[i]
     const y = 120 - gains[i] * 10,
       x = i * 100
     path += i ? ` C${x} ${120 - gains[i - 1] * 10} ${x} ${y} ${x + 50} ${y}` : ` L50 ${y}`
-    el.style.setProperty('--y', y / 2.4 + '%')
-    el.firstChild.value = gains[i]
+    band.style.setProperty('--y', y / 2.4 + '%')
+    slider.value = gains[i]
     const db = (gains[i] > 0 ? '+' : '') + gains[i] + ' dB'
-    el.firstChild.setAttribute('aria-valuetext', db)
-    el.querySelector('em').textContent = db
-  })
+    slider.setAttribute('aria-valuetext', db)
+    readout.textContent = db
+  }
   path += ' H1000'
-  $('#line').setAttribute('d', path)
-  $('#fill').setAttribute('d', path + ' V240 H0 Z')
+  linePathEl.setAttribute('d', path)
+  fillPathEl.setAttribute('d', path + ' V240 H0 Z')
 }
 function menu(anchor, options) {
   popup.innerHTML = options
@@ -189,14 +215,43 @@ function syncVisualSettings() {
   control.setAttribute('aria-valuetext', percent)
   text('#intensityValue', percent)
 }
-function clock(ms) {
+function livePosition(now = performance.now()) {
+  if (!state.Playing || dragging) return position
+  const delta = Math.max(0, Math.min(220, now - clockBaseAt))
+  const maxMs = state.Song?.MS || Infinity
+  return Math.min(maxMs, clockBaseMs + delta)
+}
+function scheduleLyrics() {
+  if (lyricFrame || !state.Playing || !state.Synced || document.hidden) return
+  lyricFrame = requestAnimationFrame(stepLyrics)
+}
+function stepLyrics(now) {
+  lyricFrame = 0
+  if (!state.Playing || !state.Synced || document.hidden) return
+  highlight(livePosition(now))
+  lyricFrame = requestAnimationFrame(stepLyrics)
+}
+function clock(ms, force = false) {
   position = ms
+  clockBaseMs = ms
+  clockBaseAt = performance.now()
   if (!dragging) {
-    slider(seek, state.Live || !state.Song?.MS ? 0 : Math.min(ms, seek.max))
-    text('#elapsed', fmt(ms))
+    const target = state.Live || !state.Song?.MS ? 0 : Math.min(ms, seek.max)
+    if (force || Math.abs(target - lastSeekMs) >= 200 || target === 0) {
+      lastSeekMs = target
+      slider(seek, target)
+    }
+    const sec = Math.floor(ms / 1000)
+    if (force || sec !== lastElapsedSec) {
+      lastElapsedSec = sec
+      elapsedEl.textContent = fmt(ms)
+    }
   }
   Meters.tick(ms)
-  if (state.Synced) highlight()
+  if (state.Synced) {
+    highlight(ms)
+    scheduleLyrics()
+  }
 }
 const sources = {
   plex: ['Plex Music', 'plex', 'mix'],
@@ -290,9 +345,16 @@ function render(data) {
   if (JSON.stringify(data.Dialog) !== JSON.stringify(old.Dialog)) modal(data.Dialog)
   if (old.View === 'spotify' && data.View === 'lists' && view === 'spotify') view = 'lists'
   if (!sliding) {
-    gains = [...data.EQ]
-    bypass = data.Bypass
-    drawEQ()
+    const eqChanged =
+      !old.EQ ||
+      old.Bypass !== data.Bypass ||
+      data.EQ.some((v, i) => v !== gains[i]) ||
+      Boolean(data.Presets && !old.Presets)
+    if (eqChanged) {
+      gains = [...data.EQ]
+      bypass = data.Bypass
+      drawEQ()
+    }
   }
   const s = data.Song,
     source = s?.Plex ? 'Plex Music' : 'Spotify'
@@ -331,14 +393,14 @@ function render(data) {
   const activity = Services.audioActivity(data)
   body.classList.toggle('streamLoading', Boolean(activity))
   update($('#streamActivity'), activity)
-  update($('#play'), icon(activity ? 'x' : data.Playing ? 'pause' : 'play'))
+  update(playEl, icon(activity ? 'x' : data.Playing ? 'pause' : 'play'))
   const playLabel = data.StreamStatus && data.Position ? 'Resume track (Space)' : 'Play (Space)'
-  $('#play').title = activity ? 'Cancel stream (Space)' : data.Playing ? 'Pause (Space)' : playLabel
-  $('#play').setAttribute('aria-label', $('#play').title)
-  update($('#mute'), icon(data.Volume ? 'volume-2' : 'volume-x'))
-  update($('#repeat'), icon(data.Repeat === 2 ? 'repeat-1' : 'repeat'))
-  $('#repeat').classList.toggle('on', data.Repeat !== 0)
-  $('#repeat').title = 'Repeat ' + ['off', 'queue', 'track'][data.Repeat]
+  playEl.title = activity ? 'Cancel stream (Space)' : data.Playing ? 'Pause (Space)' : playLabel
+  playEl.setAttribute('aria-label', playEl.title)
+  update(muteEl, icon(data.Volume ? 'volume-2' : 'volume-x'))
+  update(repeatEl, icon(data.Repeat === 2 ? 'repeat-1' : 'repeat'))
+  repeatEl.classList.toggle('on', data.Repeat !== 0)
+  repeatEl.title = 'Repeat ' + ['off', 'queue', 'track'][data.Repeat]
   slider(volume, data.Volume)
   volume.title = data.Volume + '%'
   seek.max = s?.MS || 1
@@ -351,10 +413,12 @@ function render(data) {
 
   if (state.Filter !== old.Filter && document.activeElement !== search && view !== 'spotify')
     search.value = state.Filter || ''
-  if (view === 'player' && !body.classList.contains('immersive') && old.Song?.Name !== s?.Name)
-    $('#pane').scrollTop = 0
+  // Only reset scroll to top when viewing lyrics for a new song; never jump
+  // the Queue list back to the top when selecting a track in the queue.
+  if (view === 'player' && tab === 'lyrics' && !body.classList.contains('immersive') && old.Song?.Name !== s?.Name)
+    pane.scrollTop = 0
   screenView()
-  clock(data.Position)
+  clock(data.Position, true)
 }
 function row(r, op) {
   const q = op === 'queue',
@@ -421,13 +485,20 @@ function queue() {
     (a.QueueStart + q.length < a.QueueTotal ? btn('qnext', 'More tracks', 'chevron-right') : '')
   )
 }
-const displayLead = 250
+// Compensate for bridge poll, IPC paint, LRC tap latency and natural reading lead
+// while keeping the user-visible timing offset centered cleanly at 0 ms.
+const displayLead = 240
 function timing() {
   if (!state.Synced) return ''
-  const lead = state.Offset + displayLead
+  const lead = state.Offset
+  const shifted = lead !== 0 || state.LineOffset !== 0
   const offset =
-    (lead > 0 ? '+' : '') + lead + ' ms' + (state.LineOffset ? ' · ' + state.LineOffset + ' lines' : '')
-  return `<div class="syncTools">${action('earlier', 'chevron-left', 'Delay lyrics 100 ms')}${btn('zero', offset, 'activity', 'Reset to +250 ms · includes the desktop lead')}${action('later', 'chevron-right', 'Advance lyrics 100 ms')}${action('retry', 'refresh-cw', 'Reload lyrics')}</div>`
+    (lead > 0 ? '+' : '') +
+    lead +
+    ' ms' +
+    (state.LineOffset ? ' · ' + state.LineOffset + ' lines' : '') +
+    (shifted ? ' · Reset' : '')
+  return `<div class="syncTools">${action('earlier', 'chevron-left', 'Lyrics too early? Delay 100 ms ([)')}${btn('zero', offset, 'activity', 'Reset lyric timing to 0 ms (\\)', shifted ? 'chip offsetActive' : 'chip')}${action('later', 'chevron-right', 'Lyrics behind? Advance 100 ms (])')}${action('retry', 'refresh-cw', 'Reload lyrics')}</div>`
 }
 function lyrics() {
   const a = state
@@ -435,7 +506,7 @@ function lyrics() {
   if (a.Synced) {
     html += a.Lines.map(
       (l, i) =>
-        `<div data-line="${i}" class="lyric" data-ms="${l.TimeMs}">${l.Words?.length ? l.Words.map((w) => `<span data-at="${w.At}">${esc(w.Text)}</span>`).join('') : esc(l.Text) || '···'}</div>`,
+        `<div data-line="${i}" class="lyric${l.ExactWords ? ' exactWords' : ''}" data-ms="${l.TimeMs}">${l.ExactWords && l.Words?.length ? l.Words.map((w) => `<span data-at="${w.At}">${esc(w.Text)}</span>`).join('') : esc(l.Text) || '···'}</div>`,
     ).join('')
   } else {
     html +=
@@ -444,34 +515,109 @@ function lyrics() {
   }
   return html
 }
-function highlight() {
-  const caption = body.classList.contains('immersive') && body.classList.contains('captions')
-  if (!caption && !document.querySelector('[data-line]')) return
-  const time = position + state.Delay + displayLead // anticipate the next syllable on the desktop
-  let i = state.Lines.findIndex((l) => l.TimeMs > time)
-  i = i === -1 ? state.Lines.length - 1 : i - 1
-  if (caption) {
-    const line = state.Lines[i]?.Text || ''
-    if ($('#caption').textContent !== line) text('#caption', line)
-  }
-  all('.cue').forEach((el) => {
-    if (+el.dataset.line !== i) el.classList.remove('cue')
-  })
-  all(`[data-line="${i}"]`).forEach((el) => {
-    const elapsed = time - state.Lines[i].TimeMs
-    const word = [...el.children].reverse().find((w) => +w.dataset.at <= elapsed)
-    const prev = el.querySelector('.word')
-    if (prev !== word) {
-      prev?.classList.remove('word')
-      word?.classList.add('word')
+function refreshLyricIndex() {
+  cachedLines = [...document.querySelectorAll('[data-line]')]
+  activeLineIdx = -2
+  activeWordIdx = -2
+}
+function findLyricLine(lines, time) {
+  let lo = 0,
+    hi = lines.length - 1,
+    ans = -1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (lines[mid].TimeMs <= time) {
+      ans = mid
+      lo = mid + 1
+    } else {
+      hi = mid - 1
     }
-    if (el.classList.contains('cue')) return
-    el.classList.add('cue')
-    const list = el.closest('.scroll,#pane')
-    const box = el.getBoundingClientRect(),
-      parent = list.getBoundingClientRect()
-    if (box.bottom > parent.bottom - 8 || box.top < parent.top) list.scrollTop += box.top - parent.top - 24
-  })
+  }
+  return ans
+}
+function findWordIndex(words, elapsed) {
+  if (!words?.length) return -1
+  let lo = 0,
+    hi = words.length - 1,
+    ans = -1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (words[mid].At <= elapsed) {
+      ans = mid
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  return ans
+}
+function renderCaption(lines, i, wordIdx) {
+  const cur = lines[i]
+  if (!cur) {
+    update(captionEl, '')
+    return
+  }
+  const main =
+    cur.ExactWords && cur.Words?.length
+      ? cur.Words.map((w, idx) => {
+          const cls = idx === wordIdx ? 'word' : idx < wordIdx ? 'sung' : ''
+          return cls ? `<span class="${cls}">${esc(w.Text)}</span>` : esc(w.Text)
+        }).join('')
+      : esc(cur.Text || '')
+  const next = lines[i + 1]?.Text ? `<small class="captionNext">${esc(lines[i + 1].Text)}</small>` : ''
+  update(captionEl, `<div class="captionLine">${main}</div>${next}`)
+}
+function highlight(pos = livePosition()) {
+  const lines = state.Lines
+  if (!lines?.length) return
+  const caption = body.classList.contains('immersive') && body.classList.contains('captions')
+  if (!caption && !cachedLines.length) return
+  const time = pos + state.Delay + displayLead
+  const i = findLyricLine(lines, time)
+  const wordIdx = i >= 0 && lines[i].ExactWords ? findWordIndex(lines[i].Words, time - lines[i].TimeMs) : -1
+  if (i === activeLineIdx && wordIdx === activeWordIdx) return
+  const lineChanged = i !== activeLineIdx
+  activeLineIdx = i
+  activeWordIdx = wordIdx
+  if (caption) renderCaption(lines, i, wordIdx)
+  if (!cachedLines.length) return
+  const now = performance.now()
+  for (let k = 0; k < cachedLines.length; k++) {
+    const el = cachedLines[k]
+    const idx = +el.dataset.line
+    if (lineChanged) {
+      const isCur = idx === i
+      const isPast = idx < i
+      if (el.classList.contains('cue') !== isCur) el.classList.toggle('cue', isCur)
+      if (el.classList.contains('past') !== isPast) el.classList.toggle('past', isPast)
+      if (!isCur && el.children.length) {
+        for (let c = 0; c < el.children.length; c++) {
+          const ch = el.children[c]
+          if (ch.classList.contains('word')) ch.classList.remove('word')
+          if (ch.classList.contains('sung')) ch.classList.remove('sung')
+        }
+      }
+      if (isCur && now >= manualScrollUntil) {
+        const list = el.closest('.scroll,#pane')
+        if (list) {
+          const targetTop = Math.max(0, el.offsetTop - list.clientHeight * 0.34)
+          if (Math.abs(list.scrollTop - targetTop) > 12) {
+            list.scrollTo({ top: targetTop, behavior: 'smooth' })
+          }
+        }
+      }
+    }
+    if (idx === i && el.children.length) {
+      const children = el.children
+      for (let w = 0; w < children.length; w++) {
+        const ch = children[w]
+        const isWord = w === wordIdx
+        const isSung = w < wordIdx
+        if (ch.classList.contains('word') !== isWord) ch.classList.toggle('word', isWord)
+        if (ch.classList.contains('sung') !== isSung) ch.classList.toggle('sung', isSung)
+      }
+    }
+  }
 }
 function screenView() {
   search.placeholder = Services.native(view)
@@ -484,12 +630,17 @@ function screenView() {
   body.classList.toggle('browsing', !player)
   browser.hidden = player
   if (player) update(browser, '')
-  all('nav button').forEach((el) =>
-    el.classList.toggle('active', el.dataset.go === (body.classList.contains('immersive') ? 'visual' : view)),
-  )
+  const activeNav = body.classList.contains('immersive') ? 'visual' : view
+  for (let i = 0; i < navButtons.length; i++) {
+    navButtons[i].classList.toggle('active', navButtons[i].dataset.go === activeNav)
+  }
 
   const sideTab = view === 'lyrics' ? 'queue' : view === 'queue' ? 'lyrics' : tab
-  all('[data-tab]').forEach((el) => el.classList.toggle('active', el.dataset.tab === sideTab))
+  for (let i = 0; i < tabButtons.length; i++) {
+    tabButtons[i].classList.toggle('active', tabButtons[i].dataset.tab === sideTab)
+  }
+  const prevPane = pane._html
+  const prevBrowser = browser._html
   update($('#timing'), sideTab === 'lyrics' ? timing() : '')
   update(pane, sideTab === 'lyrics' ? lyrics() : queue())
   if (!player) {
@@ -523,9 +674,14 @@ function screenView() {
     const el = $(`[data-id="${focused.dataset.id}"]`)
     el?.focus({ preventScroll: true })
   }
-  $('#captions').hidden = !state.Synced
-  if (state.Synced) highlight()
-  else text('#caption', '')
+  captionsBtn.hidden = !state.Synced
+  if (pane._html !== prevPane || browser._html !== prevBrowser) refreshLyricIndex()
+  if (state.Synced) {
+    highlight()
+    scheduleLyrics()
+  } else {
+    update(captionEl, '')
+  }
 }
 let spotifyTransfer = false
 function navigate(dest) {
@@ -705,7 +861,9 @@ function page() {
       option('Check duplicate playlists on startup', btn('duplicates', a.Check ? 'On' : 'Off')) +
       option(
         'Lyrics timing',
-        btn('earlier', '−100 ms') + btn('zero', a.Offset + displayLead + ' ms') + btn('later', '+100 ms'),
+        btn('earlier', '−100 ms') +
+          btn('zero', (a.Offset > 0 ? '+' : '') + a.Offset + ' ms') +
+          btn('later', '+100 ms'),
       ) +
       '</div>'
     )
@@ -897,8 +1055,10 @@ function run(cmd, el) {
     case 'captions': {
       if (!a.Synced) return notify('No synced lyrics for this track')
       const enabled = body.classList.toggle('captions')
-      $('#captions').setAttribute('aria-pressed', String(enabled))
+      captionsBtn.setAttribute('aria-pressed', String(enabled))
+      activeLineIdx = -2
       highlight()
+      scheduleLyrics()
       return
     }
     case 'prevscene':
@@ -1096,13 +1256,29 @@ volume.oninput = () => {
   slider(volume, +volume.value)
   send('volume', '', 0, { Value: +volume.value })
 }
+// Respect manual scrolling in lyrics for 3 seconds before resuming centered auto-scroll.
+for (const container of [pane, browser]) {
+  container.addEventListener(
+    'wheel',
+    () => {
+      if (state.Synced) manualScrollUntil = performance.now() + 3000
+    },
+    { passive: true },
+  )
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) scheduleLyrics()
+})
 seek.oninput = () => {
   dragging = true
   slider(seek, +seek.value)
-  text('#elapsed', fmt(+seek.value))
+  elapsedEl.textContent = fmt(+seek.value)
 }
 seek.onchange = () => {
   dragging = false
+  lastSeekMs = -1
+  manualScrollUntil = 0
+  activeLineIdx = -2
   send('seek', '', 0, { Value: +seek.value })
 }
 document.addEventListener('keydown', (e) => {

@@ -22,7 +22,9 @@ const Studio = (() => {
     mixSource,
     confirmed = false
   let preview = null,
-    backTop = 0
+    episodeView = null,
+    backTop = 0,
+    episodeBackTop = 0
   const pending = new Set()
   const has = (v) => Object.hasOwn(titles, v)
   function init() {
@@ -52,6 +54,7 @@ const Studio = (() => {
   async function load(op, key = '') {
     const token = ++serial
     preview = null
+    episodeView = null
     loading = true
     error = ''
     rows = []
@@ -76,6 +79,7 @@ const Studio = (() => {
   function enter(v) {
     ++serial
     preview = null
+    episodeView = null
     confirmed = false
     loading = false
     rows = []
@@ -152,6 +156,47 @@ const Studio = (() => {
       .toUpperCase()
     return `<span class="avatar" aria-hidden="true"><b>${esc(initials) || icon('radio')}</b>${r.Art ? `<img alt="" loading="lazy" src="${esc(r.Art)}">` : ''}</span>`
   }
+  const timestampPrefix = /^(\(?\d{1,2}:\d{2}(?::\d{2})?\)?)(\s*[-–—·]?\s+)(.+)$/
+  const bulletPrefix = /^(?:•|-|\*)\s+(.+)$/
+  function formatNoteLine(line) {
+    const m = line.match(timestampPrefix)
+    if (m) {
+      return `<span class="noteTime">${esc(m[1].replace(/[()]/g, ''))}</span><span>${esc(m[3])}</span>`
+    }
+    return esc(line)
+  }
+  function formatNotes(raw) {
+    if (!raw || !raw.trim()) return ''
+    const blocks = raw
+      .replace(/\r\n/g, '\n')
+      .split(/\n{2,}/)
+      .map((b) => b.trim())
+      .filter(Boolean)
+    const parts = blocks.map((block) => {
+      const lines = block
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean)
+      if (!lines.length) return ''
+      const bulletCount = lines.filter((l) => bulletPrefix.test(l)).length
+      if (bulletCount === lines.length) {
+        return `<ul class="notesList">${lines
+          .map((l) => `<li>${formatNoteLine(l.replace(bulletPrefix, '$1'))}</li>`)
+          .join('')}</ul>`
+      }
+      if (lines.length === 1 && lines[0].length <= 64 && lines[0].endsWith(':') && !timestampPrefix.test(lines[0])) {
+        return `<h4 class="notesHeading">${esc(lines[0].slice(0, -1))}</h4>`
+      }
+      const isChapters = lines.every((l) => timestampPrefix.test(l))
+      if (isChapters) {
+        return `<ul class="notesChapters">${lines
+          .map((l) => `<li>${formatNoteLine(l)}</li>`)
+          .join('')}</ul>`
+      }
+      return `<p>${lines.map((l) => (timestampPrefix.test(l) ? `<span class="noteChapterLine">${formatNoteLine(l)}</span>` : esc(l))).join('<br>')}</p>`
+    })
+    return `<div class="notesBody">${parts.join('')}</div>`
+  }
   function about(r) {
     const station = r.Kind === 'radio'
     const stats = station
@@ -186,13 +231,57 @@ const Studio = (() => {
       .filter(([, value]) => value)
       .map(([label, value]) => `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`)
       .join('')
-    const synopsis = r.About ? `<p class="synopsis">${esc(r.About)}</p>` : ''
+    const synopsis = r.About ? `<div class="synopsis">${formatNotes(r.About)}</div>` : ''
     return `<div class="profile"><div class="profileHead">${avatar(r)}
     <div><div class="eyebrow">${icon(station ? 'radio' : 'mic-2')}${station ? 'Live radio' : r.Saved || r.Kind === 'feed' ? 'Subscribed' : 'Podcast'}</div>
     <h2>${esc(r.Title)}</h2><div class="credit">${esc(station ? r.Site || r.Location || r.Detail : joinInfo(r.Publisher, r.Site))}</div>${cta}</div></div>
     ${meta ? `<dl>${meta}</dl>` : ''}${tags ? `<div class="tags">${tags}</div>` : ''}
     ${r.Kind === 'feed' && synopsis ? `<details><summary>About this show</summary>${synopsis}</details>` : synopsis}
     </div>`
+  }
+  function episodeProfile(r) {
+    const duration = r.Live ? 'Live' : r.MS ? fmt(r.MS) : ''
+    const stats = [
+      ['Published', r.Published],
+      ['Length', duration],
+      ['Status', r.Saved ? 'Saved offline' : r.Live ? 'Live stream' : 'Stream'],
+    ]
+    const meta = stats
+      .filter(([, value]) => value)
+      .map(([label, value]) => `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`)
+      .join('')
+    const playBtn = btn(
+      'studio:play:' + r.ID,
+      r.Live ? 'Listen live' : 'Play episode',
+      'play',
+      r.Live ? 'Listen live' : 'Play episode',
+      'primary',
+    )
+    const offlineBtn = !r.Live
+      ? pending.has(r.ID)
+        ? '<small class="savingLabel">Saving…</small>'
+        : tool(
+            (r.Saved ? 'delete' : 'download') + ':' + r.ID,
+            r.Saved ? 'Remove download' : 'Download',
+            r.Saved ? 'trash-2' : 'download',
+          )
+      : ''
+    const notes = r.About
+      ? `<div class="episodeNotesCard"><h3>Episode notes</h3>${formatNotes(r.About)}</div>`
+      : '<div class="episodeNotesCard"><h3>Episode notes</h3><p class="notesEmpty">No episode notes were provided by the publisher.</p></div>'
+    return `<div class="profile episodeProfile"><div class="profileHead">${avatar(r)}
+    <div><div class="eyebrow">${icon('mic-2')}${r.Live ? 'Live episode' : 'Episode'}</div>
+    <h2>${esc(r.Title)}</h2><div class="credit">${esc(r.Detail)}</div>
+    <div class="toolbar episodeActions">${playBtn}${offlineBtn}</div></div></div>
+    ${meta ? `<dl>${meta}</dl>` : ''}</div>${notes}`
+  }
+  function openEpisode(id) {
+    const item = preview?.samples?.find((r) => r.ID === id) || rows.find((r) => r.ID === id)
+    if (!item) return
+    episodeBackTop = browser.querySelector('.scroll')?.scrollTop || 0
+    episodeView = item
+    screenView()
+    browser.querySelector('.scroll')?.scrollTo(0, 0)
   }
   async function detail(id) {
     const item = rows.find((r) => r.ID === id)
@@ -219,16 +308,23 @@ const Studio = (() => {
     const key = r.ID,
       folder = r.Kind === 'feed' || r.Kind === 'show'
     const station = r.Kind === 'radio'
-    const cmd = r.Kind === 'feed' ? 'episodes' : folder || station ? 'detail' : 'play'
+    const isEpisode = r.Kind === 'episode'
+    // Clicking an episode opens its formatted details & notes instead of auto-playing.
+    const cmd = r.Kind === 'feed' ? 'episodes' : isEpisode ? 'episode' : folder || station ? 'detail' : 'play'
     let more = ''
-    if (r.Kind === 'episode' && !r.Live)
-      more = pending.has(key)
-        ? '<small>Saving…</small>'
-        : action(
-            'studio:' + (r.Saved ? 'delete' : 'download') + ':' + key,
-            r.Saved ? 'trash-2' : 'download',
-            r.Saved ? 'Remove download' : 'Download episode',
-          )
+    if (isEpisode) {
+      const playBtn = action('studio:play:' + key, 'play', r.Live ? 'Listen live' : 'Play episode')
+      const saveBtn = !r.Live
+        ? pending.has(key)
+          ? '<small>Saving…</small>'
+          : action(
+              'studio:' + (r.Saved ? 'delete' : 'download') + ':' + key,
+              r.Saved ? 'trash-2' : 'download',
+              r.Saved ? 'Remove download' : 'Download episode',
+            )
+        : ''
+      more = playBtn + saveBtn
+    }
     if (r.Kind === 'feed')
       more =
         tool('auto:' + key, r.Auto ? 'Auto on' : 'Auto off', 'download') +
@@ -240,20 +336,18 @@ const Studio = (() => {
     if (station) more = tool('play:' + key, 'Live', 'play')
     const sub = r.Kind === 'feed' ? joinInfo(r.Publisher, r.Detail) : r.Detail
     const info = joinInfo(r.Kind === 'show' && countText(r), folder && r.Published, r.Genres)
-    const label = r.Live ? 'Live' : r.MS ? fmt(r.MS) : 'Play'
-    return (
-      `<div class="row mediaRow">
-      <button data-do="studio:${cmd}:${key}" class="listen" title="${esc(r.Title)}">
+    const label = r.Live ? 'Live' : r.MS ? fmt(r.MS) : 'Details'
+    return `<div class="row mediaRow">
+      <button data-do="studio:${cmd}:${key}" class="listen" title="${esc(isEpisode ? 'View episode notes · ' + r.Title : r.Title)}">
       ${avatar(r)}<div class="summary"><b>${esc(r.Title)}</b><span>${esc(sub)}</span>${info ? `<small>${esc(info)}</small>` : ''}</div>
-      ${folder || station ? '' : `<time class="${r.Live ? 'air' : ''}">${label}</time>`}</button>${more}</div>` +
-      (r.Kind === 'episode' && r.About
-        ? `<details class="episodeNotes"><summary>Episode notes</summary><p class="synopsis">${esc(r.About)}</p></details>`
-        : '')
-    )
+      ${folder || station ? '' : `<time class="${r.Live ? 'air' : ''}">${label}</time>`}</button>${more}</div>`
   }
   function page(v) {
     let tools = '',
       content = ''
+    if (episodeView) {
+      return `<div class="toolbar">${tool('episodeBack', preview ? 'Show' : 'Episodes', 'arrow-left')}<div class="spacer"></div><h2>${titles[v]}</h2></div><div class="scroll studio">${episodeProfile(episodeView)}</div>`
+    }
     if (preview) {
       const note = preview.busy ? 'Loading details…' : preview.error || ''
       return `<div class="toolbar">${tool('back', 'Results', 'arrow-left')}<div class="spacer"></div><h2>${titles[v]}</h2></div><div class="scroll studio">${about(preview.item)}${note ? `<p>${esc(note)}</p>` : ''}
@@ -293,10 +387,19 @@ const Studio = (() => {
   }
   async function run(op, id) {
     const value = fields[view]?.trim() || ''
+    if (op === 'episode') return openEpisode(id)
+    if (op === 'episodeBack') {
+      episodeView = null
+      screenView()
+      const list = browser.querySelector('.scroll')
+      if (list) list.scrollTop = episodeBackTop
+      return
+    }
     if (op === 'detail') return detail(id)
     if (op === 'back') {
       ++serial
       preview = null
+      episodeView = null
       screenView()
       browser.querySelector('.scroll').scrollTop = backTop
       return
@@ -360,6 +463,16 @@ const Studio = (() => {
     }
     if (op === 'download') notify('Episode saved for offline listening')
     if (token !== serial) return
+    if (episodeView && episodeView.ID === id && (op === 'download' || op === 'delete')) {
+      episodeView.Saved = op === 'download'
+      const match = rows.find((r) => r.ID === id)
+      if (match) match.Saved = op === 'download'
+      if (preview) {
+        const sample = preview.samples.find((r) => r.ID === id)
+        if (sample) sample.Saved = op === 'download'
+      }
+      return screenView()
+    }
     if (preview && (op === 'download' || op === 'delete')) {
       const sample = preview.samples.find((r) => r.ID === id)
       if (sample) sample.Saved = op === 'download'

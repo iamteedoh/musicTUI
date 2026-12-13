@@ -47,6 +47,7 @@ struct Monitor {
     analysis: HeapProd<Frame>,
     clock: Arc<Clock>,
     right: Option<f32>,
+    smooth_gain: Option<f32>,
 }
 
 impl Iterator for Monitor {
@@ -80,7 +81,27 @@ impl Iterator for Monitor {
         };
         let frame = self.eq.process(frame);
         let _ = self.analysis.try_push(frame);
-        let gain = master.volume.load(Relaxed) as f32 / 100. * mix;
+        let target_vol = master.volume.load(Relaxed) as f32 / 100.;
+        // Smooth volume slider steps (~5 ms full-scale ramp) to prevent clicks.
+        let vol = match self.smooth_gain {
+            Some(prev) => {
+                let step = 0.0045;
+                let next_v = if (target_vol - prev).abs() <= step {
+                    target_vol
+                } else if target_vol > prev {
+                    prev + step
+                } else {
+                    prev - step
+                };
+                self.smooth_gain = Some(next_v);
+                next_v
+            }
+            None => {
+                self.smooth_gain = Some(target_vol);
+                target_vol
+            }
+        };
+        let gain = vol * mix;
         self.right = Some(frame[1] * gain);
         Some(frame[0] * gain)
     }
@@ -128,6 +149,7 @@ pub fn attach(
         analysis,
         clock,
         right: None,
+        smooth_gain: None,
     });
     tx
 }
@@ -151,7 +173,7 @@ impl Sink for AnalyzerSink {
         if self.device.is_none() {
             let clock = Arc::new(Clock::default());
             clock.volume.store(100, Relaxed); // librespot already applied the mixer
-            self.device = Some(output(self.spectrum.clone(), clock, 4096)?);
+            self.device = Some(output(self.spectrum.clone(), clock, 8192)?);
         }
         Ok(())
     }
@@ -206,6 +228,7 @@ mod tests {
             analysis,
             clock: clock.clone(),
             right: None,
+            smooth_gain: None,
         };
         tx.try_push([0.5, -0.5]).unwrap();
         assert!(rx.is_empty());
@@ -249,6 +272,7 @@ fn outgoing_deck_uses_incoming_frames_and_pause() {
         analysis,
         clock: clock.clone(),
         right: None,
+        smooth_gain: None,
     };
     tx.push_slice(&[[0.5, 0.5]; 8]);
     assert_eq!((src.next(), src.next()), (Some(0.5), Some(0.5)));

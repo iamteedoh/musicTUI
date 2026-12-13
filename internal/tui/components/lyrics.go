@@ -3,7 +3,6 @@ package components
 import (
 	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -156,6 +155,50 @@ func blendTint(from, to lipgloss.Color, fraction float64) lipgloss.Color {
 	return lipgloss.Color(a.BlendRgb(b, fraction*fraction*(3-2*fraction)).Hex())
 }
 
+func isVowel(r rune) bool {
+	switch r {
+	case 'a', 'e', 'i', 'o', 'u', 'y', 'A', 'E', 'I', 'O', 'U', 'Y',
+		'á', 'é', 'í', 'ó', 'ú', 'à', 'è', 'ì', 'ò', 'ù', 'â', 'ê', 'î', 'ô', 'û', 'ä', 'ë', 'ï', 'ö', 'ü':
+		return true
+	}
+	return false
+}
+
+// Estimate spoken/sung duration weight using syllable count (vowel groups + CJK/kana)
+// and punctuation breath pauses so word highlights follow real singing cadence.
+func wordWeight(field string) int64 {
+	syllables := 0
+	prevVowel := false
+	runes := 0
+	for _, r := range field {
+		runes++
+		if r >= 0x3040 && r <= 0x9FFF || r >= 0xAC00 && r <= 0xD7AF {
+			syllables++
+			prevVowel = false
+			continue
+		}
+		v := isVowel(r)
+		if v && !prevVowel {
+			syllables++
+		}
+		prevVowel = v
+	}
+	if syllables == 0 {
+		syllables = 1
+	}
+	// Trim silent trailing 'e' on multi-syllable English words (e.g., "love", "time").
+	if syllables > 1 && len(field) > 2 && strings.HasSuffix(strings.ToLower(strings.TrimRight(field, ",.?!…;:—-\"'")), "e") {
+		syllables--
+	}
+	w := int64(2 + syllables*4 + min(4, runes/3))
+	if strings.ContainsAny(field, ".?!…") {
+		w += 5
+	} else if strings.ContainsAny(field, ",;:—") {
+		w += 3
+	}
+	return w
+}
+
 func estimatedWords(text string, span int64) []lyrics.Word {
 	fields := strings.Fields(text)
 	if len(fields) < 2 {
@@ -167,18 +210,21 @@ func estimatedWords(text string, span int64) []lyrics.Word {
 	for _, field := range fields {
 		at += strings.Index(text[at:], field)
 		words = append(words, lyrics.Word{Start: at, TimeMs: weight})
-		weight += int64(3 + min(8, utf8.RuneCountInString(field)))
-		if strings.ContainsAny(field, ",.?!…") {
-			weight += 3
-		}
+		weight += wordWeight(field)
 		at += len(field)
 	}
-	limit := min(int64(8000), int64(len(words))*630)
+	limit := min(int64(7500), int64(len(words))*560)
 	if span <= 0 {
-		span = int64(len(words)) * 360
+		span = int64(len(words)) * 340
+	}
+	// Leave natural phrasing/breath room at the end of a line so the final word
+	// lands while it is still being sung rather than dragging into the next cue.
+	usable := min(span, limit)
+	if span > 600 && span <= limit {
+		usable = span * 88 / 100
 	}
 	for i := range words {
-		words[i].TimeMs = words[i].TimeMs * min(span, limit) / weight
+		words[i].TimeMs = words[i].TimeMs * usable / weight
 	}
 	return words
 }

@@ -73,12 +73,13 @@ impl Window {
         }
         self.fft
             .process_with_scratch(&mut self.input, &mut self.scratch);
+        let inv_size = 2. / size as f32;
         for i in range {
             let (lo, hi) = self.ranges[i];
             let peak = (lo..hi)
                 .map(|k| self.input[k].norm_sqr() + self.input[size - k].norm_sqr())
                 .fold(0., f32::max);
-            let amplitude = 2. * peak.sqrt() / size as f32;
+            let amplitude = peak.sqrt() * inv_size;
             bins[i] = ((20. * amplitude.log10() + 72.) / 72.).clamp(0., 1.);
         }
     }
@@ -86,6 +87,7 @@ impl Window {
 
 #[derive(Default)]
 struct Rhythm {
+    recent_flux: VecDeque<f32>,
     flux: VecDeque<f32>,
     cooldown: usize,
     quiet: usize,
@@ -97,24 +99,38 @@ struct Rhythm {
 
 impl Rhythm {
     fn update(&mut self, flux: f32) -> bool {
-        let recent = self.flux.iter().rev().take(86);
-        let n = self.flux.len().clamp(1, 86) as f32;
-        let mean = recent.clone().sum::<f32>() / n;
-        let dev = (recent.map(|v| (v - mean).powi(2)).sum::<f32>() / n).sqrt();
-        let onset = self.cooldown == 0 && flux > (mean + 2. * dev).max(0.009);
+        let n = self.recent_flux.len().max(1) as f32;
+        let mean = self.recent_flux.iter().sum::<f32>() / n;
+        let dev = (self
+            .recent_flux
+            .iter()
+            .map(|v| (v - mean).powi(2))
+            .sum::<f32>()
+            / n)
+            .sqrt();
+        let threshold = (mean + 2. * dev).max(0.0085);
+        let onset = self.cooldown == 0 && flux > threshold;
         self.cooldown = self.cooldown.saturating_sub(1);
         self.quiet += 1;
         if onset {
-            self.cooldown = 17; // 99 ms
+            self.cooldown = 16; // ~93 ms
             self.quiet = 0;
-            self.pulse = 1.;
+            // Scale pulse with excess strength above threshold so accents hit harder
+            // than ghost notes, while still punching clearly on crisp beats.
+            let excess = ((flux - threshold) / (threshold + 0.015)).clamp(0., 1.);
+            self.pulse = (0.72 + 0.28 * excess).max(self.pulse);
         } else {
-            self.pulse *= 0.91;
+            self.pulse *= 0.90;
         }
         if self.quiet > (FPS * 1.6) as usize {
             self.bpm = 0.;
+            self.recent_flux.clear();
             self.flux.clear();
             self.estimates.clear();
+        }
+        self.recent_flux.push_back(flux);
+        if self.recent_flux.len() > 86 {
+            self.recent_flux.pop_front();
         }
         self.flux.push_back((flux - mean).max(0.));
         if self.flux.len() > 860 {
@@ -184,30 +200,59 @@ impl Rhythm {
 // Only report a tempo for a repeating pattern. The displayed pulse is
 // always driven by measured onsets, never by a free-running BPM oscillator.
 fn estimate_tempo(env: &[f32]) -> f32 {
-    let mut best = 0.32;
-    let mut bpm = 0.;
-    // Remove the positive novelty floor. Otherwise even a sustained
+    let mut best = 0.21;
+    let mut best_lag = 0usize;
+    // Remove the positive novelty floor once. Otherwise even a sustained
     // texture scores at short lags and produces a false fast tempo.
     let mean = env.iter().sum::<f32>() / env.len() as f32;
-    let energy = env.iter().map(|x| (x - mean).powi(2)).sum::<f32>();
+    let mut centered = [0f32; 860];
+    let n = env.len().min(centered.len());
+    let mut energy = 0f32;
+    for (dst, &v) in centered[..n].iter_mut().zip(&env[..n]) {
+        let c = v - mean;
+        *dst = c;
+        energy += c * c;
+    }
     if energy < 0.001 {
         return 0.;
     }
+    let inv_energy = 1. / energy;
+    let centered = &centered[..n];
+    let corr = |d: usize| -> f32 {
+        if d >= n {
+            return 0.;
+        }
+        centered
+            .iter()
+            .zip(&centered[d..])
+            .map(|(&a, &b)| a * b)
+            .sum::<f32>()
+            * inv_energy
+    };
+    let mut scores = [0f32; 174];
     for lag in 50..=172 {
-        let corr = |d: usize| {
-            env.iter()
-                .zip(&env[d..])
-                .map(|(a, b)| (a - mean) * (b - mean))
-                .sum::<f32>()
-                / energy
-        };
         let score = corr(lag) + 0.35 * corr(2 * lag);
+        scores[lag] = score;
         if score > best {
             best = score;
-            bpm = 60. * FPS / lag as f32;
+            best_lag = lag;
         }
     }
-    bpm
+    if best_lag == 0 {
+        return 0.;
+    }
+    // Parabolic interpolation refines the discrete hop lag to sub-0.2 BPM.
+    let mut refined = best_lag as f32;
+    if best_lag > 50 && best_lag < 172 {
+        let y0 = scores[best_lag - 1];
+        let y1 = scores[best_lag];
+        let y2 = scores[best_lag + 1];
+        let denom = 2. * (2. * y1 - y0 - y2);
+        if denom > 1e-6 {
+            refined += ((y2 - y0) / denom).clamp(-0.5, 0.5);
+        }
+    }
+    60. * FPS / refined
 }
 
 #[derive(Default)]
@@ -222,6 +267,7 @@ struct Analyzer {
     bass: Window,
     treble: Window,
     previous: [f32; BINS],
+    prev_short_low: f32,
     rhythm: Rhythm,
     data: SpectrumData,
 }
@@ -234,6 +280,7 @@ impl Analyzer {
             bass: Window::new(LONG),
             treble: Window::new(SHORT),
             previous: [0.; BINS],
+            prev_short_low: 0.,
             rhythm: Rhythm::default(),
             data: SpectrumData::default(),
         }
@@ -250,7 +297,19 @@ impl Analyzer {
             self.data.vocal = Some(d.vocals.update(&self.bass.input, &self.treble.input));
             self.data.percussion = Some(d.percussion.update(&self.bass.input, &self.treble.input));
         }
-        let mut flux = 0.;
+        // Short-window low-end energy (43–215 Hz in 23 ms window) sharpens kick
+        // onset timing compared to the 93 ms long bass window alone.
+        let short_low_peak = (1..=5)
+            .map(|k| {
+                self.treble.input[k].norm_sqr() + self.treble.input[SHORT - k].norm_sqr()
+            })
+            .fold(0f32, f32::max);
+        let short_low_amp = 2. * short_low_peak.sqrt() / SHORT as f32;
+        let short_low = ((20. * short_low_amp.log10() + 72.) / 72.).clamp(0., 1.);
+        let short_kick_flux = (short_low - self.prev_short_low).max(0.);
+        self.prev_short_low = short_low;
+
+        let mut flux = short_kick_flux * 8.;
         for (i, &v) in bins.iter().enumerate() {
             // Weight the kick but keep snare and high-frequency attacks.
             let weight = if i < BASS_END {

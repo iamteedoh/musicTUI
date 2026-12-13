@@ -9,6 +9,7 @@
 package tui
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"fmt"
 	"image"
@@ -35,10 +36,13 @@ type artIndex map[string]cover
 type covers struct {
 	mu    sync.RWMutex
 	index artIndex
+	cache map[string][]byte
 	slots chan struct{}
 }
 
-func newCovers() *covers { return &covers{slots: make(chan struct{}, 4)} }
+func newCovers() *covers {
+	return &covers{cache: make(map[string][]byte, 64), slots: make(chan struct{}, 4)}
+}
 
 func (d *Desktop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/media-art/") && d.catalog != nil {
@@ -53,9 +57,16 @@ func (d *Desktop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (c *covers) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.mu.RLock()
 	art, ok := c.index[r.URL.Path]
+	cached := c.cache[r.URL.Path]
 	c.mu.RUnlock()
 	if !ok || r.Method != "GET" {
 		http.NotFound(w, r)
+		return
+	}
+	if len(cached) > 0 {
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("Cache-Control", "private, max-age=900")
+		_, _ = w.Write(cached)
 		return
 	}
 	select {
@@ -80,9 +91,24 @@ func (c *covers) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		draw.ApproxBiLinear.Scale(thumb, thumb.Bounds(), img, bounds, draw.Src, nil)
 		img = thumb
 	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 88}); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	raw := buf.Bytes()
+	c.mu.Lock()
+	if c.cache == nil {
+		c.cache = make(map[string][]byte, 64)
+	}
+	if len(c.cache) >= 64 {
+		clear(c.cache)
+	}
+	c.cache[r.URL.Path] = raw
+	c.mu.Unlock()
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "private, max-age=900")
-	_ = jpeg.Encode(w, img, &jpeg.Options{Quality: 90})
+	_, _ = w.Write(raw)
 }
 
 func (idx artIndex) register(c *plex.Client, path string) string {
@@ -119,26 +145,66 @@ func (idx artIndex) track(t model.Track, c *plex.Client, i int) row {
 	return r
 }
 
+type lyricMemoKey struct {
+	trackID string
+	count   int
+	firstMs int64
+	lastMs  int64
+}
+
+var (
+	lyricMemoMu   sync.RWMutex
+	lyricMemoLast lyricMemoKey
+	lyricMemoData []data
+)
+
 // Provider word positions use UTF-8 byte offsets. Split here so JavaScript
 // never has to guess how many code units precede an accented word.
 func desktopLyrics(l components.Lyrics) []data {
-	var lines []data
+	if len(l.Lines) == 0 {
+		return nil
+	}
+	key := lyricMemoKey{
+		trackID: l.TrackID,
+		count:   len(l.Lines),
+		firstMs: l.Lines[0].TimeMs,
+		lastMs:  l.Lines[len(l.Lines)-1].TimeMs,
+	}
+	if key.trackID != "" {
+		lyricMemoMu.RLock()
+		if key == lyricMemoLast && lyricMemoData != nil {
+			cached := lyricMemoData
+			lyricMemoMu.RUnlock()
+			return cached
+		}
+		lyricMemoMu.RUnlock()
+	}
+	lines := make([]data, 0, len(l.Lines))
 	for _, line := range l.Lines {
 		var words []data
-		for i, w := range line.Words {
-			end := len(line.Text)
-			if i+1 < len(line.Words) {
-				end = line.Words[i+1].Start
-			}
-			start := w.Start
-			if i == 0 {
-				start = 0
-			}
-			if start >= 0 && start < end && end <= len(line.Text) {
-				words = append(words, data{"Text": line.Text[start:end], "At": w.TimeMs})
+		if len(line.Words) > 0 {
+			words = make([]data, 0, len(line.Words))
+			for i, w := range line.Words {
+				end := len(line.Text)
+				if i+1 < len(line.Words) {
+					end = line.Words[i+1].Start
+				}
+				start := w.Start
+				if i == 0 {
+					start = 0
+				}
+				if start >= 0 && start < end && end <= len(line.Text) {
+					words = append(words, data{"Text": line.Text[start:end], "At": w.TimeMs})
+				}
 			}
 		}
-		lines = append(lines, data{"TimeMs": line.TimeMs, "Text": line.Text, "Words": words})
+		lines = append(lines, data{"TimeMs": line.TimeMs, "Text": line.Text, "Words": words, "ExactWords": line.NativeWords})
+	}
+	if key.trackID != "" {
+		lyricMemoMu.Lock()
+		lyricMemoLast = key
+		lyricMemoData = lines
+		lyricMemoMu.Unlock()
 	}
 	return lines
 }
