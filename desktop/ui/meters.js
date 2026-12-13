@@ -12,6 +12,10 @@ const Meters = (() => {
   const trace = new Float32Array(96)
   const bars = [...root.querySelectorAll('em')]
   const db = [...root.querySelectorAll('.stereo output')]
+  const energyOut = find('.history output')
+  const rateOut = find('.rate strong')
+  const remainingOut = find('.remaining strong')
+  const sessionOut = find('.session strong')
   let song
   let enabled = localStorage.telemetry !== 'false',
     last = 0,
@@ -29,7 +33,7 @@ const Meters = (() => {
   function sample(data) {
     if (!enabled || !root.clientWidth) return
     const now = performance.now()
-    if (data && now - last < 85) return
+    if (data && now - last < 58) return
     last = now
     const levels = [0, 0, data?.Bands.Bass || 0, data?.Bands.Mids || 0, data?.Bands.Highs || 0]
     for (const [l, r] of data?.Wave || []) {
@@ -38,20 +42,26 @@ const Meters = (() => {
     }
     for (let i = 0; i < 2; i++) {
       const peak = 20 * Math.log10(levels[i] / 32768)
-      db[i].textContent = peak < -60 ? '−∞' : Math.round(peak)
+      const label = peak < -60 ? '−∞' : String(Math.round(peak))
+      if (db[i].textContent !== label) db[i].textContent = label
       levels[i] = Math.max(0, 1 + peak / 60)
     }
-    bars.forEach((el, i) => (el.style.width = Math.min(100, 100 * levels[i]) + '%'))
+    // Use GPU-composited scaleX instead of width to eliminate per-frame layout reflow.
+    for (let i = 0; i < bars.length; i++) {
+      bars[i].style.transform = `scaleX(${Math.min(1, levels[i]).toFixed(3)})`
+    }
     const energy = Math.min(1, data?.Energy || 0)
-    find('.history output').textContent = Math.round(energy * 100) + '%'
-    find('.rate strong').textContent = data?.BPM ? Math.round(data.BPM) : '—'
+    const energyText = Math.round(energy * 100) + '%'
+    if (energyOut.textContent !== energyText) energyOut.textContent = energyText
+    const bpmText = data?.BPM ? String(Math.round(data.BPM)) : '—'
+    if (rateOut.textContent !== bpmText) rateOut.textContent = bpmText
     if (data) {
       trace.copyWithin(0, 1)
       trace[95] = energy
     }
     c.clearRect(0, 0, 384, 52)
     c.beginPath()
-    trace.forEach((v, i) => c.lineTo(4 * i, 50 - 47 * v))
+    for (let i = 0; i < 96; i++) c.lineTo(4 * i, 50 - 47 * trace[i])
     c.lineWidth = 2.5
     c.strokeStyle = '#b6a4ff'
     c.stroke()
@@ -79,13 +89,10 @@ const Meters = (() => {
     tick(ms) {
       if (!enabled || !root.clientWidth) return
       const total = listened + (since == null ? 0 : performance.now() - since)
-      for (const [sel, value] of [
-        ['.remaining strong', queue ? durationText(Math.max(0, queue - ms)) : '—'],
-        ['.session strong', durationText(total)],
-      ]) {
-        const node = find(sel)
-        if (node.textContent !== value) node.textContent = value
-      }
+      const rem = queue ? durationText(Math.max(0, queue - ms)) : '—'
+      if (remainingOut.textContent !== rem) remainingOut.textContent = rem
+      const ses = durationText(total)
+      if (sessionOut.textContent !== ses) sessionOut.textContent = ses
     },
     sample,
   }

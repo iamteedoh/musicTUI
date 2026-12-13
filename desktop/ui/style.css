@@ -922,6 +922,7 @@ aside {
   box-shadow: 0 -3px 15px #5beada44;
 }
 #pane {
+  position: relative;
   overflow: auto;
   padding: 8px 13px 18px;
   min-height: 0;
@@ -1035,6 +1036,7 @@ aside {
   max-width: 95%;
 }
 .scroll {
+  position: relative;
   flex: 1;
   overflow: auto;
   min-height: 0;
@@ -1136,12 +1138,50 @@ body:not(.immersive) #captions {
   color: var(--muted);
   margin: 14px 9px;
   overflow-wrap: anywhere;
-  transition: color 0.16s;
+  transition:
+    color 0.14s ease-out,
+    opacity 0.16s ease-out;
   user-select: text;
 }
+.lyric.past {
+  opacity: 0.48;
+}
 .lyric.cue {
+  color: #ffffff;
+  opacity: 1;
+  text-shadow: 0 0 calc(12px + 14px * var(--vocal, 0)) color-mix(in srgb, var(--bright) calc(38% + 48% * var(--vocal, 0)), transparent);
+}
+.lyric.exactWords.cue {
+  color: color-mix(in srgb, var(--bright) 62%, var(--muted));
+  text-shadow: none;
+}
+.lyric.exactWords.cue .sung {
   color: var(--bright);
-  text-shadow: 0 0 22px #5beada35;
+  text-shadow: 0 0 18px #5beada38;
+}
+.lyric.exactWords.cue .word {
+  color: #ffffff;
+  text-shadow: 0 0 18px #5beadaaa;
+}
+.captionLine {
+  line-height: 1.3;
+}
+.captionLine .sung {
+  color: var(--bright);
+}
+.captionLine .word {
+  color: #ffffff;
+  text-shadow: 0 0 18px #5beadaaa;
+}
+.captionNext {
+  display: block;
+  margin-top: 6px;
+  font-size: 0.56em;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  color: #a4b1c8;
+  opacity: 0.72;
 }
 .lyric[data-ms] {
   cursor: pointer;
@@ -1617,6 +1657,11 @@ nav button.active {
   margin-left: auto;
   color: var(--muted);
 }
+.syncTools .offsetActive {
+  color: var(--bright);
+  border-color: color-mix(in srgb, var(--bright) 42%, transparent);
+  background: color-mix(in srgb, var(--bright) 12%, transparent);
+}
 #meters {
   margin: 14px var(--pad) 0;
   padding: 12px 0 0;
@@ -1666,9 +1711,12 @@ nav button.active {
 #meters em {
   display: block;
   height: 100%;
-  width: 0;
+  width: 100%;
+  transform: scaleX(0);
+  transform-origin: left center;
+  will-change: transform;
   background: linear-gradient(90deg, var(--bright), #6ccafa);
-  transition: width 0.09s linear;
+  transition: transform 0.06s linear;
 }
 .stereo output {
   min-width: 22px;
@@ -2705,10 +2753,92 @@ dialog:has(.ytGuide) .toolbar button:first-child {
 }
 .studio .synopsis {
   line-height: 1.75;
+  margin-top: 12px;
   margin-bottom: 0;
-  color: #c8d1e1;
+  color: #cdd6e6;
   user-select: text;
   overflow-wrap: anywhere;
+}
+.episodeActions {
+  margin-top: 10px;
+  gap: 8px;
+}
+.savingLabel {
+  color: var(--muted);
+  font-size: 12px;
+}
+.episodeNotesCard {
+  margin-top: 18px;
+  padding: clamp(16px, 2.6cqw, 28px);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--surface) 88%, #0a0e18);
+  border: 1px solid var(--edge);
+  user-select: text;
+}
+.episodeNotesCard h3 {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 1.5px;
+  color: var(--bright);
+  margin-bottom: 14px;
+}
+.notesBody {
+  max-width: 72ch;
+  font-size: 14px;
+  line-height: 1.72;
+  color: #d2dbe9;
+  user-select: text;
+}
+.notesBody p {
+  margin: 0 0 13px;
+  color: inherit;
+  line-height: 1.72;
+}
+.notesBody p:last-child,
+.notesBody ul:last-child {
+  margin-bottom: 0;
+}
+.notesHeading {
+  margin: 18px 0 8px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--white);
+}
+.notesHeading:first-child {
+  margin-top: 0;
+}
+.notesList,
+.notesChapters {
+  margin: 0 0 14px;
+  padding-left: 20px;
+  display: grid;
+  gap: 7px;
+}
+.notesChapters {
+  list-style: none;
+  padding-left: 0;
+}
+.notesChapters li,
+.noteChapterLine {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.noteTime {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--bright);
+  background: color-mix(in srgb, var(--bright) 11%, transparent);
+  padding: 1px 7px;
+  border-radius: 6px;
+  flex: none;
+}
+.notesEmpty {
+  color: var(--muted);
+  margin: 0;
 }
 .episodeNotes {
   margin: -3px 16px 10px calc(clamp(50px, 8cqw, 68px) + 18px);

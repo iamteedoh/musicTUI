@@ -211,16 +211,22 @@ func (e *Engine) readEvents(r io.Reader, own *exec.Cmd) {
 	// Bump the buffer size — librespot can occasionally emit very long log
 	// lines (e.g. stack traces) that exceed the default 64KB cap.
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	var ev bridgeEvent
+	ev.Magnitudes = make([]float32, 0, NumBins)
+	ev.Scope = make([][2]int16, 0, WaveformSize)
 	for scanner.Scan() {
-		line := scanner.Text()
-		var ev bridgeEvent
-		isJSON := json.Unmarshal([]byte(line), &ev) == nil
+		raw := scanner.Bytes()
+		// Reuse slice backing arrays across 60Hz spectrum frames to avoid GC churn.
+		mags := ev.Magnitudes[:0]
+		scope := ev.Scope[:0]
+		ev = bridgeEvent{Magnitudes: mags, Scope: scope}
+		isJSON := len(raw) > 0 && raw[0] == '{' && json.Unmarshal(raw, &ev) == nil
 		// Mirror to the debug log so we can diagnose later even if the bridge
 		// crashes or emits non-JSON output — but skip the high-frequency
 		// "spectrum" frames (tens per second, each a 128-float array). They
 		// carry no diagnostic value and were the main driver of multi-GB logs.
 		if !(isJSON && ev.Event == "spectrum") {
-			e.writeLog(line)
+			e.writeLog(string(raw))
 		}
 		if !isJSON {
 			continue // non-JSON lines are librespot logs — captured above

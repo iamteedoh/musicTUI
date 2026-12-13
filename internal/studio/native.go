@@ -92,7 +92,7 @@ func (w *limitedOutput) Write(p []byte) (int, error) {
 }
 
 func sourceCommand(ctx context.Context, target string, args ...string) *exec.Cmd {
-	opts := []string{"--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--no-cookies", "--no-remote-components", "--no-progress", "--quiet", "--socket-timeout", "10", "--retries", "1", "--extractor-retries", "1"}
+	opts := []string{"--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--no-cookies", "--no-remote-components", "--no-progress", "--no-warnings", "--quiet", "--socket-timeout", "10", "--retries", "3", "--fragment-retries", "3", "--extractor-retries", "2"}
 	if _, err := exec.LookPath("node"); err == nil {
 		opts = append(opts, "--js-runtimes", "node")
 	}
@@ -105,11 +105,23 @@ func sourceCommand(ctx context.Context, target string, args ...string) *exec.Cmd
 // Keep the source and media requests in the same session. Compressed
 // media goes through stdout. No temporary CDN links are persisted or logged.
 func audioCommand(ctx context.Context, r record) *exec.Cmd {
-	format := "bestaudio[protocol=https]/best[protocol=https]"
+	// Prefer audio-only HTTPS (Opus first for fast start and quality), then HLS
+	// audio before ever falling back to muxed video streams.
+	format := "bestaudio[acodec=opus][protocol=https]/bestaudio[protocol=https]/bestaudio[protocol^=m3u8]/bestaudio/best[protocol=https]"
 	if r.Kind == "soundcloud" {
-		format = "bestaudio[protocol=https]/bestaudio[protocol=m3u8_native]"
+		format = "bestaudio[protocol=https]/bestaudio[protocol=m3u8_native]/bestaudio"
 	}
-	return sourceCommand(ctx, r.URL, "--no-playlist", "--downloader", "native", "--no-part", "--no-continue", "-f", format, "-o", "-")
+	return sourceCommand(ctx, r.URL,
+		"--no-playlist",
+		"--downloader", "native",
+		"--concurrent-fragments", "4",
+		"--buffer-size", "16K",
+		"--http-chunk-size", "10M",
+		"--no-part",
+		"--no-continue",
+		"-f", format,
+		"-o", "-",
+	)
 }
 
 //go:embed song_search.py

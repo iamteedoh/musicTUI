@@ -84,10 +84,10 @@ impl AudioPlayer {
             .map_err(|e| AudioError::Other(format!("Failed to create mixer: {}", e)))?;
         let volume_getter = mixer.get_soft_volume();
 
-        // Player config: max quality + periodic position updates
+        // Player config: max quality + fine-grained position updates for tight lyric sync
         let player_config = PlayerConfig {
             bitrate: Bitrate::Bitrate320,
-            position_update_interval: Some(Duration::from_millis(100)),
+            position_update_interval: Some(Duration::from_millis(50)),
             ..Default::default()
         };
 

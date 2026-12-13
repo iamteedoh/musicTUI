@@ -99,7 +99,13 @@ func publicIP(ip netip.Addr) bool {
 	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !netip.MustParsePrefix("100.64.0.0/10").Contains(ip) && !netip.MustParsePrefix("198.18.0.0/15").Contains(ip) && !netip.MustParsePrefix("64:ff9b::/96").Contains(ip)
 }
 func publicClient() *http.Client {
-	tr := &http.Transport{TLSHandshakeTimeout: 8 * time.Second, ResponseHeaderTimeout: 12 * time.Second, IdleConnTimeout: 30 * time.Second, MaxIdleConns: 8}
+	tr := &http.Transport{
+		TLSHandshakeTimeout:   8 * time.Second,
+		ResponseHeaderTimeout: 12 * time.Second,
+		IdleConnTimeout:       60 * time.Second,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
+	}
 	tr.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
 		if err != nil {
@@ -183,6 +189,10 @@ func (c *Catalog) save() error {
 }
 
 func (c *Catalog) get(ctx context.Context, raw string) (*http.Response, error) {
+	return c.getRange(ctx, raw, -1, "")
+}
+
+func (c *Catalog) getRange(ctx context.Context, raw string, offset int64, ifRange string) (*http.Response, error) {
 	if !validURL(raw) {
 		return nil, errors.New("enter a public HTTP or HTTPS address")
 	}
@@ -191,11 +201,18 @@ func (c *Catalog) get(ctx context.Context, raw string) (*http.Response, error) {
 		return nil, errors.New("invalid address")
 	}
 	req.Header.Set("User-Agent", "musicGUI/1.0 (+https://github.com/iamteedoh/musicTUI)")
+	if offset > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+		if ifRange != "" {
+			req.Header.Set("If-Range", ifRange)
+		}
+	}
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, errors.New("could not reach the publisher")
 	}
-	if resp.StatusCode != 200 {
+	okStatus := resp.StatusCode == http.StatusOK || (offset > 0 && resp.StatusCode == http.StatusPartialContent)
+	if !okStatus {
 		resp.Body.Close()
 		return nil, fmt.Errorf("publisher returned HTTP %d", resp.StatusCode)
 	}

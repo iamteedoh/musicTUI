@@ -35,9 +35,12 @@ struct Part {
 
 impl Part {
     fn open(url: String, token: String) -> Result<Self, &'static str> {
+        // Use connect + read timeouts instead of a total-request timeout so
+        // long tracks throttled by ring-buffer backpressure never expire mid-song.
         let client = Client::builder()
             .redirect(Policy::none())
-            .timeout(Duration::from_secs(20))
+            .connect_timeout(Duration::from_secs(10))
+            .tcp_keepalive(Duration::from_secs(30))
             .build()
             .map_err(|_| "Cannot initialize Plex connection")?;
         let response = client
@@ -59,19 +62,59 @@ impl Part {
             interrupted: Arc::default(),
         })
     }
+
+    fn reconnect(&mut self) -> io::Result<()> {
+        let resp = self
+            .client
+            .get(&self.url)
+            .header("X-Plex-Token", &self.token)
+            .header("Range", format!("bytes={}-", self.pos))
+            .send()
+            .map_err(|_| io::ErrorKind::ConnectionAborted)?;
+        if resp.status() != StatusCode::PARTIAL_CONTENT
+            && !(self.pos == 0 && resp.status() == StatusCode::OK)
+        {
+            return Err(io::ErrorKind::ConnectionReset.into());
+        }
+        self.response = resp;
+        Ok(())
+    }
 }
 
 impl Read for Part {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = self
-            .response
-            .read(buf)
-            .inspect_err(|_| self.interrupted.store(true, Relaxed))?;
-        if n == 0 && !buf.is_empty() && self.size.is_some_and(|size| self.pos < size) {
-            self.interrupted.store(true, Relaxed);
+        if buf.is_empty() {
+            return Ok(0);
         }
-        self.pos += n as u64;
-        Ok(n)
+        for attempt in 0..3 {
+            match self.response.read(buf) {
+                Ok(0) => {
+                    if self.size.is_some_and(|size| self.pos < size) {
+                        if attempt < 2 && self.pos > 0 && self.reconnect().is_ok() {
+                            continue;
+                        }
+                        self.interrupted.store(true, Relaxed);
+                    }
+                    return Ok(0);
+                }
+                Ok(n) => {
+                    self.pos += n as u64;
+                    return Ok(n);
+                }
+                Err(err) => {
+                    if attempt < 2 && self.pos > 0 {
+                        std::thread::sleep(Duration::from_millis(150 * (attempt as u64 + 1)));
+                        if self.reconnect().is_ok() {
+                            continue;
+                        }
+                    }
+                    self.interrupted.store(true, Relaxed);
+                    return Err(err);
+                }
+            }
+        }
+        self.interrupted.store(true, Relaxed);
+        Err(io::ErrorKind::ConnectionAborted.into())
     }
 }
 
@@ -200,35 +243,44 @@ pub enum Input {
 // The desktop supervises the network reader and FFmpeg. Only decoded
 // stereo samples reach this dedicated bridge via an inherited pipe.
 fn read_pcm(mut tx: HeapProd<Frame>) -> Result<u64, &'static str> {
-    let mut input = std::io::BufReader::new(
+    let mut input = std::io::BufReader::with_capacity(
+        64 * 1024,
         std::fs::File::open("/dev/fd/3").map_err(|_| "Audio pipe unavailable")?,
     );
     let mut total = 0;
-    let mut bytes = [0; 8];
+    let mut raw = [0u8; 4096];
+    let mut carry = 0usize;
     let mut chunk = [[0.; 2]; 512];
     while tx.read_is_held() {
-        let mut n = 0;
-        for frame in &mut chunk {
-            if input.read_exact(&mut bytes).is_err() {
-                break;
-            }
-            *frame = [
-                f32::from_le_bytes(bytes[..4].try_into().unwrap()),
-                f32::from_le_bytes(bytes[4..].try_into().unwrap()),
+        let read = match input.read(&mut raw[carry..]) {
+            Ok(0) => break,
+            Ok(n) => n + carry,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        let frames = read / 8;
+        let used = frames * 8;
+        for (dst, src) in chunk[..frames].iter_mut().zip(raw[..used].chunks_exact(8)) {
+            *dst = [
+                f32::from_le_bytes(src[..4].try_into().unwrap()),
+                f32::from_le_bytes(src[4..].try_into().unwrap()),
             ];
-            n += 1;
         }
-        if n == 0 {
-            break;
+        carry = read - used;
+        if carry > 0 {
+            raw.copy_within(used..read, 0);
         }
-        let mut left = &chunk[..n];
+        if frames == 0 {
+            continue;
+        }
+        let mut left = &chunk[..frames];
         while !left.is_empty() && tx.read_is_held() {
             left = &left[tx.push_slice(left)..];
             if !left.is_empty() {
-                std::thread::sleep(Duration::from_millis(5));
+                std::thread::sleep(Duration::from_millis(4));
             }
         }
-        total += n as u64;
+        total += frames as u64;
     }
     if total == 0 {
         Err("No playable audio received")
@@ -267,12 +319,20 @@ impl PlexPlayer {
             ..Default::default()
         });
         clock.volume.store(volume.min(100) as u32, Relaxed);
+        // Buffer up to 6 s of decoded PCM so YouTube/HLS/podcast/Plex network
+        // jitter never starves the audio callback, with zero added startup delay.
+        const STREAM_BUFFER_FRAMES: usize = RATE as usize * 6;
         let (device, tx) = if let Some(prev) = previous {
-            let tx = crate::sink::attach(&prev.device, spectrum, clock.clone(), RATE as usize);
+            let tx = crate::sink::attach(
+                &prev.device,
+                spectrum,
+                clock.clone(),
+                STREAM_BUFFER_FRAMES,
+            );
             let _ = prev.clock.successor.set(clock.clone());
             (prev.device, tx)
         } else {
-            output(spectrum, clock.clone(), RATE as usize)
+            output(spectrum, clock.clone(), STREAM_BUFFER_FRAMES)
                 .map_err(|_| "Cannot open audio output")?
         };
         let (done, finished) = mpsc::channel();
@@ -321,7 +381,7 @@ impl PlexPlayer {
             } else {
                 "paused"
             }
-        } else if playing && ms >= self.last_ms + 80 {
+        } else if playing && ms >= self.last_ms + 40 {
             "position"
         } else {
             return Ok(None);

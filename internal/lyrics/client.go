@@ -13,15 +13,17 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
 
 // LyricLine represents a single timestamped lyric line.
 type LyricLine struct {
-	TimeMs int64
-	Text   string
-	Words  []Word
+	TimeMs      int64
+	Text        string
+	Words       []Word
+	NativeWords bool // true only when provider supplied explicit <mm:ss.xx> word timestamps
 }
 
 type Word struct {
@@ -48,6 +50,36 @@ type lrcResponse struct {
 }
 
 var httpClient = &http.Client{Timeout: 10 * time.Second}
+
+// Bounded in-memory cache for synced lyrics keyed by service URL + track metadata,
+// so replaying, repeating or switching back to a track restores lyrics in 0 ms.
+var (
+	lyricCacheMu sync.RWMutex
+	lyricCache   = map[string]*Result{}
+)
+
+func cacheKey(track, artist, album string, durationSec int) string {
+	return fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%d", baseURL, strings.ToLower(track), strings.ToLower(artist), strings.ToLower(album), durationSec)
+}
+
+func getCached(key string) *Result {
+	lyricCacheMu.RLock()
+	r := lyricCache[key]
+	lyricCacheMu.RUnlock()
+	return r
+}
+
+func putCached(key string, r *Result) {
+	if r == nil || !r.Synced {
+		return
+	}
+	lyricCacheMu.Lock()
+	if len(lyricCache) >= 128 {
+		clear(lyricCache)
+	}
+	lyricCache[key] = r
+	lyricCacheMu.Unlock()
+}
 
 // baseURL is a package var so tests can point Fetch at a local server.
 var baseURL = "https://lrclib.net"
@@ -102,12 +134,61 @@ func Fetch(trackName, artistName string, durationSec int) (*Result, error) {
 	return fetchExact(context.Background(), trackName, artistName, "", durationSec)
 }
 
-var videoLabel = regexp.MustCompile(`(?i)\s*[\[(](?:official (?:music )?(?:audio|video|visualizer)|audio|lyrics?|lyric video|video oficial|audio oficial)[\])]\s*$`)
+var (
+	videoLabel     = regexp.MustCompile(`(?i)\s*[\[(](?:official (?:music )?(?:audio|video|visualizer|lyric video)|audio|lyrics?|lyric video|visualizer|video oficial|audio oficial|hd|4k|hq)[\])]\s*$`)
+	featSuffix     = regexp.MustCompile(`(?i)\s*(?:[\[(](?:feat\.?|ft\.?|featuring|with)\s+[^\]\)]+[\])]|(?:feat\.?|ft\.?)\s+.+)$`)
+	remasterSuffix = regexp.MustCompile(`(?i)\s*[\[(](?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?[\])]\s*$`)
+	qualifierWords = []string{"live", "acoustic", "remix", "cover", "karaoke", "instrumental", "slowed", "sped up", "nightcore", "unplugged", "demo", "clean", "explicit"}
+)
+
+func stripPresentationLabels(title string) string {
+	title = strings.TrimSpace(title)
+	for {
+		next := strings.TrimSpace(videoLabel.ReplaceAllString(title, ""))
+		if next == title {
+			return title
+		}
+		title = next
+	}
+}
+
+func normalizeKey(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.NewReplacer("’", "'", "‘", "'", "“", "\"", "”", "\"", "–", "-", "—", "-").Replace(s)
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func coreTitle(s string) string {
+	s = stripPresentationLabels(s)
+	s = strings.TrimSpace(remasterSuffix.ReplaceAllString(s, ""))
+	s = strings.TrimSpace(featSuffix.ReplaceAllString(s, ""))
+	return normalizeKey(s)
+}
+
+func primaryArtist(s string) string {
+	s = normalizeKey(strings.TrimSuffix(strings.TrimSpace(s), " - Topic"))
+	for _, sep := range []string{", ", " & ", " feat. ", " ft. ", " featuring ", " x "} {
+		if head, _, ok := strings.Cut(s, sep); ok && head != "" {
+			return strings.TrimSpace(head)
+		}
+	}
+	return s
+}
+
+func sameQualifiers(a, b string) bool {
+	la, lb := normalizeKey(a), normalizeKey(b)
+	for _, q := range qualifierWords {
+		if strings.Contains(la, q) != strings.Contains(lb, q) {
+			return false
+		}
+	}
+	return true
+}
 
 // Public stream titles often contain a channel prefix or presentation label.
 // Keep recording qualifiers such as "live", "cover" and "remix" intact.
 func FetchStream(ctx context.Context, title, artist, album string, seconds int) (*Result, error) {
-	title = strings.TrimSpace(videoLabel.ReplaceAllString(strings.TrimSpace(title), ""))
+	title = stripPresentationLabels(title)
 	artist = strings.TrimSpace(strings.TrimSuffix(artist, " - Topic"))
 	for _, sep := range []string{" - ", " – ", " — "} {
 		if prefix, song, ok := strings.Cut(title, sep); ok && strings.EqualFold(strings.TrimSpace(prefix), artist) {
@@ -128,28 +209,73 @@ func FetchAlbum(trackName, artistName, album string, durationSec int) (*Result, 
 }
 
 func fetchAlbum(ctx context.Context, trackName, artistName, album string, durationSec int) (*Result, error) {
+	key := cacheKey(trackName, artistName, album, durationSec)
+	if cached := getCached(key); cached != nil {
+		return cached, nil
+	}
 	exact, err := fetchExact(ctx, trackName, artistName, album, durationSec)
-	if err != nil || exact.Synced || exact.instrumental || durationSec <= 0 || trackName == "" || artistName == "" {
+	if err != nil {
 		return exact, err
+	}
+	if exact.Synced {
+		putCached(key, exact)
+		return exact, nil
+	}
+	if exact.instrumental || durationSec <= 0 || trackName == "" || artistName == "" {
+		return exact, nil
 	}
 	params := url.Values{"track_name": {trackName}, "artist_name": {artistName}}
 	var matches []lrcResponse
 	if err := requestLyrics(ctx, "search", params, &matches); err != nil {
 		return exact, nil // optional search must never discard a usable result
 	}
-	best := exact
-	distance := math.Inf(1)
-	for _, match := range matches {
-		delta := math.Abs(match.Duration - float64(durationSec))
-		if delta > 2 || delta >= distance || match.SyncedLyrics == "" || match.Instrumental ||
-			!strings.EqualFold(match.TrackName, trackName) || !strings.EqualFold(match.ArtistName, artistName) {
-			continue
+	wantCore := coreTitle(trackName)
+	wantArtist := primaryArtist(artistName)
+	pick := func(candidates []lrcResponse, strict bool, maxDelta float64) *Result {
+		var best *Result
+		distance := math.Inf(1)
+		for _, match := range candidates {
+			delta := math.Abs(match.Duration - float64(durationSec))
+			if delta > maxDelta || delta >= distance || match.SyncedLyrics == "" || match.Instrumental {
+				continue
+			}
+			if strict {
+				if !strings.EqualFold(match.TrackName, trackName) || !strings.EqualFold(match.ArtistName, artistName) {
+					continue
+				}
+			} else {
+				if !sameQualifiers(trackName, match.TrackName) ||
+					coreTitle(match.TrackName) != wantCore ||
+					primaryArtist(match.ArtistName) != wantArtist {
+					continue
+				}
+			}
+			if candidate := match.result(); candidate.Synced {
+				best, distance = candidate, delta
+			}
 		}
-		if candidate := match.result(); candidate.Synced {
-			best, distance = candidate, delta
+		return best
+	}
+	if best := pick(matches, true, 2); best != nil {
+		putCached(key, best)
+		return best, nil
+	}
+	if best := pick(matches, false, 4); best != nil {
+		putCached(key, best)
+		return best, nil
+	}
+	// If decorated names (e.g. "(feat. ...)" or "Artist A, Artist B") returned no
+	// eligible hits, run a second search with normalized core title and primary artist.
+	if wantCore != normalizeKey(trackName) || wantArtist != normalizeKey(artistName) {
+		var fallback []lrcResponse
+		if err := requestLyrics(ctx, "search", url.Values{"track_name": {wantCore}, "artist_name": {wantArtist}}, &fallback); err == nil {
+			if best := pick(fallback, false, 4); best != nil {
+				putCached(key, best)
+				return best, nil
+			}
 		}
 	}
-	return best, nil
+	return exact, nil
 }
 
 func fetchExact(ctx context.Context, trackName, artistName, album string, durationSec int) (*Result, error) {
@@ -307,7 +433,7 @@ func parseLRC(lrc string) []LyricLine {
 			}
 		}
 		for _, t := range times {
-			lines = append(lines, LyricLine{TimeMs: t, Text: text.String(), Words: words})
+			lines = append(lines, LyricLine{TimeMs: t, Text: text.String(), Words: words, NativeWords: len(words) > 0})
 		}
 	}
 	for i := range lines {

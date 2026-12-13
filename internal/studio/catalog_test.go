@@ -230,7 +230,7 @@ func TestDiscoveryArtworkAndDetails(t *testing.T) {
 		t.Fatal(show)
 	}
 	detail := lookup("preview", show.ID)
-	if detail.About != "A show & a story. Listen now" || detail.Site != "show.example" || detail.Language != "en" || detail.Genres != "News" || detail.Art != show.Art || len(c.Query("library", "").Rows) != 0 {
+	if detail.About != "A show & a story.\n\nListen now" || detail.Site != "show.example" || detail.Language != "en" || detail.Genres != "News" || detail.Art != show.Art || len(c.Query("library", "").Rows) != 0 {
 		t.Fatal(detail)
 	}
 	checkArt(c, show.Art)
@@ -319,5 +319,79 @@ func TestPlaylistShelf(t *testing.T) {
 	}
 	if r := fresh.Query("unpin", pins.Rows[0].ID); r.Error != "" || len(r.Rows) != 0 {
 		t.Fatal(r)
+	}
+}
+
+func TestPodcastNotesFormattingAndContentEncoded(t *testing.T) {
+	rawRSS := `<rss xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel>
+		<title>Deep Tech</title>
+		<description><![CDATA[<p>Weekly engineering talks.</p><script>var secret = "private";</script><ul><li>Systems</li><li>Audio</li></ul>]]></description>
+		<item>
+			<title>Episode 42</title>
+			<description>Short summary</description>
+			<content:encoded><![CDATA[<p>Welcome back!</p><p>Chapters:<br/>00:00 Intro<br/>12:34 DSP Deep Dive</p><ul><li>Visit https://www.example.org/show?utm_source=feed</li><li>Second point</li></ul>]]></content:encoded>
+			<enclosure url="https://shows.example/ep42.mp3" type="audio/mpeg"/>
+		</item>
+	</channel></rss>`
+	f, err := parseFeed([]byte(rawRSS), "https://shows.example/rss")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(f.About, "private") || !strings.Contains(f.About, "• Systems") || !strings.Contains(f.About, "• Audio") {
+		t.Fatalf("unexpected show notes: %q", f.About)
+	}
+	if len(f.Episodes) != 1 {
+		t.Fatalf("expected 1 episode, got %d", len(f.Episodes))
+	}
+	epNotes := f.Episodes[0].About
+	if !strings.Contains(epNotes, "Welcome back!\n\nChapters:\n00:00 Intro\n12:34 DSP Deep Dive") {
+		t.Fatalf("episode paragraphs/line breaks lost: %q", epNotes)
+	}
+	if !strings.Contains(epNotes, "• Visit example.org/show") || strings.Contains(epNotes, "https://") || strings.Contains(epNotes, "utm_source") {
+		t.Fatalf("episode bullets or link cleanup failed: %q", epNotes)
+	}
+}
+
+func TestResumableStreamRecoversFromMidStreamDrop(t *testing.T) {
+	c, err := New(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	payload := "0123456789abcdefghij"
+	requests := 0
+	c.client.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+		requests++
+		hdr := http.Header{"Accept-Ranges": {"bytes"}}
+		if rng := req.Header.Get("Range"); rng != "" {
+			if rng != "bytes=10-" {
+				t.Fatalf("unexpected Range header: %q", rng)
+			}
+			hdr.Set("Content-Range", fmt.Sprintf("bytes 10-%d/%d", len(payload)-1, len(payload)))
+			return &http.Response{
+				Request:       req,
+				StatusCode:    http.StatusPartialContent,
+				ContentLength: int64(len(payload) - 10),
+				Header:        hdr,
+				Body:          io.NopCloser(strings.NewReader(payload[10:])),
+			}, nil
+		}
+		// Simulate a premature EOF halfway through the response body.
+		return &http.Response{
+			Request:       req,
+			StatusCode:    http.StatusOK,
+			ContentLength: int64(len(payload)),
+			Header:        hdr,
+			Body:          io.NopCloser(strings.NewReader(payload[:10])),
+		}, nil
+	})
+	stream, err := c.stream(context.Background(), "https://shows.example/ep.mp3", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	got, err := io.ReadAll(stream)
+	if err != nil || string(got) != payload || requests != 2 {
+		t.Fatalf("got=%q err=%v requests=%d", got, err, requests)
 	}
 }

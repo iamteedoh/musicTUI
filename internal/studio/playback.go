@@ -12,10 +12,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -91,7 +94,10 @@ func (c *Catalog) Decode(ctx context.Context, track Selection, start int64, out 
 		return errors.New("cannot open audio. Check the connection or try another stream")
 	}
 	defer input.Close()
-	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "pipe", "-analyzeduration", "1200000", "-probesize", "256k"}
+	// Minimize startup probe latency while discarding occasional corrupt packets
+	// instead of aborting live or remote streams. Avoid +nobuffer so FFmpeg never
+	// drops analyzed opening packets (which would offset PCM timing).
+	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "pipe", "-fflags", "+discardcorrupt", "-analyzeduration", "500000", "-probesize", "128k"}
 	if saved {
 		// A regular descriptor also supports indexed MP4 and fast seeks.
 		args = []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "fd", "-fd", "0"}
@@ -107,7 +113,7 @@ func (c *Catalog) Decode(ctx context.Context, track Selection, start int64, out 
 	if start > 0 && !saved {
 		args = append(args, "-ss", fmt.Sprintf("%.3f", float64(start)/1000))
 	}
-	args = append(args, "-map", "0:a:0", "-vn", "-f", "f32le", "-ar", "44100", "-ac", "2", "pipe:1")
+	args = append(args, "-map", "0:a:0", "-vn", "-f", "f32le", "-ar", "44100", "-ac", "2", "-flush_packets", "1", "pipe:1")
 	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
 	cmd.Stdout = out
 	if producer != nil {
@@ -147,10 +153,126 @@ func (c *Catalog) Decode(ctx context.Context, track Selection, start int64, out 
 			stdin.Close()
 			return errors.New("cannot start FFmpeg")
 		}
-		go func() { defer stdin.Close(); _, _ = io.Copy(stdin, input) }()
+		go func() {
+			defer stdin.Close()
+			buf := make([]byte, 64*1024)
+			_, _ = io.CopyBuffer(stdin, input, buf)
+		}()
 	}
 	if err := cmd.Wait(); err != nil && ctx.Err() == nil {
 		return errors.New("cannot decode this stream with FFmpeg")
+	}
+	return nil
+}
+
+// resumableStream wraps a direct HTTP audio stream with a 128 KiB read buffer
+// and transparent Range reconnects on transient network drops for finite files
+// (such as podcast episodes).
+type resumableStream struct {
+	mu        sync.Mutex
+	closed    bool
+	ctx       context.Context
+	catalog   *Catalog
+	url       string
+	validator string
+	body      io.ReadCloser
+	reader    *bufio.Reader
+	offset    int64
+	total     int64
+	resumable bool
+	retries   int
+}
+
+// Verify a 206 Content-Range matches the exact requested byte offset and total length.
+func validContentRange(header string, wantStart, wantTotal int64) bool {
+	if !strings.HasPrefix(header, "bytes ") {
+		return false
+	}
+	spec := strings.TrimSpace(strings.TrimPrefix(header, "bytes "))
+	rng, totalStr, ok := strings.Cut(spec, "/")
+	if !ok {
+		return false
+	}
+	startStr, endStr, ok := strings.Cut(rng, "-")
+	if !ok {
+		return false
+	}
+	start, err1 := strconv.ParseInt(startStr, 10, 64)
+	end, err2 := strconv.ParseInt(endStr, 10, 64)
+	total, err3 := strconv.ParseInt(totalStr, 10, 64)
+	return err1 == nil && err2 == nil && err3 == nil &&
+		start == wantStart && end >= start && total == wantTotal && end < total
+}
+
+func (s *resumableStream) Read(p []byte) (int, error) {
+	for {
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return 0, io.ErrClosedPipe
+		}
+		reader := s.reader
+		s.mu.Unlock()
+
+		n, err := reader.Read(p)
+		s.offset += int64(n)
+		if n > 0 {
+			s.retries = 0
+			return n, nil
+		}
+		if err == nil {
+			continue
+		}
+		prematureEOF := err == io.EOF && s.total > 0 && s.offset < s.total
+		if (!prematureEOF && err == io.EOF) || !s.resumable || s.offset <= 0 || s.retries >= 3 || s.ctx.Err() != nil {
+			return 0, err
+		}
+		s.retries++
+		backoff := time.Duration(200*s.retries) * time.Millisecond
+		select {
+		case <-s.ctx.Done():
+			return 0, s.ctx.Err()
+		case <-time.After(backoff):
+		}
+		resp, reqErr := s.catalog.getRange(s.ctx, s.url, s.offset, s.validator)
+		if reqErr != nil {
+			if s.retries >= 3 {
+				return 0, reqErr
+			}
+			continue
+		}
+		if resp.StatusCode != http.StatusPartialContent || !validContentRange(resp.Header.Get("Content-Range"), s.offset, s.total) {
+			resp.Body.Close()
+			return 0, err
+		}
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			resp.Body.Close()
+			return 0, io.ErrClosedPipe
+		}
+		oldBody := s.body
+		s.body = resp.Body
+		s.reader = bufio.NewReaderSize(resp.Body, 128*1024)
+		s.mu.Unlock()
+		if oldBody != nil {
+			_ = oldBody.Close()
+		}
+	}
+}
+
+func (s *resumableStream) Close() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	body := s.body
+	s.body = nil
+	s.mu.Unlock()
+	if body != nil {
+		return body.Close()
 	}
 	return nil
 }
@@ -163,13 +285,31 @@ func (c *Catalog) stream(ctx context.Context, raw string, depth int) (io.ReadClo
 	if err != nil {
 		return nil, err
 	}
-	b := bufio.NewReader(resp.Body)
+	b := bufio.NewReaderSize(resp.Body, 128*1024)
 	prefix, _ := b.Peek(8)
 	if !strings.HasPrefix(string(prefix), "#EXTM3U") && !strings.HasPrefix(strings.ToLower(string(prefix)), "[playlis") {
-		return struct {
-			io.Reader
-			io.Closer
-		}{b, resp.Body}, nil
+		finalURL := raw
+		if resp.Request != nil && resp.Request.URL != nil {
+			finalURL = resp.Request.URL.String()
+		}
+		acceptsRange := strings.Contains(strings.ToLower(resp.Header.Get("Accept-Ranges")), "bytes")
+		validator := resp.Header.Get("ETag")
+		if strings.HasPrefix(validator, "W/") {
+			validator = ""
+		}
+		if validator == "" {
+			validator = resp.Header.Get("Last-Modified")
+		}
+		return &resumableStream{
+			ctx:       ctx,
+			catalog:   c,
+			url:       finalURL,
+			validator: validator,
+			body:      resp.Body,
+			reader:    b,
+			total:     resp.ContentLength,
+			resumable: resp.ContentLength > 0 && acceptsRange,
+		}, nil
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(b, 512<<10))
@@ -202,15 +342,35 @@ func (c *Catalog) stream(ctx context.Context, raw string, depth int) (io.ReadClo
 func (c *Catalog) segments(ctx context.Context, base *url.URL, b []byte, w io.Writer) error {
 	seen := map[string]bool{}
 	first := true
+	fetchRetry := func(target string, wait time.Duration) ([]byte, error) {
+		data, err := c.fetch(ctx, target)
+		if err == nil || ctx.Err() != nil {
+			return data, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(wait):
+		}
+		return c.fetch(ctx, target)
+	}
 	for {
 		text := string(b)
 		ended := strings.Contains(text, "#EXT-X-ENDLIST")
 		if strings.Contains(text, "#EXT-X-KEY:") || strings.Contains(text, "#EXT-X-BYTERANGE:") {
 			return errors.New("unsupported HLS stream")
 		}
+		pollDelay := 3 * time.Second
 		var urls []string
 		for _, line := range strings.Split(text, "\n") {
 			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "#EXT-X-TARGETDURATION:") {
+				if secs, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "#EXT-X-TARGETDURATION:"))); err == nil && secs > 0 {
+					half := time.Duration(secs) * time.Second / 2
+					pollDelay = max(time.Second, min(4*time.Second, half))
+				}
+				continue
+			}
 			if line == "" || strings.HasPrefix(line, "#") {
 				continue
 			}
@@ -226,7 +386,7 @@ func (c *Catalog) segments(ctx context.Context, base *url.URL, b []byte, w io.Wr
 			if seen[raw] || first && !ended && i < len(urls)-3 {
 				continue
 			}
-			data, err := c.fetch(ctx, raw)
+			data, err := fetchRetry(raw, 250*time.Millisecond)
 			if err != nil {
 				return err
 			}
@@ -242,10 +402,10 @@ func (c *Catalog) segments(ctx context.Context, base *url.URL, b []byte, w io.Wr
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(3 * time.Second):
+		case <-time.After(pollDelay):
 		}
 		var err error
-		b, err = c.fetch(ctx, base.String())
+		b, err = fetchRetry(base.String(), 500*time.Millisecond)
 		if err != nil {
 			return err
 		}

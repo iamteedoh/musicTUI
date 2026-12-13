@@ -158,7 +158,7 @@ func (b *broadcast) discardNext() {
 }
 
 func (d *Desktop) prepareNext(b *broadcast) {
-	if b.next != nil || !b.playing || !b.list.music() || b.item.Live || b.item.MS <= 0 || b.item.MS-b.position > 15000 {
+	if b.next != nil || !b.playing || !b.list.music() || b.item.Live || b.item.MS <= 0 || b.item.MS-b.position > 25000 {
 		return
 	}
 	i, ok := b.list.next(1, true)
