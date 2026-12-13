@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/iamteedoh/musicTUI/internal/config"
 	"github.com/iamteedoh/musicTUI/internal/importbackend"
 	"github.com/iamteedoh/musicTUI/internal/lyrics"
@@ -17,6 +18,19 @@ import (
 	"github.com/iamteedoh/musicTUI/internal/theme"
 	"github.com/iamteedoh/musicTUI/internal/tui/components"
 )
+
+// NewApp automatically loads a Plex profile. Tests must never use a listener's account.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "musicTUI-test-*")
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(dir)
+	if err := os.Setenv(config.DirEnvVar, dir); err != nil {
+		panic(err)
+	}
+	m.Run()
+}
 
 // A playlist re-fetch (which always restarts at offset 0, e.g. after a
 // stale-token re-auth) must REPLACE the in-memory list, not append a second
@@ -160,53 +174,56 @@ func stripANSI(s string) string {
 	return b.String()
 }
 
-// A sixel image is painted at absolute cursor coordinates, so the origin the
-// layout hands to the artwork must be exactly where the ARTWORK section's
-// content begins. Get it wrong and the cover lands on another panel — with no
-// visible symptom in any other test. Pin the hand-derived formula in app.go
-// against a real rendered frame (MUS-29).
+// Compare absolute sixel placement with the first real Kitty cell in
+// each rendered layout. Both use a square cover and 1:2 terminal cells.
 func TestArtworkOriginMatchesRenderedFrame(t *testing.T) {
-	app := NewApp(config.Config{}, "", "test")
-	app.onboard.Close() // an empty config auto-opens the wizard, which owns the screen
-	app.width, app.height = 160, 48
-
-	frame := app.View()
-	if frame == "" {
-		t.Fatal("empty frame")
-	}
-	col, row := app.artwork.Origin()
-	if col <= 0 || row <= 0 {
-		t.Fatalf("layout never set an origin: (%d,%d)", col, row)
-	}
-
-	lines := strings.Split(frame, "\n")
-	dividerIdx := -1
-	for i, ln := range lines {
-		if strings.Contains(stripANSI(ln), "ARTWORK") {
-			dividerIdx = i
-			break
+	for _, stage := range []bool{false, true} {
+		app := NewApp(config.Config{}, "", "test")
+		app.onboard.Close()
+		app.width, app.height = 160, 48
+		app.immersive = stage
+		app.playback.Track = &model.Track{Name: "Test song"}
+		fakeSixelArtwork(&app)
+		_ = app.View()
+		work, ok := app.artwork.PendingSixel()
+		if !ok || work.Rows < 6 {
+			t.Fatalf("missing native cover on stage=%t", stage)
 		}
-	}
-	if dividerIdx < 0 {
-		t.Fatal("no ARTWORK divider in the rendered frame")
-	}
-
-	// Content starts on the line after the divider. Lines are 0-based; screen
-	// rows are 1-based.
-	if wantRow := dividerIdx + 2; row != wantRow {
-		t.Errorf("origin row = %d, but ARTWORK content starts at screen row %d", row, wantRow)
-	}
-
-	// The divider line opens with '├' at the right column's left border; the
-	// content column is the one after it.
-	divider := stripANSI(lines[dividerIdx])
-	borderIdx := strings.Index(divider, "├")
-	if borderIdx < 0 {
-		t.Fatal("ARTWORK divider has no '├' border character")
-	}
-	wantCol := len([]rune(divider[:borderIdx])) + 2
-	if col != wantCol {
-		t.Errorf("origin col = %d, but the right column's content starts at screen col %d", col, wantCol)
+		if !app.artwork.SetSixelPayload(work.URL, work.Cols, work.Rows, "payload") {
+			t.Fatal("rejected payload")
+		}
+		app.cache.art = panelMemo{}
+		_ = app.View()
+		seq, row, rows := app.artwork.SixelDraw()
+		app.artwork.SetStyle(components.StyleKitty)
+		app.cache.art = panelMemo{}
+		frame := app.View()
+		if strings.ContainsAny(stripANSI(frame), "╭╮╰╯├┤") {
+			t.Fatal("browser should be frameless")
+		}
+		lines := strings.Split(frame, "\n")
+		found := 0
+		for i, ln := range lines {
+			before, _, ok := strings.Cut(ln, "\U0010EEEE")
+			if !ok {
+				continue
+			}
+			col := 1 + lipgloss.Width(before)
+			if i+1 != row+found || !strings.Contains(seq, fmt.Sprintf("[%d;%dH", row, col)) || strings.Count(ln, "\U0010EEEE") != work.Cols {
+				t.Fatalf("stage=%v, sixel at %q, Kitty row %d starts at %d", stage, seq, i+1, col)
+			}
+			found++
+		}
+		if found == 0 || found != rows {
+			t.Fatalf("Kitty rows %d, sixel %d", found, rows)
+		}
+		if stage {
+			app.artwork.SetStyle(components.StyleBlocks)
+			app.cache.art = panelMemo{}
+			if strings.ContainsAny(strings.Split(app.View(), "Test song")[0], "▀▄▐▌▚▞") {
+				t.Fatal("pixelated stage thumbnail")
+			}
+		}
 	}
 }
 

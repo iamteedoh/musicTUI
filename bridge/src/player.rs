@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -7,17 +6,13 @@ use librespot::core::cache::Cache;
 use librespot::core::config::SessionConfig;
 use librespot::core::session::Session;
 use librespot::core::{SpotifyId, SpotifyUri};
-use librespot::playback::audio_backend;
-use librespot::playback::config::{AudioFormat, Bitrate, PlayerConfig};
+use librespot::playback::config::{Bitrate, PlayerConfig};
 use librespot::playback::mixer::{self, Mixer, MixerConfig};
 use librespot::playback::player::{Player, PlayerEvent};
-use ringbuf::traits::Split;
-use ringbuf::HeapRb;
 use thiserror::Error;
 use tokio::sync::mpsc;
 use tracing::{debug, info};
 
-use crate::fft;
 use crate::sink::AnalyzerSink;
 use crate::spectrum::SpectrumData;
 
@@ -90,39 +85,16 @@ impl AudioPlayer {
         let volume_getter = mixer.get_soft_volume();
 
         // Player config: max quality + periodic position updates
-        let mut player_config = PlayerConfig::default();
-        player_config.bitrate = Bitrate::Bitrate320;
-        player_config.position_update_interval = Some(Duration::from_millis(500));
+        let player_config = PlayerConfig {
+            bitrate: Bitrate::Bitrate320,
+            position_update_interval: Some(Duration::from_millis(100)),
+            ..Default::default()
+        };
 
-        // Create audio backend (rodio - default)
-        let backend_fn = audio_backend::find(None)
-            .ok_or(AudioError::NoBackend)?;
-
-        // Set up visualization pipeline: ring buffer + FFT thread
-        let ring = HeapRb::<f32>::new(8192);
-        let (producer, consumer) = ring.split();
         let spectrum = Arc::new(RwLock::new(SpectrumData::default()));
-        let left_energy = Arc::new(AtomicU32::new(0));
-        let right_energy = Arc::new(AtomicU32::new(0));
-        let _fft_handle = fft::spawn_fft_thread(
-            consumer,
-            spectrum.clone(),
-            left_energy.clone(),
-            right_energy.clone(),
-        );
-
-        // Wrap the rodio backend with our analyzer sink
-        let le = left_energy;
-        let re = right_energy;
-        let player = Player::new(
-            player_config,
-            session.clone(),
-            volume_getter,
-            move || {
-                let inner = backend_fn(None, AudioFormat::default());
-                Box::new(AnalyzerSink::new(inner, producer, le, re))
-            },
-        );
+        let shared = spectrum.clone();
+        let player = Player::new(player_config, session.clone(), volume_getter,
+            move || Box::new(AnalyzerSink::new(shared)));
 
         // Get event channel from player
         let mut event_channel = player.get_player_event_channel();

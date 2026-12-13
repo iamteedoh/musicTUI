@@ -11,10 +11,23 @@ type BandEnergy struct {
 	Highs float32
 }
 
+type Vocal struct {
+	Level float32
+	Pitch float32
+}
+
+// Percussion holds normalized low, mid and high attack envelopes.
+type Percussion struct {
+	Low, Mid, High float32
+}
+
 type SpectrumData struct {
+	Vocal       Vocal
+	Percussion  Percussion
 	Magnitudes  [NumBins]float32
 	Peaks       [NumBins]float32
-	Waveform    [WaveformSize]float32
+	Scope       [WaveformSize][2]int16
+	ScopeSize   int
 	Bands       BandEnergy
 	Energy      float32
 	LeftEnergy  float32

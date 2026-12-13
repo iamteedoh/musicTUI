@@ -18,7 +18,11 @@ type Server struct {
 }
 
 // New returns nil on non-Linux platforms.
-func New() *Server { return nil }
+func New(profile string) *Server { return nil }
+
+func (s *Server) ShareSession() {}
+
+func (s *Server) Requests() <-chan chan bool { return nil }
 
 // Commands returns nil on non-Linux platforms.
 func (s *Server) Commands() <-chan MediaCommand { return nil }

@@ -10,6 +10,12 @@ pub struct FrequencyBars {
     bar_heights: Vec<f32>,
 }
 
+impl Default for FrequencyBars {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FrequencyBars {
     pub fn new() -> Self {
         Self {

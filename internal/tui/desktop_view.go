@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// ## Author: iamteedoh
+// ## Name of Program: musicGUI view data
+// ## Date Created: 2026-12-12
+// ## Description: Expose bounded pages and opaque artwork references to the desktop.
+
+//go:build musicgui
+
+package tui
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"image"
+	"image/jpeg"
+	"net/http"
+	"strings"
+	"sync"
+
+	"github.com/iamteedoh/musicTUI/internal/config"
+	"github.com/iamteedoh/musicTUI/internal/model"
+	"github.com/iamteedoh/musicTUI/internal/plex"
+	"github.com/iamteedoh/musicTUI/internal/theme"
+	"github.com/iamteedoh/musicTUI/internal/tui/components"
+	"github.com/lucasb-eyer/go-colorful"
+	"golang.org/x/image/draw"
+)
+
+type cover struct {
+	source *plex.Client
+	path   string
+	limit  int
+}
+type artIndex map[string]cover
+type covers struct {
+	mu    sync.RWMutex
+	index artIndex
+	slots chan struct{}
+}
+
+func newCovers() *covers { return &covers{slots: make(chan struct{}, 4)} }
+
+func (d *Desktop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/media-art/") && d.catalog != nil {
+		d.catalog.ServeHTTP(w, r)
+		return
+	}
+	d.Covers.ServeHTTP(w, r)
+}
+
+// Never accept a URL or a Plex path from the webview. Resolve only the
+// artwork keys issued to the current window for the current pages.
+func (c *covers) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c.mu.RLock()
+	art, ok := c.index[r.URL.Path]
+	c.mu.RUnlock()
+	if !ok || r.Method != "GET" {
+		http.NotFound(w, r)
+		return
+	}
+	select {
+	case c.slots <- struct{}{}:
+		defer func() { <-c.slots }()
+	case <-r.Context().Done():
+		return
+	}
+	var img image.Image
+	if art.source != nil {
+		img, _ = art.source.Cover(r.Context(), art.path)
+	} else if strings.HasPrefix(art.path, "https://") {
+		img = components.FetchArtwork(art.path).Img
+	}
+	if img == nil {
+		http.NotFound(w, r)
+		return
+	}
+	bounds := img.Bounds()
+	if side := max(bounds.Dx(), bounds.Dy()); side > art.limit {
+		thumb := image.NewRGBA(image.Rect(0, 0, max(1, bounds.Dx()*art.limit/side), max(1, bounds.Dy()*art.limit/side)))
+		draw.ApproxBiLinear.Scale(thumb, thumb.Bounds(), img, bounds, draw.Src, nil)
+		img = thumb
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "private, max-age=900")
+	_ = jpeg.Encode(w, img, &jpeg.Options{Quality: 90})
+}
+
+func (idx artIndex) register(c *plex.Client, path string) string {
+	if path == "" {
+		return ""
+	}
+	hash := sha256.Sum256([]byte(fmt.Sprintf("%p/%s", c, path)))
+	id := fmt.Sprintf("/cover/%x.jpg", hash[:16])
+	idx[id] = cover{c, path, 144}
+	return id
+}
+
+type row struct {
+	Index                          int
+	Kind, Name, Artist, Album, Art string
+	MS                             int64
+	Plex                           bool
+}
+
+func (idx artIndex) track(t model.Track, c *plex.Client, i int) row {
+	r := row{Kind: "track", Index: i, Name: t.Name, Artist: t.ArtistNames(), MS: t.Duration.Milliseconds(), Plex: t.PlexPart != ""}
+	if !r.Plex {
+		c = nil
+	}
+	if t.Album != nil {
+		r.Album = t.Album.Name
+		r.Art = idx.register(c, t.Album.ImageURL)
+		if i == -1 && r.Art != "" {
+			big := "/large" + r.Art
+			idx[big] = cover{c, t.Album.ImageURL, 640}
+			r.Art = big
+		}
+	}
+	return r
+}
+
+// Provider word positions use UTF-8 byte offsets. Split here so JavaScript
+// never has to guess how many code units precede an accented word.
+func desktopLyrics(l components.Lyrics) []data {
+	var lines []data
+	for _, line := range l.Lines {
+		var words []data
+		for i, w := range line.Words {
+			end := len(line.Text)
+			if i+1 < len(line.Words) {
+				end = line.Words[i+1].Start
+			}
+			start := w.Start
+			if i == 0 {
+				start = 0
+			}
+			if start >= 0 && start < end && end <= len(line.Text) {
+				words = append(words, data{"Text": line.Text[start:end], "At": w.TimeMs})
+			}
+		}
+		lines = append(lines, data{"TimeMs": line.TimeMs, "Text": line.Text, "Words": words})
+	}
+	return lines
+}
+
+const pageSize = 48
+
+type data = map[string]any
+
+// Share the TUI theme registry. Keep enough contrast for traces on the dark canvas.
+type desktopPalette struct {
+	Key, Name, Surface string
+	Colors             [5]string
+}
+
+func desktopThemes() []desktopPalette {
+	choices := []desktopPalette{{theme.Auto, "Auto", "#111a2c", [5]string{"#28ffd5", "#20dfff", "#4e94ff", "#9164ff", "#f06cfb"}}}
+	for _, key := range theme.AllThemes {
+		t := theme.FromName(key)
+		p := desktopPalette{Key: key, Name: t.Name, Surface: string(t.NowPlayingBg)}
+		for i, hex := range []string{string(t.Success), string(t.Accent), string(t.AccentDim), string(t.BorderFocused), string(t.Error)} {
+			color, _ := colorful.Hex(hex)
+			h, s, l := color.Hsl()
+			p.Colors[i] = colorful.Hsl(h, max(.48, s), max(.68, l)).Hex()
+		}
+		choices = append(choices, p)
+	}
+	return choices
+}
+
+func (d *Desktop) snapshot() data {
+	a := d.a
+	b := a.plex
+	art := artIndex{}
+	defer func() { d.Covers.mu.Lock(); d.Covers.index = art; d.Covers.mu.Unlock() }()
+	var remaining int64
+	for _, t := range a.queue.Tracks[max(0, a.queue.Index):] {
+		remaining += t.Duration.Milliseconds()
+	}
+	s := data{
+		"MixFade": a.mixFade,
+		"Status":  a.noticeMessage(), "Playing": a.playback.IsPlaying, "Volume": a.playback.Volume, "Repeat": a.queue.Repeat,
+		"Position": a.playback.Position.Milliseconds(), "Current": a.playback.Track != nil,
+		"Plex": b.client != nil, "Library": b.profile.Library.Title, "PlexCount": len(b.all), "PlexStage": b.stage,
+		"Busy": b.cancel != nil, "Pin": b.pin.Code, "PlexError": b.err, "Password": b.password, "Filter": b.query,
+		"Spotify": a.client != nil, "User": a.home.Username, "Client": a.auth != nil, "Waiting": a.home.AuthURL != "",
+		"EQ": a.config.Equalizer, "Bypass": a.config.Bypass, "Presets": config.Presets, "Theme": a.config.Theme, "Check": a.config.CheckDuplicates,
+		"Offset": a.config.LyricOffset, "LineOffset": a.config.LyricLines, "Delay": a.lyricPosition() - a.playback.Position.Milliseconds(),
+		"Lines": desktopLyrics(a.lyrics), "Plain": a.lyrics.PlainText, "Synced": a.lyrics.Synced, "Fetching": a.lyrics.Loading, "LyricError": a.lyrics.Error,
+		"QueueMS": remaining, "QueueTotal": a.queue.Len(), "At": a.queue.Index, "Undo": a.edit.undo != nil,
+		"PlexLists": a.pls.selected,
+		"Version":   a.version, "Step": a.importsetup.Step, "Setup": a.importsetup.Active, "SetupError": a.importsetup.Error,
+		"Dedicated": a.importsetup.SpotifyUseDedicated, "SetupURL": a.importsetup.URLForStep() != "",
+		"ImportStage": a.importv.Stage, "ImportStatus": a.importStatus(),
+	}
+	defer d.streamState(s)
+	if t := a.preview(); t != nil {
+		c := b.client
+		if a.playback.Track != nil || !a.queue.IsEmpty() {
+			c = a.queuePlex
+		}
+		s["Song"] = art.track(*t, c, -1)
+	}
+	var choices []string
+	if b.stage == plexPicker {
+		for _, v := range b.choices {
+			choices = append(choices, v.Label())
+		}
+	}
+	if b.stage == plexServers {
+		for _, v := range b.servers {
+			choices = append(choices, v.Name)
+		}
+	}
+	s["Choices"] = choices
+	if m := a.modal; m.Active {
+		var labels []string
+		for _, p := range m.PickerItems {
+			labels = append(labels, p.Name)
+		}
+		s["Dialog"] = data{"Kind": m.Kind, "Title": m.Title, "Message": m.Message, "Items": labels, "Label": m.Input1Label, "Label2": m.Input2Label, "Name": m.Input1, "Description": m.Input2}
+	}
+	var q []row
+	start := max(0, min(d.queuePage, a.queue.Len()-1))
+	for i := start; i < min(a.queue.Len(), start+pageSize); i++ {
+		q = append(q, art.track(a.queue.Tracks[i], a.queuePlex, i))
+	}
+	s["Queue"], s["QueueStart"] = q, start
+	var tracks []model.Track
+	var lists []model.Playlist
+	var total int
+	var selected int
+	p := a.activeLists()
+	switch a.view {
+	case model.ViewPlaylists:
+		s["View"] = "lists"
+		s["Loading"], s["Error"] = p.Loading || p.TracksLoading, p.Error
+		if p.Mode == components.PlaylistModeList {
+			lists = p.Items
+			selected = p.Selected
+		} else {
+			s["Playlist"] = p.CurrentName
+			tracks = p.Tracks
+			selected = p.TrackSelected
+		}
+	case model.ViewSearch:
+		s["View"] = "spotify"
+		s["Query"], s["Heading"] = a.search.Query, a.search.StatusTitle
+		s["Loading"], s["Error"] = a.search.Loading, a.search.Error
+		total = a.search.TotalItems()
+		selected = a.search.SelectedResult
+		s["More"] = int(a.search.Total) > total
+	case model.ViewLibrary:
+		s["View"] = "liked"
+		tracks = a.library.Tracks
+		selected = a.library.Selected
+		s["Loading"], s["Error"] = a.library.Loading, a.library.Error
+		s["More"] = len(tracks) < int(a.library.Total)
+	case model.ViewPlex:
+		s["View"] = "plex"
+		if b.stage == plexBrowse {
+			tracks = b.list.Tracks
+			selected = b.list.Selected
+		}
+	}
+	total += len(tracks) + len(lists)
+	start = min(d.page, max(0, total-1)/pageSize*pageSize)
+	var rows []row
+	for i := start; i < min(total, start+pageSize); i++ {
+		r := row{Index: i}
+		if tracks != nil {
+			r = art.track(tracks[i], b.client, i)
+		} else if lists != nil {
+			pl := lists[i]
+			r.Kind, r.Name, r.Artist = "playlist", pl.Name, fmt.Sprintf("%d tracks", pl.TrackCount)
+			if !a.pls.selected {
+				r.Art = art.register(nil, pl.ImageURL)
+			}
+		} else {
+			a.search.SelectedResult = i
+			kind, item := a.search.SelectedItem()
+			r.Kind = kind
+			switch v := item.(type) {
+			case model.Track:
+				r = art.track(v, nil, i)
+			case model.Album:
+				r.Name, r.Art = v.Name, art.register(nil, v.ImageURL)
+			case model.Artist:
+				r.Name, r.Art = v.Name, art.register(nil, v.ImageURL)
+			case model.Playlist:
+				r.Name, r.Art = v.Name, art.register(nil, v.ImageURL)
+			}
+		}
+		rows = append(rows, r)
+	}
+	s["Rows"], s["Page"], s["Total"], s["Selected"] = rows, start, total, selected
+	// Give an empty queue a useful, clearly labelled selection of albums.
+	if len(q) == 0 && len(b.list.Tracks) > 0 {
+		var picks []row
+		seen := map[string]bool{}
+		for i, t := range b.list.Tracks {
+			if t.Album == nil || seen[t.Album.Name] {
+				continue
+			}
+			seen[t.Album.Name] = true
+			picks = append(picks, art.track(t, b.client, i))
+			if len(picks) == 12 {
+				break
+			}
+		}
+		s["Picks"] = picks
+	}
+	return s
+}

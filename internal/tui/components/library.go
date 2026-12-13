@@ -79,124 +79,97 @@ func (l Library) View(th theme.Theme, width, height int) string {
 			Render(empty)
 	}
 
-	var b strings.Builder
+	return l.TrackTable(th, width, height, "Liked Songs", TrackHints(th, width))
+}
 
-	// ── Header ──
-	title := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Render("  Liked Songs")
-	count := lipgloss.NewStyle().Foreground(th.FgMuted).Render(fmt.Sprintf("%d tracks", l.Total))
-	titleWidth := lipgloss.Width(title)
-	countWidth := lipgloss.Width(count)
-	titleGap := width - titleWidth - countWidth - 2
-	if titleGap < 1 {
-		titleGap = 1
+// TrackCell reserves a trailing space so even a truncated title stays
+// separate from the next column. Measure in terminal cells, not bytes.
+func TrackCell(s string, width int) string {
+	if width <= 0 {
+		return ""
 	}
-	b.WriteString(" " + title + strings.Repeat(" ", titleGap) + count + "\n")
+	v := truncate(s, width-1)
+	return v + strings.Repeat(" ", max(0, width-lipgloss.Width(v)))
+}
 
-	// ── Divider ──
-	b.WriteString(" " + lipgloss.NewStyle().Foreground(th.Border).Render(strings.Repeat("─", width-2)) + "\n")
+// TrackTimeWidth includes the right margin.
+const TrackTimeWidth = 7
 
-	// ── Column headers ──
-	numW := 5
-	nameW := (width - numW - 2) * 35 / 100
-	artistW := (width - numW - 2) * 30 / 100
-	albumW := (width - numW - 2) * 25 / 100
+// TrackTime aligns the clock and its heading against the right margin.
+func TrackTime(s string) string {
+	s = truncate(s, TrackTimeWidth-1)
+	return strings.Repeat(" ", TrackTimeWidth-1-lipgloss.Width(s)) + s + " "
+}
 
-	colHeader := lipgloss.NewStyle().Foreground(th.FgMuted).Bold(true)
-	headerRow := " " +
-		colHeader.Width(numW).Render("#") +
-		colHeader.Width(nameW).Render("TITLE") +
-		colHeader.Width(artistW).Render("ARTIST") +
-		colHeader.Width(albumW).Render("ALBUM") +
-		colHeader.Render("TIME")
-	b.WriteString(headerRow + "\n")
-
-	b.WriteString(" " + lipgloss.NewStyle().Foreground(th.Border).Render(strings.Repeat("─", width-2)) + "\n")
-
-	// ── Scrollable tracks ──
-	visibleRows := height - 5 // header(1) + divider(1) + colheaders(1) + divider(1) + buffer
-	if visibleRows < 1 {
-		visibleRows = 1
+func (l Library) TrackTable(th theme.Theme, w, h int, title, hint string) string {
+	dim := lipgloss.NewStyle().Foreground(th.FgDim)
+	accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
+	count := fmt.Sprintf("%d / %d ", l.Selected+1, l.Total)
+	if l.Loading {
+		count = "◌ " + count
 	}
-
-	startIdx := 0
-	if l.Selected >= visibleRows {
-		startIdx = l.Selected - visibleRows + 1
+	head := " " + accent.Render(truncate(title, w-len(count)-3))
+	lines := []string{StatusBar(head, dim.Render(count), w, th)}
+	if h >= 11 {
+		lines = append(lines, "")
 	}
-	endIdx := startIdx + visibleRows
-	if endIdx > len(l.Tracks) {
-		endIdx = len(l.Tracks)
+	artistW, albumW := 0, 0
+	if w >= 34 {
+		artistW = w * 30 / 100
 	}
-
-	for i := startIdx; i < endIdx; i++ {
+	if w >= 65 {
+		albumW = w * 23 / 100
+	}
+	numberW := 3
+	if w >= 54 {
+		numberW = max(6, len(fmt.Sprint(l.Total))+3)
+	}
+	nameW := w - numberW - TrackTimeWidth - artistW - albumW
+	if h >= 5 {
+		header := TrackCell(" #", numberW) + TrackCell("TITLE", nameW) + TrackCell("ARTIST", artistW) + TrackCell("ALBUM", albumW) + TrackTime("TIME")
+		lines = append(lines, lipgloss.NewStyle().Foreground(th.FgMuted).Bold(true).Render(header))
+	}
+	// Reserve a clear line between the final song and the shortcuts,
+	// including when the selected row fills the very last slot.
+	rows := max(1, h-len(lines)-2)
+	start := PageStart(l.Selected, rows)
+	for i := start; i < min(len(l.Tracks), start+rows); i++ {
 		t := l.Tracks[i]
-		isSelected := i == l.Selected
-		isPlaying := l.PlayingTrackID != "" && t.ID == l.PlayingTrackID
-
-		name := truncate(t.Name, nameW-2)
-		artist := truncate(t.ArtistNames(), artistW-2)
 		album := ""
 		if t.Album != nil {
-			album = truncate(t.Album.Name, albumW-2)
+			album = t.Album.Name
 		}
-		dur := t.FormatDuration()
-		num := fmt.Sprintf("%d", i+1)
-
-		if isSelected {
-			// Selected row: accent indicator + full-width highlight
-			indicator := lipgloss.NewStyle().Foreground(th.Accent).Render("▸")
-			numStr := lipgloss.NewStyle().Foreground(th.Accent).Width(numW - 1).Render(num)
-			nameStr := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Width(nameW).Render(name)
-			artistStr := lipgloss.NewStyle().Foreground(th.AccentDim).Width(artistW).Render(artist)
-			albumStr := lipgloss.NewStyle().Foreground(th.AccentDim).Width(albumW).Render(album)
-			durStr := lipgloss.NewStyle().Foreground(th.Accent).Render(dur)
-
-			line := lipgloss.NewStyle().
-				Width(width).
-				Background(th.SurfaceBright).
-				Render(indicator + numStr + nameStr + artistStr + albumStr + durStr)
-			b.WriteString(line + "\n")
-		} else if isPlaying {
-			// Playing row: ♫ indicator in accent
-			indicator := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Render("♫")
-			numStr := lipgloss.NewStyle().Foreground(th.Accent).Width(numW - 1).Render(num)
-			nameStr := lipgloss.NewStyle().Foreground(th.Accent).Width(nameW).Render(name)
-			artistStr := lipgloss.NewStyle().Foreground(th.FgDim).Width(artistW).Render(artist)
-			albumStr := lipgloss.NewStyle().Foreground(th.FgDim).Width(albumW).Render(album)
-			durStr := lipgloss.NewStyle().Foreground(th.FgMuted).Render(dur)
-			b.WriteString(indicator + numStr + nameStr + artistStr + albumStr + durStr + "\n")
-		} else {
-			// Normal row
-			numStr := lipgloss.NewStyle().Foreground(th.FgMuted).Width(numW).Render(num)
-			nameStr := lipgloss.NewStyle().Foreground(th.Fg).Width(nameW).Render(name)
-			artistStr := lipgloss.NewStyle().Foreground(th.FgDim).Width(artistW).Render(artist)
-			albumStr := lipgloss.NewStyle().Foreground(th.FgDim).Width(albumW).Render(album)
-			durStr := lipgloss.NewStyle().Foreground(th.FgMuted).Render(dur)
-			b.WriteString(" " + numStr + nameStr + artistStr + albumStr + durStr + "\n")
+		marker := " "
+		if numberW > 3 {
+			marker = fmt.Sprintf("%02d", i+1)
 		}
+		playing := l.PlayingTrackID != "" && t.ID == l.PlayingTrackID
+		label := lipgloss.NewStyle().Foreground(th.Fg)
+		detail := dim
+		index := lipgloss.NewStyle().Foreground(th.FgMuted)
+		if playing {
+			marker = "▶"
+			label = accent
+			index = accent
+		}
+		if i == l.Selected {
+			colors := th.Controls()
+			label = label.Foreground(colors.RowFg)
+			if !playing {
+				marker = "›"
+			} else {
+				label = label.Foreground(colors.RowMark)
+			}
+			label = label.Bold(true).Background(colors.RowBg)
+			detail = dim.Foreground(colors.RowDetail).Background(colors.RowBg)
+			index = accent.Foreground(colors.RowMark).Background(colors.RowBg)
+		}
+		info := TrackCell(t.ArtistNames(), artistW) + TrackCell(album, albumW) + TrackTime(t.FormatDuration())
+		lines = append(lines, index.Render(TrackCell(" "+marker, numberW))+label.Render(TrackCell(t.Name, nameW))+detail.Render(info))
 	}
-
-	// ── Scrollbar indicator ──
-	if len(l.Tracks) > visibleRows {
-		scrollPos := visibleRows * l.Selected / len(l.Tracks)
-		for i := 0; i < visibleRows; i++ {
-			_ = scrollPos // we'll render inline instead
-		}
-		// Compact indicator at bottom
-		loaded := fmt.Sprintf("%d / %d", l.Selected+1, len(l.Tracks))
-		if l.Loading {
-			loaded += " ◌"
-		}
-		b.WriteString("\n " + lipgloss.NewStyle().Foreground(th.FgMuted).Italic(true).Render(loaded))
-	} else if l.Loading {
-		b.WriteString("\n " + lipgloss.NewStyle().Foreground(th.Accent).Italic(true).Render("Loading more..."))
+	for len(lines) < h-1 {
+		lines = append(lines, "")
 	}
-
-	// ── Inline key hints ──
-	b.WriteString("\n " + RenderHints(th, []Hint{
-		{"j/k · ↑↓", "move"},
-		{"Enter", "play"},
-		{"a", "add to playlist"},
-	}))
-
-	return b.String()
+	lines = append(lines, " "+truncate(hint, w-2))
+	return strings.Join(lines, "\n")
 }

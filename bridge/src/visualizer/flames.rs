@@ -13,6 +13,12 @@ pub struct Flames {
     rng_state: u64,
 }
 
+impl Default for Flames {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Flames {
     pub fn new() -> Self {
         Self {

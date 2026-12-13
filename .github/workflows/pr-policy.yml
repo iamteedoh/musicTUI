@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-## Author: Tito Valentin
+## Author: iamteedoh
 ## Name of Program: OSS Pull Request Policy Gate
 ## Date Created: 2026-12-08
 ## Description: Enforces the solo-maintainer confirmed-issue-first PR policy safely on pull_request_target without checking out or executing fork code.

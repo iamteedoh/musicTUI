@@ -1,33 +1,50 @@
 package lyrics
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"net/http"
 	"net/url"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // LyricLine represents a single timestamped lyric line.
 type LyricLine struct {
 	TimeMs int64
 	Text   string
+	Words  []Word
+}
+
+type Word struct {
+	TimeMs int64 // relative to the line
+	Start  int   // UTF-8 byte boundary
 }
 
 // Result holds fetched lyrics data.
 type Result struct {
-	Lines  []LyricLine // synced lyrics (timestamped)
-	Plain  string      // plain text fallback
-	Synced bool        // true if Lines is populated
+	Lines        []LyricLine // synced lyrics (timestamped)
+	Plain        string      // plain text fallback
+	Synced       bool        // true if Lines is populated
+	instrumental bool        // a confirmed instrumental must not borrow another release's lyrics
 }
 
 // lrcResponse is the JSON response from lrclib.net.
 type lrcResponse struct {
-	SyncedLyrics string `json:"syncedLyrics"`
-	PlainLyrics  string `json:"plainLyrics"`
+	TrackName    string  `json:"trackName"`
+	ArtistName   string  `json:"artistName"`
+	Duration     float64 `json:"duration"`
+	Instrumental bool    `json:"instrumental"`
+	SyncedLyrics string  `json:"syncedLyrics"`
+	PlainLyrics  string  `json:"plainLyrics"`
 }
 
 var httpClient = &http.Client{Timeout: 10 * time.Second}
@@ -82,10 +99,68 @@ func UserMessage(err error) string {
 // failures (network, rate limit, server error) are retried once after a
 // short backoff before being reported — most of them clear on their own.
 func Fetch(trackName, artistName string, durationSec int) (*Result, error) {
-	result, err := fetchOnce(trackName, artistName, durationSec)
+	return fetchExact(context.Background(), trackName, artistName, "", durationSec)
+}
+
+var videoLabel = regexp.MustCompile(`(?i)\s*[\[(](?:official (?:music )?(?:audio|video|visualizer)|audio|lyrics?|lyric video|video oficial|audio oficial)[\])]\s*$`)
+
+// Public stream titles often contain a channel prefix or presentation label.
+// Keep recording qualifiers such as "live", "cover" and "remix" intact.
+func FetchStream(ctx context.Context, title, artist, album string, seconds int) (*Result, error) {
+	title = strings.TrimSpace(videoLabel.ReplaceAllString(strings.TrimSpace(title), ""))
+	artist = strings.TrimSpace(strings.TrimSuffix(artist, " - Topic"))
+	for _, sep := range []string{" - ", " – ", " — "} {
+		if prefix, song, ok := strings.Cut(title, sep); ok && strings.EqualFold(strings.TrimSpace(prefix), artist) {
+			title = strings.TrimSpace(song)
+			break
+		}
+	}
+	if title == "" || artist == "" {
+		return &Result{}, nil
+	}
+	return fetchAlbum(ctx, title, artist, album, seconds)
+}
+
+// An album lookup can return plain text even when the same recording on
+// another release has timestamps. Never use the first search hit blindly.
+func FetchAlbum(trackName, artistName, album string, durationSec int) (*Result, error) {
+	return fetchAlbum(context.Background(), trackName, artistName, album, durationSec)
+}
+
+func fetchAlbum(ctx context.Context, trackName, artistName, album string, durationSec int) (*Result, error) {
+	exact, err := fetchExact(ctx, trackName, artistName, album, durationSec)
+	if err != nil || exact.Synced || exact.instrumental || durationSec <= 0 || trackName == "" || artistName == "" {
+		return exact, err
+	}
+	params := url.Values{"track_name": {trackName}, "artist_name": {artistName}}
+	var matches []lrcResponse
+	if err := requestLyrics(ctx, "search", params, &matches); err != nil {
+		return exact, nil // optional search must never discard a usable result
+	}
+	best := exact
+	distance := math.Inf(1)
+	for _, match := range matches {
+		delta := math.Abs(match.Duration - float64(durationSec))
+		if delta > 2 || delta >= distance || match.SyncedLyrics == "" || match.Instrumental ||
+			!strings.EqualFold(match.TrackName, trackName) || !strings.EqualFold(match.ArtistName, artistName) {
+			continue
+		}
+		if candidate := match.result(); candidate.Synced {
+			best, distance = candidate, delta
+		}
+	}
+	return best, nil
+}
+
+func fetchExact(ctx context.Context, trackName, artistName, album string, durationSec int) (*Result, error) {
+	result, err := fetchOnce(ctx, trackName, artistName, album, durationSec)
 	if isTransient(err) {
-		time.Sleep(retryBackoff)
-		result, err = fetchOnce(trackName, artistName, durationSec)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(retryBackoff):
+		}
+		result, err = fetchOnce(ctx, trackName, artistName, album, durationSec)
 	}
 	return result, err
 }
@@ -95,93 +170,149 @@ func isTransient(err error) bool {
 	return errors.As(err, &fe) && (fe.Kind == ErrNetwork || fe.Kind == ErrServiceBusy)
 }
 
-func fetchOnce(trackName, artistName string, durationSec int) (*Result, error) {
+func fetchOnce(ctx context.Context, trackName, artistName, album string, durationSec int) (*Result, error) {
 	params := url.Values{
 		"track_name":  {trackName},
 		"artist_name": {artistName},
+	}
+	if album != "" {
+		params.Set("album_name", album)
 	}
 	if durationSec > 0 {
 		params.Set("duration", strconv.Itoa(durationSec))
 	}
 
-	reqURL := baseURL + "/api/get?" + params.Encode()
-	req, err := http.NewRequest("GET", reqURL, nil)
+	var data lrcResponse
+	if err := requestLyrics(ctx, "get", params, &data); err != nil {
+		return nil, err
+	}
+	return data.result(), nil
+}
+
+func requestLyrics(ctx context.Context, endpoint string, params url.Values, target any) error {
+	reqURL := baseURL + "/api/" + endpoint + "?" + params.Encode()
+	req, err := http.NewRequestWithContext(ctx, "GET", reqURL, nil)
 	if err != nil {
-		return nil, &FetchError{Kind: ErrBadResponse, Err: err}
+		return &FetchError{Kind: ErrBadResponse, Err: err}
 	}
 	req.Header.Set("User-Agent", "musicTUI/1.0 (https://github.com/iamteedoh/musicTUI)")
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, &FetchError{Kind: ErrNetwork, Err: fmt.Errorf("lrclib request failed: %w", err)}
+		return &FetchError{Kind: ErrNetwork, Err: fmt.Errorf("lrclib request failed: %w", err)}
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == 404 {
-		return &Result{}, nil // no lyrics found
+		return nil // leave target empty
 	}
 	if resp.StatusCode != 200 {
 		kind := ErrBadResponse
 		if resp.StatusCode == 429 || resp.StatusCode >= 500 {
 			kind = ErrServiceBusy
 		}
-		return nil, &FetchError{Kind: kind, Err: fmt.Errorf("lrclib returned status %d", resp.StatusCode)}
+		return &FetchError{Kind: kind, Err: fmt.Errorf("lrclib returned status %d", resp.StatusCode)}
 	}
-
-	var data lrcResponse
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		return nil, &FetchError{Kind: ErrBadResponse, Err: fmt.Errorf("lrclib parse error: %w", err)}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(target); err != nil {
+		return &FetchError{Kind: ErrBadResponse, Err: fmt.Errorf("lrclib parse error: %w", err)}
 	}
+	return nil
+}
 
-	result := &Result{Plain: data.PlainLyrics}
+func (data lrcResponse) result() *Result {
+	result := &Result{Plain: safeText(data.PlainLyrics), instrumental: data.Instrumental}
 
 	if data.SyncedLyrics != "" {
-		result.Lines = parseLRC(data.SyncedLyrics)
+		result.Lines = parseLRC(safeText(data.SyncedLyrics))
 		result.Synced = len(result.Lines) > 0
 	}
 
-	return result, nil
+	return result
 }
 
-// parseLRC parses LRC format: [mm:ss.xx] text
+// Parse accepts ordinary text, line-synced LRC and enhanced LRC with
+// explicit word timestamps. Untimed words never receive invented timings.
+func Parse(raw string) *Result {
+	raw = safeText(raw)
+	lines := parseLRC(raw)
+	if len(lines) == 0 {
+		return &Result{Plain: raw}
+	}
+	return &Result{Lines: lines, Synced: true}
+}
+
+func safeText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r != '\n' && unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, strings.TrimPrefix(s, "\ufeff"))
+}
+
+func timestamp(tag string) (int64, bool) {
+	m, rest, ok := strings.Cut(tag, ":")
+	if !ok {
+		return 0, false
+	}
+	s, frac, _ := strings.Cut(rest, ".")
+	min, e1 := strconv.ParseUint(m, 10, 24)
+	sec, e2 := strconv.ParseUint(s, 10, 8)
+	ms, e3 := strconv.ParseUint((frac + "000")[:3], 10, 16)
+	return int64(min*60000 + sec*1000 + ms), e1 == nil && e2 == nil && e3 == nil && sec < 60
+}
+
 func parseLRC(lrc string) []LyricLine {
 	var lines []LyricLine
+	var offset int64
 	for _, raw := range strings.Split(lrc, "\n") {
 		raw = strings.TrimSpace(raw)
-		if len(raw) < 10 || raw[0] != '[' {
-			continue
-		}
-		closeBracket := strings.Index(raw, "]")
-		if closeBracket < 0 {
-			continue
-		}
-
-		timestamp := raw[1:closeBracket]
-		text := strings.TrimSpace(raw[closeBracket+1:])
-
-		parts := strings.Split(timestamp, ":")
-		if len(parts) != 2 {
-			continue
-		}
-
-		min, err1 := strconv.Atoi(parts[0])
-		secParts := strings.Split(parts[1], ".")
-		sec, err2 := strconv.Atoi(secParts[0])
-		ms := 0
-		if len(secParts) > 1 {
-			msStr := secParts[1]
-			if len(msStr) == 2 {
-				msStr += "0" // convert centiseconds to milliseconds
+		var times []int64
+		for strings.HasPrefix(raw, "[") {
+			tag, rest, ok := strings.Cut(raw[1:], "]")
+			if !ok {
+				break
 			}
-			ms, _ = strconv.Atoi(msStr)
+			if strings.HasPrefix(strings.ToLower(tag), "offset:") {
+				if v, err := strconv.ParseInt(strings.TrimSpace(tag[7:]), 10, 32); err == nil {
+					offset = v
+				}
+				break
+			}
+			t, ok := timestamp(tag)
+			if !ok {
+				break
+			}
+			times = append(times, t)
+			raw = strings.TrimSpace(rest)
 		}
-
-		if err1 != nil || err2 != nil {
+		if len(times) == 0 {
 			continue
 		}
-
-		timeMs := int64(min)*60000 + int64(sec)*1000 + int64(ms)
-		lines = append(lines, LyricLine{TimeMs: timeMs, Text: text})
+		var text strings.Builder
+		var words []Word
+		for len(raw) > 0 {
+			prefix, after, found := strings.Cut(raw, "<")
+			text.WriteString(prefix)
+			if !found {
+				break
+			}
+			tag, rest, end := strings.Cut(after, ">")
+			if t, ok := timestamp(tag); end && ok {
+				words = append(words, Word{TimeMs: t - times[0], Start: text.Len()})
+				raw = rest
+			} else {
+				text.WriteByte('<')
+				raw = after
+			}
+		}
+		for _, t := range times {
+			lines = append(lines, LyricLine{TimeMs: t, Text: text.String(), Words: words})
+		}
 	}
+	for i := range lines {
+		lines[i].TimeMs -= offset
+	}
+	sort.SliceStable(lines, func(i, j int) bool { return lines[i].TimeMs < lines[j].TimeMs })
 	return lines
 }

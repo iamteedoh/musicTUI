@@ -1,6 +1,7 @@
 # Build output
 dist/
 musicTUI
+/musicGUI
 musictui-go
 player-bridge
 *.exe
@@ -26,3 +27,15 @@ config.toml
 # OS files
 .DS_Store
 Thumbs.db
+
+# Private profiles and temporary writes when using --config-dir in a checkout
+plex.json
+.plex-*
+.config-*
+session.json
+.session-*
+listening/
+playlist-backups/
+import/key
+import/spotify.json
+import/youtube.json

@@ -200,3 +200,12 @@ func TestConcurrentQueueAndWrite(t *testing.T) {
 		t.Fatalf("%d synchronized updates opened but %d closed", b, e)
 	}
 }
+
+func TestMultilineRefreshIsPresentedTogether(t *testing.T) {
+	tw, read := tempWriter(t)
+	frame := "songs\r\nselected\r\nplaying"
+	n, err := tw.Write([]byte(frame))
+	if err != nil || n != len(frame) || read() != beginSyncUpdate+frame+endSyncUpdate {
+		t.Fatalf("partial redraw %q", read())
+	}
+}

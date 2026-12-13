@@ -19,6 +19,9 @@ type AlbumRef struct {
 }
 
 type Track struct {
+	Year        int      `json:"-"`
+	Genres      []string `json:"-"`
+	PlexPart    string   // Server-relative path, never includes credentials
 	ID          string
 	Name        string
 	Artists     []Artist
@@ -59,6 +62,7 @@ type Album struct {
 }
 
 type Playlist struct {
+	Smart       bool
 	ID          string
 	Name        string
 	Description string

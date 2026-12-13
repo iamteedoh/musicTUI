@@ -1,21 +1,33 @@
 package components
 
 import (
+	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/iamteedoh/musicTUI/internal/lyrics"
 	"github.com/iamteedoh/musicTUI/internal/theme"
+	"github.com/lucasb-eyer/go-colorful"
 )
 
+type lyricPages struct {
+	width, height, gap int
+	first, begin       []int
+	parts              [][]string
+}
+
 type Lyrics struct {
-	Lines     []lyrics.LyricLine
-	PlainText string
-	TrackID   string // which track these lyrics are for
-	Synced    bool
-	Loading   bool
-	Error     string
-	ScrollPos int // for manual scrolling of plain lyrics
+	pages        *lyricPages
+	Lines        []lyrics.LyricLine
+	PlainText    string
+	TrackID      string // which track these lyrics are for
+	Synced       bool
+	Loading      bool
+	Error        string
+	LineInterval int64 // typical spacing in milliseconds, calculated once per song
+	ScrollPos    int   // for manual scrolling of plain lyrics
 }
 
 func NewLyrics() Lyrics {
@@ -23,19 +35,55 @@ func NewLyrics() Lyrics {
 }
 
 func (l *Lyrics) SetLyrics(result *lyrics.Result, trackID string) {
+	l.pages = &lyricPages{}
 	l.TrackID = trackID
 	l.Loading = false
 	l.Error = ""
 	l.ScrollPos = 0
+	l.LineInterval = 0
 	if result == nil || (!result.Synced && result.Plain == "") {
 		l.Lines = nil
 		l.PlainText = ""
 		l.Synced = false
 		return
 	}
-	l.Lines = result.Lines
+	// Some servers send a break and the next line at the same instant.
+	// The zero-duration break should never take up a preview row.
+	l.Lines = make([]lyrics.LyricLine, 0, len(result.Lines))
+	for i, line := range result.Lines {
+		if line.Text == "" && i+1 < len(result.Lines) && result.Lines[i+1].TimeMs == line.TimeMs {
+			continue
+		}
+		l.Lines = append(l.Lines, line)
+	}
 	l.PlainText = result.Plain
 	l.Synced = result.Synced
+	// Keep the provider's exact word offsets. For line-only LRC, distribute
+	// a bounded estimate across that cue without changing any line timestamp.
+	for i, line := range l.Lines {
+		if len(line.Words) == 0 && line.Text != "" {
+			span := int64(0)
+			if i+1 < len(l.Lines) {
+				span = l.Lines[i+1].TimeMs - line.TimeMs
+			}
+			l.Lines[i].Words = estimatedWords(line.Text, span)
+		}
+	}
+	// A line adjustment should move the entire track, including the final
+	// cue, by a constant duration. Skip coincident translations, breaks
+	// and very short fragments. A long instrumental must not set the pace.
+	var gaps []int64
+	for i := 1; i < len(result.Lines); i++ {
+		prev, cur := result.Lines[i-1], result.Lines[i]
+		ms := cur.TimeMs - prev.TimeMs
+		if prev.Text != "" && cur.Text != "" && ms >= 600 && ms <= 6000 {
+			gaps = append(gaps, ms)
+		}
+	}
+	if len(gaps) > 0 {
+		sort.Slice(gaps, func(i, j int) bool { return gaps[i] < gaps[j] })
+		l.LineInterval = (gaps[(len(gaps)-1)/2] + gaps[len(gaps)/2]) / 2
+	}
 }
 
 func (l *Lyrics) SetError(err string) {
@@ -50,12 +98,21 @@ func (l *Lyrics) ScrollUp() {
 }
 
 func (l *Lyrics) ScrollDown() {
-	l.ScrollPos++
+	if l.ScrollPos < strings.Count(l.PlainText, "\n") {
+		l.ScrollPos++
+	}
 }
 
 // View renders lyrics. For synced lyrics, highlights the current line
-// based on playback position and auto-scrolls.
+// on a fixed page selected by playback position.
 func (l Lyrics) View(th theme.Theme, width, height int, positionMs int64) string {
+	return l.ViewAt(th, width, height, positionMs, positionMs)
+}
+
+func (l Lyrics) ViewAt(th theme.Theme, width, height int, positionMs, motionMs int64) string {
+	if width < 4 || height < 1 {
+		return ""
+	}
 	if l.Loading {
 		return lipgloss.NewStyle().Foreground(th.Accent).Render(" ◌ ") +
 			lipgloss.NewStyle().Foreground(th.FgDim).Italic(true).Render("Loading lyrics...")
@@ -69,90 +126,220 @@ func (l Lyrics) View(th theme.Theme, width, height int, positionMs int64) string
 	}
 	if !l.Synced && l.PlainText == "" && len(l.Lines) == 0 {
 		return lipgloss.NewStyle().Foreground(th.FgMuted).Italic(true).
-			Render(" No lyrics available for this track")
+			Render(truncate(" No lyrics  ·  Ctrl+R retry", width))
 	}
 
 	if l.Synced && len(l.Lines) > 0 {
-		return l.viewSynced(th, width, height, positionMs)
+		return l.viewSynced(th, width, height, positionMs, motionMs)
+	}
+	if height >= 3 {
+		hint := lipgloss.NewStyle().Foreground(th.FgMuted).Render(truncate(" Plain lyrics  ·  Ctrl+R retry", width))
+		return hint + "\n" + l.viewPlain(th, width, height-1)
 	}
 	return l.viewPlain(th, width, height)
 }
 
-func (l Lyrics) viewSynced(th theme.Theme, width, height int, positionMs int64) string {
-	// Find current line index based on playback position
-	currentIdx := 0
-	for i, line := range l.Lines {
-		if line.TimeMs <= positionMs {
-			currentIdx = i
-		} else {
+// Tint changes are continuous, but a cue and its individual words always
+// belong to the confirmed playhead. The animation clock cannot select text.
+func blendTint(from, to lipgloss.Color, fraction float64) lipgloss.Color {
+	if fraction <= 0 {
+		return from
+	}
+	if fraction >= 1 {
+		return to
+	}
+	a, errA := colorful.Hex(string(from))
+	b, errB := colorful.Hex(string(to))
+	if errA != nil || errB != nil {
+		return from
+	}
+	return lipgloss.Color(a.BlendRgb(b, fraction*fraction*(3-2*fraction)).Hex())
+}
+
+func estimatedWords(text string, span int64) []lyrics.Word {
+	fields := strings.Fields(text)
+	if len(fields) < 2 {
+		return nil
+	}
+	words := make([]lyrics.Word, 0, len(fields))
+	at := 0
+	var weight int64
+	for _, field := range fields {
+		at += strings.Index(text[at:], field)
+		words = append(words, lyrics.Word{Start: at, TimeMs: weight})
+		weight += int64(3 + min(8, utf8.RuneCountInString(field)))
+		if strings.ContainsAny(field, ",.?!…") {
+			weight += 3
+		}
+		at += len(field)
+	}
+	limit := min(int64(8000), int64(len(words))*630)
+	if span <= 0 {
+		span = int64(len(words)) * 360
+	}
+	for i := range words {
+		words[i].TimeMs = words[i].TimeMs * min(span, limit) / weight
+	}
+	return words
+}
+
+// Draw a smooth wash across the current word, preserving UTF-8 byte
+// boundaries even if the line wraps in the middle of a word.
+func wordColors(th theme.Theme, line lyrics.LyricLine, part string, at int, position, motion int64) string {
+	pen := lipgloss.NewStyle().Bold(true)
+	active := sort.Search(len(line.Words), func(j int) bool { return line.TimeMs+line.Words[j].TimeMs > position }) - 1
+	var out strings.Builder
+	from := 0
+	for j, word := range line.Words {
+		if word.Start >= at+len(part) {
 			break
 		}
+		end := len(part)
+		if j+1 < len(line.Words) {
+			end = min(end, line.Words[j+1].Start-at)
+		}
+		if end <= from {
+			continue
+		}
+		color := th.FgDim
+		if j < active {
+			color = th.Accent
+		}
+		if j == active {
+			elapsed := motion - line.TimeMs - word.TimeMs
+			color = blendTint(th.Fg, th.Accent, float64(elapsed)/290)
+		}
+		out.WriteString(pen.Foreground(color).Render(part[from:end]))
+		from = end
 	}
+	out.WriteString(pen.Foreground(th.FgDim).Render(part[from:]))
+	return out.String()
+}
 
-	// Styles. Width(width) makes lipgloss wrap long lines on word boundaries
-	// rather than truncating with an ellipsis; Padding keeps text off the
-	// panel edges. The active style uses an accent background that paints
-	// across every wrapped visual row, so the highlight doesn't break.
-	activeStyle := lipgloss.NewStyle().
-		Foreground(th.Surface).
-		Background(th.Accent).
-		Bold(true).
-		Width(width).
-		Padding(0, 1)
-	nearStyle := lipgloss.NewStyle().
-		Foreground(th.Fg).
-		Width(width).
-		Padding(0, 1)
-	farStyle := lipgloss.NewStyle().
-		Foreground(th.FgMuted).
-		Width(width).
-		Padding(0, 1)
-
-	renderLine := func(i int) string {
-		text := l.Lines[i].Text
+// Break pages once for the current terminal geometry. A cue changes ink,
+// never the position of another line on the same page.
+func (l Lyrics) layout(width, height int) *lyricPages {
+	p := l.pages
+	if p == nil {
+		p = &lyricPages{}
+	}
+	if p.width == width && p.height == height {
+		return p
+	}
+	*p = lyricPages{width: width, height: height}
+	if height >= 9 {
+		p.gap = 1
+	}
+	used := 0
+	for _, line := range l.Lines {
+		text := line.Text
 		if text == "" {
-			text = "♫"
+			text = "♪  ·  ♪"
 		}
-		switch {
-		case i == currentIdx:
-			return activeStyle.Render("▸ " + text)
-		case i == currentIdx-1 || i == currentIdx+1:
-			return nearStyle.Render("  " + text)
-		default:
-			return farStyle.Render("  " + text)
+		parts := strings.Split(ansi.Wrap(text, width, ""), "\n")
+		p.parts = append(p.parts, parts)
+	}
+	for i, parts := range p.parts {
+		if i == 0 || used+len(parts) > height {
+			p.first = append(p.first, i)
+			start := i
+			used = 0
+			// Keep the new highlight near the middle instead of sending the
+			// reader back to the top. Reserve space for two new cues whenever
+			// possible, and only carry complete lines across the page turn.
+			needed := len(parts)
+			if i+1 < len(p.parts) {
+				needed += p.gap + len(p.parts[i+1])
+			}
+			limit := min((height+p.gap)/2, height-needed)
+			for start > 0 {
+				carry := len(p.parts[start-1]) + p.gap
+				if used+carry > limit {
+					break
+				}
+				start--
+				used += carry
+			}
+			p.begin = append(p.begin, start)
+		}
+		used += len(parts) + p.gap
+	}
+	p.first = append(p.first, len(l.Lines))
+	return p
+}
+
+func (l Lyrics) viewSynced(th theme.Theme, width, height int, positionMs, motionMs int64) string {
+	current := sort.Search(len(l.Lines), func(i int) bool { return l.Lines[i].TimeMs > positionMs }) - 1
+	anchor := max(0, current)
+	age := motionMs - l.Lines[anchor].TimeMs
+	// The marker lives in a reserved gutter. A line has exactly the same
+	// breaks and horizontal position before, during and after its cue.
+	gutter := 2
+	if width < 10 {
+		gutter = 0
+	}
+	pages := l.layout(width-2*gutter-2, height)
+	render := func(i int) []string {
+		line := l.Lines[i]
+		text := line.Text
+		if text == "" {
+			text = "♪  ·  ♪"
+		}
+		tint := th.FgDim
+		if i < current {
+			tint = th.FgMuted
+		}
+
+		switch i {
+		case current:
+			tint = blendTint(th.Fg, th.Accent, float64(age)/210)
+		case current + 1:
+			tint = blendTint(th.FgDim, th.Fg, 1-float64(line.TimeMs-motionMs)/650)
+		case current - 1:
+			tint = blendTint(th.Fg, th.FgMuted, float64(age)/420)
+		}
+		style := lipgloss.NewStyle().Foreground(tint).Bold(i == current)
+		lines := make([]string, len(pages.parts[i]))
+		at := 0
+		for j, part := range pages.parts[i] {
+			// LRC word offsets are bytes of the original UTF-8 string.
+			if skip := strings.Index(text[at:], part); skip >= 0 {
+				at += skip
+			}
+			body := style.Render(part)
+			if i == current && len(line.Words) > 0 {
+				body = wordColors(th, line, part, at, positionMs, motionMs)
+			}
+			if i == current && gutter != 0 {
+				if j == 0 {
+					body = style.Render("› ") + body
+				} else {
+					body = "  " + body
+				}
+				if j == len(lines)-1 {
+					body += style.Render(" ‹")
+				} else {
+					body += "  "
+				}
+			}
+			lines[j] = lipgloss.PlaceHorizontal(width, lipgloss.Center, body)
+			at = min(len(text), at+len(part))
+		}
+		return lines
+	}
+	// Only the confirmed cue can turn the page. Word and color animations
+	// may run ahead of the next playback update, but cannot move the text.
+	page := sort.Search(len(pages.first), func(i int) bool { return pages.first[i] > anchor }) - 1
+	start, end := pages.begin[page], pages.first[page+1]
+	rows := make([]string, height)
+	y := 0
+	for i := start; i < end; i++ {
+		y += copy(rows[y:], render(i))
+		if i+1 < end {
+			y += pages.gap
 		}
 	}
-
-	// Pre-render each logical line so we know its visual height (wrapped
-	// lines can occupy 2+ rows). The scroll logic below needs that to
-	// pick a startIdx that keeps the active line vertically centered.
-	rendered := make([]string, len(l.Lines))
-	heights := make([]int, len(l.Lines))
-	for i := range l.Lines {
-		rendered[i] = renderLine(i)
-		heights[i] = lipgloss.Height(rendered[i])
-	}
-
-	// Walk backwards from currentIdx until we've accumulated ~height/2
-	// rows of context above the active line.
-	target := height / 2
-	accumulated := 0
-	startIdx := currentIdx
-	for startIdx > 0 && accumulated+heights[startIdx-1] <= target {
-		startIdx--
-		accumulated += heights[startIdx]
-	}
-
-	// Emit lines until we run out of vertical space. Track visual rows
-	// rather than logical lines so wrapped content doesn't overflow.
-	var out []string
-	total := 0
-	for i := startIdx; i < len(l.Lines) && total < height; i++ {
-		out = append(out, rendered[i])
-		total += heights[i]
-	}
-
-	return strings.Join(out, "\n")
+	return strings.Join(rows, "\n")
 }
 
 func (l Lyrics) viewPlain(th theme.Theme, width, height int) string {

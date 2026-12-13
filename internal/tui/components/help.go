@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/iamteedoh/musicTUI/internal/theme"
 )
 
@@ -37,76 +38,34 @@ type helpGroup struct {
 	hints []Hint
 }
 
-// helpGroups is the single source of truth for user-facing keybindings.
-// Edit here to update both the ? screen and (eventually) any other
-// rendered keybinding reference.
+// The focused action menu handles dispatch. Help also covers global
+// and less common commands, including the typing-mode exceptions.
 var helpGroups = []helpGroup{
-	{
-		"Global",
-		[]Hint{
-			{"Ctrl+C", "quit immediately"},
-			{"q", "quit (not while typing)"},
-			{"Ctrl+L", "log in / open setup wizard"},
-			{"Ctrl+O", "re-enter Spotify Client ID (fix login)"},
-			{"Ctrl+U", "install available update"},
-			{"?", "open this help"},
-			{"Esc", "close help / go back"},
-		},
-	},
-	{
-		"Navigation",
-		[]Hint{
-			{"j / Down", "move down"},
-			{"k / Up", "move up"},
-			{"Enter", "select / play"},
-			{"Esc / h", "go back"},
-			{"Tab", "next panel"},
-			{"Shift+Tab", "previous panel"},
-			{"Left / Right", "switch panels"},
-			{"/", "jump to search"},
-		},
-	},
-	{
-		"Playback",
-		[]Hint{
-			{"Space", "play / pause"},
-			{"n", "next track"},
-			{"p", "previous track"},
-			{"+ / =", "volume up"},
-			{"-", "volume down"},
-			{"s", "toggle shuffle"},
-			{"r", "cycle repeat mode"},
-			{"l", "toggle inline lyrics"},
-		},
-	},
-	{
-		"Liked Songs / Search / Playlists",
-		[]Hint{
-			{"Enter", "play selected track"},
-			{"a", "add track to a playlist"},
-			{"d", "remove track from playlist"},
-			{"m", "move track to another playlist"},
-		},
-	},
-	{
-		"Playlist management (in sidebar)",
-		[]Hint{
-			{"c", "create new playlist"},
-			{"e", "edit playlist name / description"},
-			{"d", "remove from library (unfollow)"},
-			{"Shift+R", "restore unfollowed playlists from last backup"},
-		},
-	},
-	{
-		"Popups / modals",
-		[]Hint{
-			{"Enter", "confirm / submit"},
-			{"Esc", "cancel"},
-			{"Tab", "switch input field"},
-			{"y", "yes (confirm modals)"},
-			{"n", "no (confirm modals)"},
-		},
-	},
+	{"Start here", []Hint{
+		{".", "Actions for this selection"}, {"F3 / Shift+Q", "Queue · press again to go back"}, {"F2", "Playlists"}, {"P", "Plex Music"}, {"? / F1", "Toggle help"}, {"Esc", "Back or cancel"}, {"Shift", "Hold for uppercase shortcuts"}, {"q", "Quit outside text fields"}, {"Ctrl+C", "Quit"},
+	}},
+	{"On a song", []Hint{
+		{"Enter", "Play now and keep upcoming songs"}, {"a", "Add to the end of the queue"}, {"N", "Play next"}, {"A", "Append all loaded songs"}, {"L", "Play list from here, replacing the queue"}, {"S", "Save to a playlist on the same service"},
+	}},
+	{"Queue", []Hint{
+		{"↑ / ↓", "Select without skipping"}, {"Enter", "Play selected entry"}, {"J / K", "Move down / up"}, {"d / Delete", "Remove selected entry"}, {"u", "Undo last removal"}, {"c", "Clear · y stops all, k keeps this song"}, {"Home / End", "First / last entry"}, {"PgUp / PgDn", "Jump ten entries"}, {"Esc / ←", "Return to browsing"},
+	}},
+	{"Playlists", []Hint{
+		{"t", "Switch Plex / Spotify"}, {"Enter", "Open playlist"}, {"Esc", "Return to playlists"}, {"f", "Refresh Plex lists or songs"}, {"S", "Save a song or create a Plex list"}, {"c / e", "Create / edit Spotify playlist"}, {"d", "Remove Spotify playlist or track"}, {"m", "Move Spotify song to another playlist"}, {"R", "Restore Spotify playlist backup"},
+	}},
+	{"Navigate", []Hint{
+		{"←", "Focus tabs from a list"}, {"← / →", "Choose tab, then Enter to open"}, {"→", "Open queue from a list"}, {"↑↓ / j k", "Move selection"}, {"Tab", "Next focus, or search input / results"}, {"Shift+Tab", "Previous focus"}, {"/", "Filter Plex or search Spotify"}, {"Ctrl+U", "Clear text in search or Plex"}, {"b / c", "Plex library / server"}, {"← / →", "Adjust a focused setting"},
+	}},
+	{"Playback", []Hint{
+		{"Space", "Start queue, pause or resume"}, {"n / p", "Next / previous song"}, {"+ / -", "Volume up / down"}, {"s", "Shuffle upcoming songs once"}, {"r", "Repeat all → repeat one → off. Choosing a song ends repeat one."}, {"v", "Toggle listening view"}, {"l", "Show / hide inline lyrics"}, {"Ctrl+R", "Retry missing or untimed lyrics"}, {"[ / ]", "Lyrics later / earlier by 100 ms"}, {"{ / }", "Lyrics later / earlier by one line"}, {"\\", "Reset lyric timing"},
+	}},
+	{"Listening view", []Hint{
+		{"m / M", "Next / previous scene"}, {"1–9 / 0", "Choose a scene"}, {"b", "Mariposa"}, {"f", "Toggle scene only"}, {"Esc", "Return to browser"},
+	}},
+	{"Connections", []Hint{
+		{"Ctrl+L", "Connect Spotify"}, {"Ctrl+O", "Change Spotify client ID"}, {"Ctrl+U", "Install an available app update outside text fields"},
+	}},
+	{"Dialogs", []Hint{{"y / n", "Confirm / decline"}, {"Enter", "Submit input or choose item"}, {"Tab", "Next input field"}, {"Esc", "Cancel"}}},
 }
 
 // View renders the help screen. width is the content area width; height
@@ -115,7 +74,7 @@ func (h Help) View(th theme.Theme, width, height int) string {
 	title := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).
 		Render("Keyboard Reference")
 	hint := lipgloss.NewStyle().Foreground(th.FgMuted).Italic(true).
-		Render("j/k: scroll · Esc: close")
+		Render("↑↓ Scroll   Esc Close")
 
 	groupTitle := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Underline(true)
 	keyStyle := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
@@ -130,8 +89,12 @@ func (h Help) View(th theme.Theme, width, height int) string {
 		lines = append(lines, " "+groupTitle.Render(g.title))
 		for _, kv := range g.hints {
 			key := keyStyle.Width(14).Render(kv.Key)
-			desc := descStyle.Render(kv.Desc)
-			lines = append(lines, "   "+key+"  "+desc)
+			for j, part := range strings.Split(ansi.Wrap(kv.Desc, width-20, ""), "\n") {
+				if j > 0 {
+					key = strings.Repeat(" ", 14)
+				}
+				lines = append(lines, "   "+key+"  "+descStyle.Render(part))
+			}
 		}
 	}
 

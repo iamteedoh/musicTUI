@@ -176,7 +176,7 @@ jobs:
               headers={
                   "Content-Type": "application/json",
                   # Cloudflare blocks Python's default urllib User-Agent (403)
-                  "User-Agent": "teedohlabs-ticket-button/1.0 (+github-actions)",
+                  "User-Agent": "musicTUI-ticket-button/1.0 (+github-actions)",
                   "X-Intake-Signature": "sha256=" + sig,
               },
           )
@@ -205,7 +205,7 @@ jobs:
                       "Authorization": f"Bearer {env['GH_TOKEN']}",
                       "Accept": "application/vnd.github+json",
                       "Content-Type": "application/json",
-                      "User-Agent": "teedohlabs-ticket-button/1.0 (+github-actions)",
+                      "User-Agent": "musicTUI-ticket-button/1.0 (+github-actions)",
                   },
               )
               urllib.request.urlopen(label_req, timeout=30).read()
@@ -314,7 +314,7 @@ jobs:
               headers={
                   "Content-Type": "application/json",
                   # Cloudflare blocks Python's default urllib User-Agent (403)
-                  "User-Agent": "teedohlabs-ticket-button/1.0 (+github-actions)",
+                  "User-Agent": "musicTUI-ticket-button/1.0 (+github-actions)",
                   "X-Intake-Signature": "sha256=" + sig,
               },
           )
@@ -343,7 +343,7 @@ jobs:
                       "Authorization": f"Bearer {env['GH_TOKEN']}",
                       "Accept": "application/vnd.github+json",
                       "Content-Type": "application/json",
-                      "User-Agent": "teedohlabs-ticket-button/1.0 (+github-actions)",
+                      "User-Agent": "musicTUI-ticket-button/1.0 (+github-actions)",
                   },
               )
               urllib.request.urlopen(label_req, timeout=30).read()

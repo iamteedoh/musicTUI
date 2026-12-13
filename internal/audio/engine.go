@@ -15,27 +15,33 @@ import (
 
 // bridgeCommand is sent to the Rust player-bridge via stdin.
 type bridgeCommand struct {
-	Cmd        string `json:"cmd"`
-	Token      string `json:"token,omitempty"`
-	TrackID    string `json:"track_id,omitempty"`
-	PositionMs uint32 `json:"position_ms,omitempty"`
-	Value      uint8  `json:"value,omitempty"`
+	FadeMs     uint32   `json:"fade_ms,omitempty"`
+	Gains      *[10]int `json:"gains,omitempty"`
+	URL        string   `json:"url,omitempty"`
+	Cmd        string   `json:"cmd"`
+	Token      string   `json:"token,omitempty"`
+	TrackID    string   `json:"track_id,omitempty"`
+	PositionMs uint32   `json:"position_ms,omitempty"`
+	Value      uint8    `json:"value,omitempty"`
 }
 
 // bridgeEvent is received from the Rust player-bridge via stderr.
 type bridgeEvent struct {
-	Event         string    `json:"event"`
-	TrackID       string    `json:"track_id,omitempty"`
-	PositionMs    *int64    `json:"position_ms,omitempty"`
-	Message       string    `json:"message,omitempty"`
-	Magnitudes    []float32 `json:"magnitudes,omitempty"`
-	Bass          *float32  `json:"bass,omitempty"`
-	Mids          *float32  `json:"mids,omitempty"`
-	Highs         *float32  `json:"highs,omitempty"`
-	Energy        *float32  `json:"energy,omitempty"`
-	Beat          *bool     `json:"beat,omitempty"`
-	BeatIntensity *float32  `json:"beat_intensity,omitempty"`
-	Bpm           *float32  `json:"bpm,omitempty"`
+	Event         string     `json:"event"`
+	TrackID       string     `json:"track_id,omitempty"`
+	PositionMs    *int64     `json:"position_ms,omitempty"`
+	Message       string     `json:"message,omitempty"`
+	Scope         [][2]int16 `json:"scope,omitempty"`
+	Magnitudes    []float32  `json:"magnitudes,omitempty"`
+	Vocal         Vocal      `json:"vocal"`
+	Percussion    Percussion `json:"percussion"`
+	Bass          *float32   `json:"bass,omitempty"`
+	Mids          *float32   `json:"mids,omitempty"`
+	Highs         *float32   `json:"highs,omitempty"`
+	Energy        *float32   `json:"energy,omitempty"`
+	Beat          *bool      `json:"beat,omitempty"`
+	BeatIntensity *float32   `json:"beat_intensity,omitempty"`
+	Bpm           *float32   `json:"bpm,omitempty"`
 }
 
 // Event is sent from the engine to the TUI.
@@ -48,16 +54,21 @@ type Event struct {
 
 // Engine manages the Rust player-bridge subprocess.
 type Engine struct {
-	bridgePath string
-	token      string
-	cmd        *exec.Cmd
-	stdin      io.WriteCloser
-	events     chan Event
-	positionMs atomic.Int64
-	volume     atomic.Int32
-	playing    atomic.Bool
-	started    bool
-	mu         sync.Mutex
+	// Enable before first playback for vocal and percussion tracking.
+	DesktopAnalysis bool
+	pcm             *os.File
+	gains           [10]int
+	bridgePath      string
+	token           string
+	cmd             *exec.Cmd
+	stdin           io.WriteCloser
+	events          chan Event
+	positionMs      atomic.Int64
+	volume          atomic.Int32
+	playing         atomic.Bool
+	started         bool
+	plex            bool
+	mu              sync.Mutex
 
 	// Debug log — captures stderr lines (librespot logs + non-spectrum JSON
 	// events). Helps diagnose platform-specific audio/auth issues that would
@@ -105,7 +116,7 @@ func (e *Engine) ensureBridge() error {
 	// Open (or re-open) the bridge debug log. Append-mode so we keep
 	// history across restarts within a single TUI session; truncated
 	// on the first open below.
-	if e.logFile == nil {
+	if e.logFile == nil && e.pcm == nil {
 		path := LogPath()
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err == nil {
 			// Truncate on first open so each run starts with a clean slate.
@@ -118,6 +129,12 @@ func (e *Engine) ensureBridge() error {
 	}
 
 	e.cmd = exec.Command(e.bridgePath)
+	if e.DesktopAnalysis {
+		e.cmd.Args = append(e.cmd.Args, "--desktop-analysis")
+	}
+	if e.pcm != nil {
+		e.cmd.ExtraFiles = []*os.File{e.pcm}
+	}
 	setSysProcAttr(e.cmd)
 
 	// Ask librespot for info-level logs so the bridge.log file has enough
@@ -170,6 +187,8 @@ const maxLogBytes = 8 << 20 // 8 MiB
 // misbehaving bridge can't grow the file without bound. Called only from
 // readEvents' goroutine.
 func (e *Engine) writeLog(line string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if e.logFile == nil || e.logCapped {
 		return
 	}
@@ -222,6 +241,9 @@ func (e *Engine) readEvents(r io.Reader, own *exec.Cmd) {
 			// Write available FFT data to SharedSpectrum
 			if e.Spectrum != nil {
 				var data SpectrumData
+				data.Vocal = ev.Vocal
+				data.Percussion = ev.Percussion
+				data.ScopeSize = copy(data.Scope[:], ev.Scope)
 				if len(ev.Magnitudes) > 0 {
 					for i, m := range ev.Magnitudes {
 						if i < NumBins {
@@ -318,21 +340,45 @@ func (e *Engine) sendCmd(cmd bridgeCommand) error {
 // a token refresh) the first write fails on the dead pipe — restart the
 // bridge and retry once instead of surfacing a raw "bridge not running" to
 // the user mid-track-change (MUS-17).
-func (e *Engine) PlayTrack(trackID string) error {
+func (e *Engine) PlayTrack(trackID string) error { return e.PlayTrackAt(trackID, 0) }
+
+func (e *Engine) PlayTrackAt(trackID string, start uint32) error {
+	e.mu.Lock()
+	token := e.token
+	e.mu.Unlock()
+	return e.play(bridgeCommand{Cmd: "play", Token: token, TrackID: trackID, PositionMs: start})
+}
+
+func (e *Engine) PlayPlexAt(url, token string, start uint32) error {
+	return e.MixPlexAt(url, token, start, 0)
+}
+
+func (e *Engine) MixPlexAt(url, token string, start, fade uint32) error {
+	return e.play(bridgeCommand{Cmd: "plex", URL: url, Token: token, PositionMs: start, FadeMs: fade})
+}
+
+// PlayPCM starts a dedicated, single-use desktop bridge with no service tokens.
+func (e *Engine) PlayPCM(pipe *os.File, start uint32) error {
+	e.pcm = pipe
+	return e.play(bridgeCommand{Cmd: "pcm", PositionMs: start})
+}
+
+func (e *Engine) play(cmd bridgeCommand) error {
+	cmd.Value = uint8(e.Volume())
+	e.Spectrum.Write(SpectrumData{})
 	var err error
 	for attempt := 0; attempt < 2; attempt++ {
 		e.mu.Lock()
+		e.plex = cmd.Cmd == "plex"
+		gains := e.gains
+		cmd.Gains = &gains
 		err = e.ensureBridge()
 		e.mu.Unlock()
 		if err != nil {
 			return err
 		}
 
-		err = e.sendCmd(bridgeCommand{
-			Cmd:     "play",
-			Token:   e.token,
-			TrackID: trackID,
-		})
+		err = e.sendCmd(cmd)
 		if err == nil {
 			return nil
 		}
@@ -354,6 +400,17 @@ func (e *Engine) Stop() error {
 
 func (e *Engine) Seek(positionMs uint32) error {
 	return e.sendCmd(bridgeCommand{Cmd: "seek", PositionMs: positionMs})
+}
+
+func (e *Engine) SetEQ(gains [10]int) error {
+	e.mu.Lock()
+	e.gains = gains
+	started := e.started
+	e.mu.Unlock()
+	if !started {
+		return nil
+	}
+	return e.sendCmd(bridgeCommand{Cmd: "eq", Gains: &gains})
 }
 
 func (e *Engine) SetVolume(vol int) error {
@@ -382,6 +439,9 @@ func (e *Engine) SetToken(token string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.token = token
+	if e.plex {
+		return
+	}
 	if e.cmd != nil && e.cmd.Process != nil {
 		_ = e.cmd.Process.Kill()
 	}

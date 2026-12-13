@@ -12,6 +12,7 @@ const (
 	ViewSettings
 	ViewHelp
 	ViewImport
+	ViewPlex
 )
 
 type SidebarItem struct {
@@ -22,6 +23,7 @@ type SidebarItem struct {
 
 var SidebarItems = []SidebarItem{
 	{ViewHome, "⌂ ", "Home"},
+	{ViewPlex, "◇ ", "Plex Music"},
 	// Labeled with Spotify's own language: this view is the user's saved
 	// tracks (GET /me/tracks), which spotify.com presents as "Liked Songs".
 	// Users hunting for that "playlist" look here — it is not a playlist in

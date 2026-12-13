@@ -25,6 +25,12 @@ pub struct DigitalRain {
 }
 
 
+impl Default for DigitalRain {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl DigitalRain {
     pub fn new() -> Self {
         Self {
@@ -67,7 +73,7 @@ impl Visualizer for DigitalRain {
         let attack = (dt * 55.0).min(1.0) as f32;
         let release = (dt * 15.0).min(1.0) as f32;
 
-        for band in 0..NUM_FREQ_BANDS {
+        for (band, level) in self.band_levels.iter_mut().enumerate() {
             let start = band * num_bins / NUM_FREQ_BANDS;
             let end = ((band + 1) * num_bins / NUM_FREQ_BANDS).min(num_bins);
             let target = if end > start {
@@ -75,8 +81,8 @@ impl Visualizer for DigitalRain {
             } else {
                 0.0
             };
-            let rate = if target > self.band_levels[band] { attack } else { release };
-            self.band_levels[band] += (target - self.band_levels[band]) * rate;
+            let rate = if target > *level { attack } else { release };
+            *level += (target - *level) * rate;
         }
 
         // Spawn drops per frequency band — columns map to bands
@@ -117,7 +123,7 @@ impl Visualizer for DigitalRain {
         }
 
         for (drop, (should_mutate, idx_rand, new_char)) in
-            self.drops.iter_mut().zip(mutations.into_iter())
+            self.drops.iter_mut().zip(mutations)
         {
             let band_energy = self.band_levels[drop.freq_band.min(NUM_FREQ_BANDS - 1)] as f64;
             drop.speed *= 1.0 + band_energy * 0.01;

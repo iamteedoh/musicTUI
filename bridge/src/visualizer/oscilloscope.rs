@@ -13,6 +13,12 @@ pub struct Oscilloscope {
     prev_samples: Vec<f32>,
 }
 
+impl Default for Oscilloscope {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Oscilloscope {
     pub fn new() -> Self {
         Self {

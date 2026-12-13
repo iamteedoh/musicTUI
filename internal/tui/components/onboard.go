@@ -124,13 +124,21 @@ func (o Onboard) ClientID() string {
 // ─────────────────────────── Rendering ───────────────────────────
 
 func (o Onboard) View(th theme.Theme, width, height int) string {
+	if o.Step == 0 {
+		accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
+		bright := lipgloss.NewStyle().Foreground(th.Fg).Bold(true)
+		dim := lipgloss.NewStyle().Foreground(th.FgDim)
+		logo := SpectrumMark(th)
+		rows := []string{logo, "", bright.Render("musicTUI"), dim.Render("Choose your music source"), "",
+			accent.Render(" Enter  ") + bright.Render("Spotify Premium"),
+			accent.Render("     P  ") + bright.Render("Plex Music     "), "", dim.Render("Esc  Explore the player")}
+		return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, lipgloss.NewStyle().Align(lipgloss.Center).Width(min(width, 58)).Render(strings.Join(rows, "\n")))
+	}
 	title := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).
 		Render("Welcome to musicTUI — Spotify Setup")
 
 	var body string
 	switch o.Step {
-	case 0:
-		body = o.viewWelcome(th)
 	case 1:
 		body = o.viewOpenDashboard(th)
 	case 2:
@@ -145,7 +153,7 @@ func (o Onboard) View(th theme.Theme, width, height int) string {
 	footer := o.footer(th)
 
 	content := title + "\n" +
-		lipgloss.NewStyle().Foreground(th.Border).Render(strings.Repeat("─", 60)) + "\n\n" +
+		"\n" +
 		body + "\n\n" +
 		dots + "\n" +
 		footer
@@ -155,8 +163,6 @@ func (o Onboard) View(th theme.Theme, width, height int) string {
 	}
 
 	boxed := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(th.Accent).
 		Padding(1, 2).
 		Width(66).
 		Render(content)
@@ -200,18 +206,6 @@ func (o Onboard) footer(th theme.Theme) string {
 		Render(strings.Join(hints, sep))
 }
 
-func (o Onboard) viewWelcome(th theme.Theme) string {
-	body := lipgloss.NewStyle().Foreground(th.Fg).Width(60)
-	muted := lipgloss.NewStyle().Foreground(th.FgMuted).Width(60)
-	var b strings.Builder
-	b.WriteString(body.Render("musicTUI streams your own Spotify account. Before we connect, Spotify requires a free one-time setup that takes about 3 minutes."))
-	b.WriteString("\n\n")
-	b.WriteString(body.Render("We'll walk you through it right here — no need to leave this terminal."))
-	b.WriteString("\n\n")
-	b.WriteString(muted.Render("You'll need: a Spotify account (Free or Premium) and a web browser."))
-	return b.String()
-}
-
 func (o Onboard) viewOpenDashboard(th theme.Theme) string {
 	body := lipgloss.NewStyle().Foreground(th.Fg).Width(60)
 	accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
@@ -252,8 +246,6 @@ func (o Onboard) viewAddUser(th theme.Theme) string {
 	// this is the #1 onboarding trap and skipping it silently breaks
 	// most features later.
 	warnBox := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(th.Warning).
 		Padding(0, 1).
 		Width(58).
 		Render(
@@ -299,8 +291,6 @@ func (o Onboard) viewPasteClientID(th theme.Theme) string {
 	}
 	field := lipgloss.NewStyle().
 		Foreground(th.Fg).
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(th.Accent).
 		Width(58).
 		Padding(0, 1).
 		Render(display)

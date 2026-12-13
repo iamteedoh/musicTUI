@@ -10,6 +10,12 @@ pub struct Waveform {
     samples: Vec<f32>,
 }
 
+impl Default for Waveform {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Waveform {
     pub fn new() -> Self {
         Self {

@@ -33,6 +33,12 @@ var settingItems = []settingItem{
 		}
 		return "Off"
 	}},
+	{"equalizer", "Equalizer", func(c config.Config, _ theme.Theme) string {
+		if c.Bypass {
+			return "Bypassed"
+		}
+		return c.Equalizer.Name()
+	}},
 }
 
 type Settings struct {

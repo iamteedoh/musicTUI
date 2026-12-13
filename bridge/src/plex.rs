@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// ## Author: iamteedoh
+// ## Name of Program: musicTUI Plex player
+// ## Date Created: 2026-12-12
+// ## Description: Stream authenticated audio parts into the shared monitor.
+
+use crate::sink::{output, Clock, Frame, RATE};
+use crate::SpectrumData;
+use reqwest::{
+    blocking::{Client, Response},
+    redirect::Policy,
+    StatusCode,
+};
+use ringbuf::{traits::*, HeapProd};
+use rodio::{
+    conversions::{ChannelCountConverter, SampleRateConverter},
+    Decoder, OutputStream, Source,
+};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::atomic::AtomicBool;
+use std::sync::{atomic::Ordering::Relaxed, mpsc, Arc, RwLock};
+use std::time::{Duration, Instant};
+
+// A seekable, bounded-memory stream for containers with indexes at EOF.
+// Never print an HTTP error, credential, or user-supplied server address.
+struct Part {
+    client: Client,
+    url: String,
+    token: String,
+    response: Response,
+    pos: u64,
+    size: Option<u64>,
+    interrupted: Arc<AtomicBool>,
+}
+
+impl Part {
+    fn open(url: String, token: String) -> Result<Self, &'static str> {
+        let client = Client::builder()
+            .redirect(Policy::none())
+            .timeout(Duration::from_secs(20))
+            .build()
+            .map_err(|_| "Cannot initialize Plex connection")?;
+        let response = client
+            .get(&url)
+            .header("X-Plex-Token", &token)
+            .send()
+            .map_err(|_| "Cannot reach Plex server")?;
+        if response.status() != StatusCode::OK {
+            return Err("Plex refused playback. Check the token and library access.");
+        }
+        let size = response.content_length();
+        Ok(Self {
+            client,
+            url,
+            token,
+            response,
+            pos: 0,
+            size,
+            interrupted: Arc::default(),
+        })
+    }
+}
+
+impl Read for Part {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self
+            .response
+            .read(buf)
+            .inspect_err(|_| self.interrupted.store(true, Relaxed))?;
+        if n == 0 && !buf.is_empty() && self.size.is_some_and(|size| self.pos < size) {
+            self.interrupted.store(true, Relaxed);
+        }
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for Part {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        let pos = match from {
+            SeekFrom::Start(p) => Some(p),
+            SeekFrom::Current(d) => self.pos.checked_add_signed(d),
+            SeekFrom::End(d) => self.size.and_then(|s| s.checked_add_signed(d)),
+        }
+        .ok_or(io::ErrorKind::InvalidInput)?;
+        if pos != self.pos {
+            let resp = self
+                .client
+                .get(&self.url)
+                .header("X-Plex-Token", &self.token)
+                .header("Range", format!("bytes={pos}-"))
+                .send()
+                .map_err(|_| io::ErrorKind::ConnectionAborted)?;
+            if resp.status() != StatusCode::PARTIAL_CONTENT
+                && !(pos == 0 && resp.status() == StatusCode::OK)
+            {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            self.response = resp;
+            self.pos = pos;
+        }
+        Ok(pos)
+    }
+}
+
+fn open_source(
+    url: String,
+    token: String,
+) -> Result<(Decoder<Part>, Arc<AtomicBool>), &'static str> {
+    let part = Part::open(url, token)?;
+    let interrupted = part.interrupted.clone();
+    let mut builder = Decoder::builder();
+    if let Some(size) = part.size {
+        builder = builder.with_byte_len(size);
+    }
+    if let Some((_, ext)) = part.url.rsplit_once('.') {
+        builder = builder.with_hint(ext);
+    }
+    let source = builder
+        .with_data(part)
+        .build()
+        .map_err(|_| "Cannot decode this Plex audio format")?;
+    Ok((source, interrupted))
+}
+
+fn decode(
+    url: String,
+    token: String,
+    mut tx: HeapProd<Frame>,
+    start_ms: u32,
+) -> Result<u64, &'static str> {
+    let (mut source, mut interrupted) = open_source(url.clone(), token.clone())?;
+    if start_ms > 0
+        && source
+            .try_seek(Duration::from_millis(start_ms.into()))
+            .is_err()
+    {
+        // Some containers cannot seek or the server lacks range support.
+        // Reopen at zero and skip on the decoder thread, never on output.
+        (source, interrupted) = open_source(url, token)?;
+        let frames = u64::from(source.sample_rate()) * u64::from(start_ms) / 1000;
+        let mut samples = frames * u64::from(source.channels());
+        while samples > 0 {
+            if !tx.read_is_held() {
+                return Ok(0);
+            }
+            let n = samples.min(4096);
+            if source.nth(n as usize - 1).is_none() {
+                return Err("Saved position is beyond the end of the song");
+            }
+            samples -= n;
+        }
+    }
+    // A Vorbis setup packet may have zero samples. UniformSourceIterator
+    // treats that first span as EOF. Convert the whole track continuously
+    // to retain resampler phase across decoder packet boundaries.
+    let (rate, channels) = (source.sample_rate(), source.channels());
+    let converted = SampleRateConverter::new(source, rate, RATE, channels);
+    let mut pcm = ChannelCountConverter::new(converted, channels, 2);
+    let mut total = 0;
+    let mut chunk = [[0.; 2]; 1024];
+    while tx.read_is_held() {
+        let mut count = 0;
+        for frame in &mut chunk {
+            let (Some(l), Some(r)) = (pcm.next(), pcm.next()) else {
+                break;
+            };
+            *frame = [l, r];
+            count += 1;
+        }
+        if count == 0 {
+            break;
+        }
+        let mut left = &chunk[..count];
+        while !left.is_empty() {
+            if !tx.read_is_held() {
+                return Ok(total);
+            }
+            left = &left[tx.push_slice(left)..];
+            if !left.is_empty() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        total += count as u64;
+    }
+    if interrupted.load(Relaxed) {
+        return Err("Plex stream interrupted. Check the connection.");
+    }
+    if total == 0 {
+        return Err("Plex sent no playable audio");
+    }
+    Ok(total)
+}
+
+pub enum Input {
+    Plex(String, String),
+    Pcm,
+}
+
+// The desktop supervises the network reader and FFmpeg. Only decoded
+// stereo samples reach this dedicated bridge via an inherited pipe.
+fn read_pcm(mut tx: HeapProd<Frame>) -> Result<u64, &'static str> {
+    let mut input = std::io::BufReader::new(
+        std::fs::File::open("/dev/fd/3").map_err(|_| "Audio pipe unavailable")?,
+    );
+    let mut total = 0;
+    let mut bytes = [0; 8];
+    let mut chunk = [[0.; 2]; 512];
+    while tx.read_is_held() {
+        let mut n = 0;
+        for frame in &mut chunk {
+            if input.read_exact(&mut bytes).is_err() {
+                break;
+            }
+            *frame = [
+                f32::from_le_bytes(bytes[..4].try_into().unwrap()),
+                f32::from_le_bytes(bytes[4..].try_into().unwrap()),
+            ];
+            n += 1;
+        }
+        if n == 0 {
+            break;
+        }
+        let mut left = &chunk[..n];
+        while !left.is_empty() && tx.read_is_held() {
+            left = &left[tx.push_slice(left)..];
+            if !left.is_empty() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        total += n as u64;
+    }
+    if total == 0 {
+        Err("No playable audio received")
+    } else {
+        Ok(total)
+    }
+}
+
+pub struct PlexPlayer {
+    device: OutputStream,
+    pub clock: Arc<Clock>,
+    finished: mpsc::Receiver<Result<u64, &'static str>>,
+    total: Option<u64>,
+    reported_playing: bool,
+    start_ms: u32,
+    last_ms: u32,
+    drained: Option<Instant>,
+}
+
+impl PlexPlayer {
+    pub fn start(
+        source: Input,
+        volume: u8,
+        start_ms: u32,
+        spectrum: Arc<RwLock<SpectrumData>>,
+        previous: Option<Self>,
+        fade_ms: u32,
+    ) -> Result<Self, &'static str> {
+        let previous = previous.filter(|_| fade_ms > 0);
+        let clock = Arc::new(Clock {
+            fade_frames: if previous.is_some() {
+                u64::from(fade_ms.min(12000)) * u64::from(RATE) / 1000
+            } else {
+                0
+            },
+            ..Default::default()
+        });
+        clock.volume.store(volume.min(100) as u32, Relaxed);
+        let (device, tx) = if let Some(prev) = previous {
+            let tx = crate::sink::attach(&prev.device, spectrum, clock.clone(), RATE as usize);
+            let _ = prev.clock.successor.set(clock.clone());
+            (prev.device, tx)
+        } else {
+            output(spectrum, clock.clone(), RATE as usize)
+                .map_err(|_| "Cannot open audio output")?
+        };
+        let (done, finished) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = match source {
+                Input::Plex(url, token) => decode(url, token, tx, start_ms),
+                Input::Pcm => read_pcm(tx),
+            };
+            let _ = done.send(result);
+        });
+        Ok(Self {
+            device,
+            clock,
+            finished,
+            total: None,
+            reported_playing: false,
+            start_ms,
+            last_ms: start_ms,
+            drained: None,
+        })
+    }
+
+    pub fn poll(&mut self) -> Result<Option<(&'static str, u32)>, &'static str> {
+        if self.total.is_none() {
+            match self.finished.try_recv() {
+                Ok(result) => self.total = Some(result?),
+                Err(mpsc::TryRecvError::Disconnected) => return Err("Plex decoder stopped"),
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        let frames = self.clock.frames.load(Relaxed);
+        let ms = self
+            .start_ms
+            .saturating_add((frames * 1000 / RATE as u64) as u32);
+        let playing = !self.clock.paused.load(Relaxed);
+        // The callback finishes before the final device buffer is heard.
+        // Keep the stream alive long enough for that buffer to play out.
+        let event = if self.total == Some(frames)
+            && self.drained.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(80)
+        {
+            "end_of_track"
+        } else if frames > 0 && playing != self.reported_playing {
+            self.reported_playing = playing;
+            if playing {
+                "playing"
+            } else {
+                "paused"
+            }
+        } else if playing && ms >= self.last_ms + 80 {
+            "position"
+        } else {
+            return Ok(None);
+        };
+        self.last_ms = ms;
+        Ok(Some((event, ms)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ringbuf::HeapRb;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn decode_authenticated_mono_wav_to_stereo_without_a_device() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "http://{}/library/parts/4/test.wav",
+            server.local_addr().unwrap()
+        );
+        let handle = std::thread::spawn(move || {
+            let (mut socket, _) = server.accept().unwrap();
+            let headers: Vec<_> = BufReader::new(&socket)
+                .lines()
+                .map(Result::unwrap)
+                .take_while(|s| !s.is_empty())
+                .collect();
+            assert!(headers[0].starts_with("GET /library/parts/4/test.wav HTTP/"));
+            assert!(headers
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case("x-plex-token: fixture")));
+            let mut wav = b"RIFF".to_vec();
+            wav.extend(2084u32.to_le_bytes());
+            wav.extend(b"WAVEfmt ");
+            wav.extend(16u32.to_le_bytes());
+            wav.extend([1, 0, 1, 0]);
+            wav.extend(RATE.to_le_bytes());
+            wav.extend((2 * RATE).to_le_bytes());
+            wav.extend([2, 0, 16, 0]);
+            wav.extend(b"data");
+            wav.extend(2048u32.to_le_bytes());
+            wav.extend([0, 64].repeat(1024));
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                wav.len()
+            )
+            .unwrap();
+            socket.write_all(&wav).unwrap();
+        });
+        let (tx, mut rx) = HeapRb::new(2048).split();
+        assert_eq!(decode(url, "fixture".into(), tx, 0), Ok(1024));
+        assert_eq!(rx.try_pop(), Some([0.5, 0.5]));
+        handle.join().unwrap();
+    }
+}

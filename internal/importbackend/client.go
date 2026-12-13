@@ -215,3 +215,13 @@ func openBrowser(url string) error {
 	}
 	return cmd.Start()
 }
+
+// YouTubePlaylists reuses the import profile's read-only grant. Browsing
+// playlists must never start the import or contact Spotify.
+func (c *Client) YouTubePlaylists(ctx context.Context) ([]youtube.Playlist, error) {
+	token, err := c.store.Load("youtube")
+	if err != nil || token == nil {
+		return nil, err
+	}
+	return youtube.NewClient(c.gmgr.AccessToken).ListPlaylists(ctx)
+}

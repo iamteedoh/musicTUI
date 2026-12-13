@@ -55,6 +55,14 @@ jobs:
       - name: Test (Go)
         run: go test ./...
 
+      - name: Build and test optional musicGUI
+        run: |
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
+          make gui test-gui
+          dist/musicGUI --version
+          for script in desktop/ui/*.js; do node --check "$script"; done
+          node --test desktop/*.test.cjs
+
       - name: Test (Rust bridge)
         working-directory: bridge
         run: cargo test

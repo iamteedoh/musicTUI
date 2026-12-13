@@ -5,6 +5,7 @@ import (
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -79,24 +80,59 @@ type ArtworkResult struct {
 
 func NewArtwork() Artwork { return Artwork{} }
 
-func (a *Artwork) LoadURL(url string) {
-	if url == "" {
-		return
-	}
+// LoadURL returns whether a download is needed for this cover.
+func (a *Artwork) LoadURL(url string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if url == a.imageURL && a.img != nil {
-		return
+	if url == a.imageURL && (a.img != nil || a.loading) {
+		return false
 	}
 	a.imageURL = url
-	a.loading = true
+	a.loading = url != ""
+	a.wantURL = ""
 	a.err = ""
 	a.img = nil
+	return a.loading
 }
 
-func (a *Artwork) SetError(err string) {
+// Sleeve uses the terminal's graphics protocol at both presentation sizes.
+// A tiny character approximation of a photograph is illegible. Keep the
+// listening header typographic when native graphics aren't available.
+func (a *Artwork) Sleeve(th theme.Theme, width, height int, compact bool) string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.clearSixelDraw()
+	a.wantURL = ""
+	if a.img != nil {
+		switch a.style {
+		case StyleKitty:
+			return a.renderPlaceholders(width, height)
+		case StyleSixel:
+			if a.cellW > 0 && a.cellH > 0 {
+				return a.renderSixel(width, height)
+			}
+		case StyleITerm2:
+			return a.renderITerm2(width, height)
+		}
+		if !compact && height >= 9 {
+			if a.style == StyleBraille {
+				return a.renderBraille(width, height)
+			}
+			return a.renderBlocks(width, height)
+		}
+	}
+	if compact {
+		return ""
+	}
+	return record(th, width, height)
+}
+
+func (a *Artwork) SetError(url, err string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.imageURL != url {
+		return
+	}
 	a.err = err
 	a.loading = false
 }
@@ -156,6 +192,14 @@ func (a *Artwork) Origin() (col, row int) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return a.originCol, a.originRow
+}
+
+// NativeGraphics is independent of whether the cover has finished
+// loading so a late image never shifts the spectrum.
+func (a *Artwork) NativeGraphics() bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.style == StyleKitty || a.style == StyleITerm2 || (a.style == StyleSixel && a.cellW > 0 && a.cellH > 0)
 }
 
 // UsesSixel reports whether the cover is painted as a sixel image, whose pixels
@@ -312,7 +356,7 @@ func (a *Artwork) View(th theme.Theme, width, height int) string {
 		return cText(lipgloss.NewStyle().Foreground(th.Error).Render(a.err), width, height)
 	}
 	if a.img == nil {
-		return cText(lipgloss.NewStyle().Foreground(th.Accent).Render("♫"), width, height)
+		return record(th, width, height)
 	}
 
 	// Reserve bottom 3 lines for album info
@@ -344,14 +388,8 @@ func (a *Artwork) View(th theme.Theme, width, height int) string {
 	accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
 	dim := lipgloss.NewStyle().Foreground(th.FgDim)
 
-	album := a.albumName
-	if len(album) > maxW {
-		album = album[:maxW-1] + "…"
-	}
-	artist := a.artist
-	if len(artist) > maxW {
-		artist = artist[:maxW-1] + "…"
-	}
+	album := truncate(a.albumName, maxW)
+	artist := truncate(a.artist, maxW)
 
 	info := centerLn(accent.Render(album), width) + "\n" + centerLn(dim.Render(artist), width)
 
@@ -923,4 +961,56 @@ func boxScale(img image.Image, dstW, dstH int) [][]rgbColor {
 		}
 	}
 	return out
+}
+
+// A small pressed record fills a missing sleeve. The rings compensate
+// for the roughly 2:1 aspect ratio of terminal cells.
+// Sample a pair of points per character. Opposed reflections brighten
+// the spiral grooves and a separate dye gradient colors the paper label.
+func record(th theme.Theme, width, height int) string {
+	n := min(height, (width-2)/2)
+	if n < 3 {
+		return cText("♫", width, height)
+	}
+	sample := func(x, y float64) lipgloss.Color {
+		r := math.Hypot(x, y)
+		if r > 1 {
+			return ""
+		}
+		if r < .078 {
+			return th.BaseBg
+		}
+		if r < .34 {
+			return blendTint(th.AccentDim, th.Success, .52+1.2*y-.45*x)
+		}
+		if r > .96 || (r > .36 && r < .385) {
+			return th.FgMuted
+		}
+		angle := math.Atan2(y, x)
+		light := math.Pow(math.Cos(angle+.86), 12)
+		t := .19 + .53*light + .082*math.Cos(3.2*r*float64(n)+angle)
+		return blendTint(th.BaseBg, th.Accent, t)
+	}
+	rows := make([]string, n)
+	for y := range rows {
+		var line strings.Builder
+		line.WriteString(strings.Repeat(" ", (width-n*2)/2))
+		for x := range 2 * n {
+			dx, dy := (float64(x-n)+.5)/float64(n), (float64(2*y-n)+.5)/float64(n)
+			top, bottom := sample(dx, dy), sample(dx, dy+1/float64(n))
+			pen := lipgloss.NewStyle()
+			switch {
+			case top == "" && bottom == "":
+				line.WriteByte(' ')
+			case top == "":
+				line.WriteString(pen.Foreground(bottom).Render("▄"))
+			case bottom == "":
+				line.WriteString(pen.Foreground(top).Render("▀"))
+			default:
+				line.WriteString(pen.Foreground(top).Background(bottom).Render("▀"))
+			}
+		}
+		rows[y] = line.String()
+	}
+	return lipgloss.PlaceVertical(height, lipgloss.Center, strings.Join(rows, "\n"))
 }

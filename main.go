@@ -64,36 +64,49 @@ func extractEmbeddedBridge() string {
 		return ""
 	}
 
-	// Cache in ~/.cache/musicTUI/bin/
+	// A second player can still be running the previous engine. Version
+	// the path so both instances can start or restart their own binary.
 	cacheDir, err := os.UserCacheDir()
 	if err != nil {
 		return ""
 	}
-	binDir := filepath.Join(cacheDir, "musicTUI", "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
+	return cacheBridge(filepath.Join(cacheDir, "musicTUI", "bin"), name, data)
+}
+
+func cacheBridge(root, name string, data []byte) string {
+	digest := sha256.Sum256(data)
+	dir := filepath.Join(root, fmt.Sprintf("%x", digest[:12]))
+	if os.MkdirAll(dir, 0700) != nil {
 		return ""
 	}
-
-	dest := filepath.Join(binDir, name)
-
-	// Only write if the file doesn't exist or the hash changed (new version)
-	hash := fmt.Sprintf("%x", sha256.Sum256(data))
-	hashFile := dest + ".sha256"
-	if existing, err := os.ReadFile(hashFile); err == nil && string(existing) == hash {
-		// Same version already extracted
-		if _, err := os.Stat(dest); err == nil {
-			return dest
-		}
+	dest := filepath.Join(dir, name)
+	ready := func() bool {
+		info, err := os.Stat(dest)
+		return err == nil && info.Mode().IsRegular() && info.Size() == int64(len(data))
 	}
-
-	if err := os.WriteFile(dest, data, 0o755); err != nil {
+	if ready() {
+		return dest
+	}
+	tmp, err := os.CreateTemp(dir, ".extract-*")
+	if err != nil {
 		return ""
 	}
-	_ = os.WriteFile(hashFile, []byte(hash), 0o644)
+	defer os.Remove(tmp.Name())
+	_, writeErr := tmp.Write(data)
+	if tmp.Close() != nil || writeErr != nil || os.Chmod(tmp.Name(), 0700) != nil {
+		return ""
+	}
+	if os.Rename(tmp.Name(), dest) != nil && !ready() {
+		return ""
+	}
 	return dest
 }
 
 func usage() {
+	if playerName == "musicGUI" {
+		fmt.Println("musicGUI [--config-dir DIR] [--version]")
+		return
+	}
 	fmt.Println("musicTUI — a terminal music player for Spotify")
 	fmt.Println("\nUsage:")
 	fmt.Println("  musicTUI                   Launch the player")
@@ -293,7 +306,7 @@ func parseArgs(args []string) (run bool) {
 		// `--version` lets a user confirm which build they're running (MUS-20);
 		// the same string is shown in the player's title bar.
 		case arg == "--version", arg == "-v", arg == "version":
-			fmt.Printf("musicTUI %s\n", Version)
+			fmt.Printf("%s %s\n", playerName, Version)
 			return false
 
 		case arg == "--help", arg == "-h":
@@ -350,6 +363,9 @@ func parseArgs(args []string) (run bool) {
 	return true
 }
 
+var launchPlayer = runTerminal
+var playerName = "musicTUI"
+
 func main() {
 	if !parseArgs(os.Args[1:]) {
 		return
@@ -362,6 +378,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "Warning: player-bridge not found. Audio playback disabled.")
 	}
 
+	launchPlayer(cfg, bridgePath)
+}
+
+func runTerminal(cfg config.Config, bridgePath string) {
 	app := tui.NewApp(cfg, bridgePath, Version)
 
 	// One writer for both the renderer and the out-of-band graphics payloads,
@@ -371,7 +391,13 @@ func main() {
 	app.SetOutput(out)
 
 	p := tea.NewProgram(app, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithOutput(out))
-	if _, err := p.Run(); err != nil {
+	final, err := p.Run()
+	if player, ok := final.(tui.App); ok {
+		if saveErr := player.SaveSession(); saveErr != nil {
+			fmt.Fprintln(os.Stderr, "Could not save listening position:", saveErr)
+		}
+	}
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}

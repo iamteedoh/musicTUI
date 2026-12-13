@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -25,6 +24,7 @@ import (
 	"github.com/iamteedoh/musicTUI/internal/importcore/oauth"
 	"github.com/iamteedoh/musicTUI/internal/model"
 	"github.com/iamteedoh/musicTUI/internal/mpris"
+	"github.com/iamteedoh/musicTUI/internal/plex"
 	sp "github.com/iamteedoh/musicTUI/internal/spotify"
 	"github.com/iamteedoh/musicTUI/internal/termcap"
 	"github.com/iamteedoh/musicTUI/internal/theme"
@@ -33,32 +33,52 @@ import (
 )
 
 type App struct {
-	config config.Config
-	theme  theme.Theme
+	desktop                                      bool
+	mixFade, nextFade                            uint32
+	edit                                         queueEdit
+	pls                                          plexPlaylists
+	actions                                      []components.Hint
+	actionIndex                                  int
+	noticeText                                   string
+	noticeUntil                                  time.Time
+	saved                                        bookmark
+	checkpoint                                   *[32]byte
+	resumePending, plexRestored, spotifyRestored bool
+	pendingPlaylist, pendingSong, pendingLiked   string
+	previewURL, previewTarget                    string
+	previewAt                                    time.Time
+	plex                                         plexBrowser
+	queuePlex                                    *plex.Client
+	queueCursor                                  int
+	immersive                                    bool
+	sceneOnly                                    bool
+	sceneChosen                                  bool
+	positionAt                                   time.Time
+	audioListening                               bool
+	config                                       config.Config
+	theme                                        theme.Theme
 	// termBg is the terminal's own background color ("#rrggbb") from the
 	// startup probe, empty when it didn't answer. Kept so switching the
 	// Theme setting back to Auto can re-resolve against the real background
 	// without another probe round-trip.
-	termBg               string
-	width                int
-	height               int
-	focus                model.FocusMode
-	view                 model.View
-	showLyrics           bool // toggle inline lyrics in center panel (default: true)
-	sidebarPlaylistFocus bool // true when sidebar focus is on the playlist section
-	cleanupPromptShown   bool // true once the duplicate/empty cleanup prompt has been offered this session
-	modal                components.Modal
-	onboard              components.Onboard
-	help                 components.Help
-	prevView             model.View // view to return to when ? help is closed
-	sidebar              components.Sidebar
-	home                 components.Home
-	library              components.Library
-	search               components.Search
-	playlist             components.Playlists
-	playing              components.NowPlaying
-	viz                  *components.MiniVisualizer
-	lyrics               components.Lyrics
+	termBg             string
+	width              int
+	height             int
+	focus              model.FocusMode
+	view               model.View
+	showLyrics         bool // toggle inline lyrics in center panel (default: true)
+	cleanupPromptShown bool // true once the duplicate/empty cleanup prompt has been offered this session
+	modal              components.Modal
+	onboard            components.Onboard
+	help               components.Help
+	prevView           model.View // view to return to when ? help is closed
+	sidebar            components.Sidebar
+	home               components.Home
+	library            components.Library
+	search             components.Search
+	playlist           components.Playlists
+	viz                *components.MiniVisualizer
+	lyrics             components.Lyrics
 	// Pointer (like viz): Artwork holds a mutex and, in hi-res mode, mutates
 	// its kitty-graphics bookkeeping during View — state that must survive
 	// Bubble Tea's per-frame copies of App.
@@ -120,13 +140,16 @@ type App struct {
 }
 
 func NewApp(cfg config.Config, bridgePath string, version string) App {
+	return newPlayer(cfg, bridgePath, version, termcap.Detect())
+}
+
+func newPlayer(cfg config.Config, bridgePath, version string, caps termcap.Caps) App {
 	// One probe answers everything we need from the terminal: kitty graphics,
 	// sixel graphics, the pixel size of a cell (which sixel needs in order to
 	// land on cell boundaries), and the background color that auto-theming
 	// matches a palette against (MUS-32). The probe no-ops on a non-TTY, so
 	// tests and piped runs stay side-effect-free.
-	caps := termcap.Detect()
-	th := theme.Resolve(cfg.Theme, caps.Bg)
+	th := theme.ForTerminal(cfg.Theme, caps.Bg)
 	app := App{
 		config:      cfg,
 		theme:       th,
@@ -141,7 +164,6 @@ func NewApp(cfg config.Config, bridgePath string, version string) App {
 		library:     components.NewLibrary(),
 		search:      components.NewSearch(),
 		playlist:    components.NewPlaylists(),
-		playing:     components.NewNowPlaying(),
 		viz:         components.NewMiniVisualizer(),
 		cache:       &viewCache{},
 		lyrics:      components.NewLyrics(),
@@ -162,15 +184,24 @@ func NewApp(cfg config.Config, bridgePath string, version string) App {
 	// MUS-20), except iTerm2, which answers the kitty query without
 	// rendering placeholders and is identified by name instead (MUS-30).
 	// Terminals that answer nothing get character art.
+	app.viz.Background = caps.Bg
 	art := components.NewArtwork()
 	app.artwork = &art
 	app.artwork.SetStyle(components.DetectArtworkStyle(caps.Kitty, caps.Sixel))
 	app.artwork.SetCellSize(caps.CellW, caps.CellH)
+	app.plex.profile = plex.Load()
+	app.plex.server = app.plex.profile.Server
+	app.pls.selected = app.plex.server != "" && cfg.Spotify.ClientID == ""
+	if app.plex.server != "" && cfg.Spotify.ClientID == "" {
+		app.openPlex()
+	}
 	if cfg.Spotify.ClientID != "" {
 		app.auth = sp.NewAuth(cfg.Spotify.ClientID)
 	} else {
 		// First launch with no credentials — walk the user through setup.
-		app.onboard.Start()
+		if app.plex.server == "" {
+			app.onboard.Start()
+		}
 	}
 	// Set up the embedded import client. Runs fully locally against
 	// the user's own Google Cloud + Spotify OAuth apps — no hosted
@@ -203,12 +234,23 @@ func NewApp(cfg config.Config, bridgePath string, version string) App {
 	if app.importClient == nil {
 		app.importv.MarkNotConfigured()
 	}
-	app.mprisServer = mpris.New() // nil if D-Bus unavailable
+	app.mprisServer = mpris.New(sessionProfile()) // nil if D-Bus unavailable
+	app.restoreBrowser()
 	return app
 }
 
 func (a App) Init() tea.Cmd {
-	cmds := []tea.Cmd{tickCmd()}
+	return a.initialize(true)
+}
+
+func (a App) initialize(terminal bool) tea.Cmd {
+	var cmds []tea.Cmd
+	if terminal {
+		cmds = append(cmds, a.tickCmd(), CheckForUpdateCmd(a.version))
+	}
+	if a.plex.server != "" {
+		cmds = append(cmds, func() tea.Msg { return connectSavedPlex{} })
+	}
 
 	// Try cached auth on startup
 	if a.config.Spotify.ClientID != "" {
@@ -217,31 +259,30 @@ func (a App) Init() tea.Cmd {
 
 	// Start MPRIS media key listener
 	if a.mprisServer != nil {
+		a.mprisServer.ShareSession()
 		cmds = append(cmds, listenMprisCmd(a.mprisServer))
 	}
-
-	// Async check for a newer release; result arrives as UpdateCheckResultMsg.
-	cmds = append(cmds, CheckForUpdateCmd(a.version))
 
 	return tea.Batch(cmds...)
 }
 
 type mprisCommandMsg struct{ Cmd mpris.MediaCommand }
+type sessionRequest struct{ reply chan bool }
 
 func listenMprisCmd(srv *mpris.Server) tea.Cmd {
 	return func() tea.Msg {
-		cmd, ok := <-srv.Commands()
-		if !ok {
-			return nil
+		select {
+		case reply := <-srv.Requests():
+			return sessionRequest{reply}
+		case cmd, ok := <-srv.Commands():
+			if !ok {
+				return nil
+			}
+			return mprisCommandMsg{Cmd: cmd}
 		}
-		return mprisCommandMsg{Cmd: cmd}
 	}
 }
 
-// 60 fps render tick. The visualizer is tuned for this rate (its CAVA timing
-// and the audio-output delay compensation were dialed in at 60 fps); the
-// per-frame cost is kept low by precomputing the visualizer's per-cell colors
-// (see miniviz rebuild) rather than styling each cell every frame.
 // SetOutput gives the app the same writer Bubble Tea renders through, so
 // graphics payloads can be sequenced against frames rather than racing them.
 // Call before handing the model to tea.NewProgram.
@@ -258,8 +299,12 @@ func writeRawCmd(seq string) tea.Cmd {
 	}
 }
 
-func tickCmd() tea.Cmd {
-	return tea.Tick(time.Second/60, func(t time.Time) tea.Msg {
+func (a App) tickCmd() tea.Cmd {
+	period := time.Second / 60
+	if !a.playback.IsPlaying && time.Since(a.positionAt) > time.Second {
+		period = 125 * time.Millisecond
+	}
+	return tea.Tick(period, func(t time.Time) tea.Msg {
 		return TickMsg{}
 	})
 }
@@ -393,15 +438,69 @@ func (a App) waitForAuthCallbackCmd(ctx context.Context) tea.Cmd {
 	}
 }
 
+func (a *App) createEngine(token string) {
+	a.engine = audio.NewEngine(a.bridgePath, token)
+	a.engine.DesktopAnalysis = a.desktop
+	_ = a.engine.SetEQ(a.config.ActiveEQ())
+	_ = a.engine.SetVolume(a.playback.Volume)
+	a.viz.SetSpectrum(a.engine.Spectrum)
+}
+
 func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case sessionRequest:
+		// Serialize against queue edits on the player loop, never the audio callback.
+		if a.checkpoint == nil {
+			a.checkpoint = new([32]byte)
+		}
+		msg.reply <- a.SaveSession() == nil
+		return a, listenMprisCmd(a.mprisServer)
+	case plexListsResult:
+		return a.receivedPlexLists(msg)
+	case plexSaved:
+		if msg.client != a.plex.client {
+			return a, nil
+		}
+		a.pls.saving = false
+		if msg.err != nil {
+			a.status = msg.err.Error()
+			return a, nil
+		}
+		a.notice("Saved to Plex playlist")
+		id := ""
+		if a.pls.lists.Mode == components.PlaylistModeTracks {
+			a.pls.dirty = true
+			id = a.pls.lists.CurrentID
+		}
+		cmd := a.loadPlexLists(id)
+		return a, cmd
+	case connectSavedPlex:
+		if a.plex.generation != 0 {
+			return a, nil
+		}
+		cmd := a.plex.request(a.plex.profile)
+		return a, cmd
+	case plexResult:
+		return a.plexLoaded(msg)
 	case tea.KeyMsg:
+		// Remember the last library even if the listener quits from help,
+		// settings or the full-screen lyrics.
+		switch a.view {
+		case model.ViewPlaylists, model.ViewLibrary, model.ViewPlex:
+			a.saved.View = a.view
+		}
 		return a.handleKey(msg)
 	case mprisCommandMsg:
 		var cmds []tea.Cmd
 		switch msg.Cmd {
 		case mpris.CmdPlayPause:
-			if a.engine != nil {
+			if a.playback.Track == nil && a.queue.Len() > 0 {
+				a.queue.Index = 0
+				track := a.queue.Tracks[0]
+				cmds = append(cmds, func() tea.Msg { return PlayTrackMsg{Track: track} })
+			} else if a.resumePending {
+				cmds = append(cmds, func() tea.Msg { return PlayTrackMsg{Track: *a.playback.Track} })
+			} else if a.engine != nil {
 				if a.playback.IsPlaying {
 					_ = a.engine.Pause()
 				} else {
@@ -409,11 +508,11 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		case mpris.CmdNext:
-			if next := a.queue.Next(); next != nil {
+			if next := a.stepQueue(a.queue.Skip); next != nil {
 				cmds = append(cmds, func() tea.Msg { return PlayTrackMsg{Track: *next} })
 			}
 		case mpris.CmdPrevious:
-			if prev := a.queue.Previous(); prev != nil {
+			if prev := a.stepQueue(a.queue.Previous); prev != nil {
 				cmds = append(cmds, func() tea.Msg { return PlayTrackMsg{Track: *prev} })
 			}
 		case mpris.CmdStop:
@@ -462,8 +561,10 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.cache.artRows = ""
 		return a, nil
 	case TickMsg:
-		a.viz.SetPosition(a.playback.Position.Milliseconds())
 		a.viz.Update(a.playback.IsPlaying)
+		if cmd := a.previewCover(); cmd != nil {
+			return a, tea.Batch(a.tickCmd(), cmd)
+		}
 		// Hand queued graphics escapes (kitty transmit/placement, or a sixel
 		// image) to the terminal writer, which paints them directly after the
 		// next frame. Writing them from a command goroutine instead would race
@@ -473,7 +574,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if a.out != nil {
 				a.out.Queue(oob)
 			} else {
-				return a, tea.Batch(tickCmd(), writeRawCmd(oob))
+				return a, tea.Batch(a.tickCmd(), writeRawCmd(oob))
 			}
 		}
 		if a.out != nil {
@@ -488,10 +589,10 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !a.sixelEncoding {
 			if w, ok := a.artwork.PendingSixel(); ok {
 				a.sixelEncoding = true
-				return a, tea.Batch(tickCmd(), EncodeSixelCmd(w))
+				return a, tea.Batch(a.tickCmd(), EncodeSixelCmd(w))
 			}
 		}
-		return a, tickCmd()
+		return a, a.tickCmd()
 
 	case SixelEncodedMsg:
 		a.sixelEncoding = false
@@ -535,8 +636,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// so the next play uses tokens with the current scope set.
 		if a.bridgePath != "" {
 			if a.engine == nil {
-				a.engine = audio.NewEngine(a.bridgePath, msg.AccessToken)
-				a.viz.SetSpectrum(a.engine.Spectrum)
+				a.createEngine(msg.AccessToken)
 			} else {
 				a.engine.SetToken(msg.AccessToken)
 			}
@@ -555,8 +655,8 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				func() tea.Msg { return PlayTrackMsg{Track: retry} },
 			)
 		}
-		// Auto-load playlists for the left panel
-		return a, FetchPlaylistsCmd(msg.Client, 0)
+		restore := a.restoreSpotify()
+		return a, tea.Batch(FetchPlaylistsCmd(msg.Client, 0), restore)
 	case AuthErrorMsg:
 		// Stale-session retry failed — clear the pending track so we
 		// don't loop, and surface a clean status message.
@@ -738,6 +838,16 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// Data loaded
 	case LibraryLoadedMsg:
 		a.library.AppendTracks(msg.Tracks, msg.Total, msg.Offset)
+		a.attachMetadata(msg.Tracks)
+		if a.pendingLiked != "" {
+			if i := trackIndex(a.library.Tracks, a.pendingLiked); i >= 0 {
+				a.library.Selected = i
+			} else if len(msg.Tracks) > 0 && uint32(len(a.library.Tracks)) < msg.Total && a.client != nil {
+				a.library.Loading = true
+				return a, FetchLibraryCmd(a.client, a.library.NextOffset())
+			}
+			a.pendingLiked = ""
+		}
 		return a, nil
 	case PlaylistsLoadedMsg:
 		// A fresh fetch always starts at offset 0. Reset the list on the first
@@ -764,6 +874,9 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.playlist.Loading = false
 		// Advertise the restore key only when a backup actually exists.
 		a.playlist.RestoreAvailable = sp.HasBackups()
+		if cmd := a.restorePlaylist(); cmd != nil {
+			return a, cmd
+		}
 
 		// Opt-in cleanup prompts. Disabled by default because these
 		// actions unfollow playlists (Spotify's API has no true delete),
@@ -804,13 +917,21 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return a, nil
 	case PlaylistTracksLoadedMsg:
+		if a.playlist.CurrentID != msg.PlaylistID || a.playlist.Mode != components.PlaylistModeTracks {
+			return a, nil
+		}
+		a.attachMetadata(msg.Tracks)
 		a.playlist.Tracks = append(a.playlist.Tracks, msg.Tracks...)
 		a.playlist.TracksTotal = msg.Total
 		// Auto-paginate: fetch next page if more tracks exist
-		if uint32(len(a.playlist.Tracks)) < msg.Total {
+		if len(msg.Tracks) > 0 && uint32(len(a.playlist.Tracks)) < msg.Total {
 			return a, FetchPlaylistTracksCmd(a.client, msg.PlaylistID, len(a.playlist.Tracks))
 		}
 		a.playlist.TracksLoading = false
+		if a.pendingSong != "" {
+			a.playlist.TrackSelected = max(0, trackIndex(a.playlist.Tracks, a.pendingSong))
+			a.pendingSong = ""
+		}
 		return a, nil
 	case SearchLoadedMsg:
 		if msg.Append {
@@ -827,7 +948,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		title := fmt.Sprintf("Albums by %s", msg.Artist.Name)
 		a.search.PushResults(results, title)
 		a.focus = model.FocusContent
-		a.status = title
+		a.status = ""
 		return a, nil
 	case AlbumTracksLoadedMsg:
 		title := fmt.Sprintf("Tracks from %s", msg.Album.Name)
@@ -849,7 +970,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.search.AppendResults(model.SearchResults{Tracks: msg.Tracks}, msg.Total, msg.Offset)
 		}
 		a.focus = model.FocusContent
-		a.status = title
+		a.status = ""
 		// Auto-fetch more if there are remaining tracks
 		if uint32(len(msg.Tracks))+msg.Offset < msg.Total && a.client != nil {
 			nextOffset := int(msg.Offset) + len(msg.Tracks)
@@ -859,13 +980,20 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case LyricsLoadedMsg:
 		// Drop stale results: with Fetch's silent retry a slow response for
 		// the previous track can land after the user has skipped ahead.
-		if msg.TrackID != a.lyrics.TrackID {
+		if msg.TrackID != a.lyrics.TrackID || msg.source != a.lyricSource(msg.TrackID) {
 			return a, nil
 		}
+		if a.lyrics.Synced && (msg.Result == nil || !msg.Result.Synced) {
+			return a, nil // an earlier retry already supplied timed lyrics
+		}
 		a.lyrics.SetLyrics(msg.Result, msg.TrackID)
-		return a, nil
+		if a.lyrics.Synced && a.cache != nil {
+			copy(a.cache.recent[1:], a.cache.recent[:])
+			a.cache.recent[0] = a.lyrics
+		}
+		return a, msg.syncLookup
 	case LyricsErrorMsg:
-		if msg.TrackID != a.lyrics.TrackID {
+		if a.lyrics.Synced || msg.TrackID != a.lyrics.TrackID || msg.source != a.lyricSource(msg.TrackID) {
 			return a, nil
 		}
 		// Panel-only: a lyrics failure never touches a.status — playback is
@@ -874,9 +1002,10 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 	case ArtworkLoadedMsg:
 		if msg.Result.Err != "" {
-			a.artwork.SetError(msg.Result.Err)
+			a.artwork.SetError(msg.Result.URL, msg.Result.Err)
 		} else if msg.Result.Img != nil {
 			a.artwork.SetFullImage(msg.Result.Img, msg.Result.URL)
+			a.viz.SetCover(a.artwork)
 		}
 		return a, nil
 	// Playlist mutations
@@ -1017,48 +1146,61 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 
 	// Playback
-	case PlayQueueMsg:
-		a.queue.SetQueue(msg.Tracks, msg.StartIdx)
-		if t := a.queue.Current(); t != nil {
-			return a, func() tea.Msg { return PlayTrackMsg{Track: *t} }
-		}
-		return a, nil
-
 	case PlayTrackMsg:
+		if a.focus != model.FocusRight || a.queueCursor >= a.queue.Len() {
+			a.queueCursor = max(0, a.queue.Index)
+		}
+		a.followPlayingTrack(msg.Track)
+		if msg.Track.PlexPart != "" && a.engine == nil && a.bridgePath != "" {
+			a.createEngine(a.accessToken)
+		}
+		if msg.Track.PlexPart != "" {
+			a.pendingRetryTrack = nil
+		}
 		if a.engine != nil {
+			a.viz.Reset()
+			a.viz.Update(false)
+			a.positionAt = time.Time{}
+			var start uint32
+			if a.resumePending && a.playback.Track != nil && msg.Track.ID == a.playback.Track.ID {
+				start = uint32(a.playback.Position.Milliseconds())
+			}
+			a.resumePending = false
 			a.playback.Track = &msg.Track
-			a.playback.IsPlaying = false // Wait for "playing" event from bridge
-			a.playback.Position = 0
+			a.playback.IsPlaying = false
+			a.playback.Position = time.Duration(start) * time.Millisecond
 			a.library.PlayingTrackID = msg.Track.ID
 			a.playlist.PlayingTrackID = msg.Track.ID
 			a.status = "Loading track..."
 
 			// Fetch lyrics for the new track. Clear any banner from the
-			// previous track — lyricsErrorShown keys off Error, and a stale
+			// previous track — the dismiss shortcut checks Error, and a stale
 			// banner would own esc while the new fetch is still loading.
-			durationSec := int(msg.Track.Duration.Seconds())
-			lyricCmd := FetchLyricsCmd(msg.Track.Name, msg.Track.ArtistNames(), durationSec, msg.Track.ID)
-			a.lyrics.Loading = true
-			a.lyrics.Error = ""
-			a.lyrics.TrackID = msg.Track.ID
+			lyricCmd := a.prepareLyrics(msg.Track)
 
 			// Load album artwork + info
-			albumName := ""
+			albumName, artURL := "", ""
 			if msg.Track.Album != nil {
-				albumName = msg.Track.Album.Name
-				if msg.Track.Album.ImageURL != "" {
-					a.artwork.LoadURL(msg.Track.Album.ImageURL)
-				}
+				albumName, artURL = msg.Track.Album.Name, msg.Track.Album.ImageURL
 			}
+			a.previewURL = artURL
+			fetchArt := !a.desktop && a.artwork.LoadURL(artURL)
+			a.viz.SetTrack(msg.Track.ID)
+			a.viz.SetCover(a.artwork)
 			a.artwork.SetAlbumInfo(albumName, msg.Track.ArtistNames())
-
 			var artCmd tea.Cmd
-			if msg.Track.Album != nil && msg.Track.Album.ImageURL != "" {
-				artCmd = FetchArtworkCmd(msg.Track.Album.ImageURL)
+			var err error
+			if msg.Track.PlexPart != "" {
+				artCmd, err = a.playPlex(msg.Track, fetchArt, start)
+				a.nextFade = 0
+			} else {
+				if fetchArt {
+					artCmd = FetchArtworkCmd(artURL)
+				}
+				err = a.engine.PlayTrackAt(msg.Track.ID, start)
 			}
-
-			wasStarted := a.engine.Started()
-			if err := a.engine.PlayTrack(msg.Track.ID); err != nil {
+			if err != nil {
+				a.lyrics.Loading = false
 				a.status = "Play error: " + err.Error()
 				return a, nil
 			}
@@ -1066,7 +1208,8 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if artCmd != nil {
 				cmds = append(cmds, artCmd)
 			}
-			if !wasStarted {
+			if !a.audioListening {
+				a.audioListening = true
 				cmds = append(cmds, ListenForAudioEvents(a.engine))
 			}
 			return a, tea.Batch(cmds...)
@@ -1076,6 +1219,20 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 
 	case AudioEventMsg:
+		a.audioListening = false
+		if a.playback.Track == nil || a.resumePending {
+			if a.engine != nil {
+				a.audioListening = true
+				return a, ListenForAudioEvents(a.engine)
+			}
+			return a, nil
+		}
+		if msg.Event.Kind == "playing" {
+			a.viz.Update(true)
+		}
+		if msg.Event.Kind == "playing" || msg.Event.Kind == "position" || msg.Event.Kind == "paused" {
+			a.positionAt = time.Now()
+		}
 		switch msg.Event.Kind {
 		case "playing":
 			a.playback.IsPlaying = true
@@ -1087,15 +1244,14 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "position":
 			a.playback.Position = time.Duration(msg.Event.PositionMs) * time.Millisecond
 		case "end_of_track":
+			if a.playback.Track != nil {
+				a.playback.Position = a.playback.Track.Duration
+			}
 			a.playback.IsPlaying = false
-			// Auto-advance to next track in queue
-			if next := a.queue.Next(); next != nil {
-				if a.engine != nil {
-					return a, tea.Batch(
-						ListenForAudioEvents(a.engine),
-						func() tea.Msg { return PlayTrackMsg{Track: *next} },
-					)
-				}
+			// Advance synchronously so a queued key cannot clear a new track
+			// and then have an old play instruction bring it back.
+			if next := a.stepQueue(a.queue.Next); next != nil && a.engine != nil {
+				return a.playAt(a.queue.Index)
 			}
 		case "stopped":
 			a.playback.IsPlaying = false
@@ -1106,6 +1262,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				a.status = "Playback stopped before starting — see " + audio.LogPath()
 			}
 		case "error":
+			a.playback.IsPlaying = false
 			// "Bad credentials" from librespot means the cached OAuth token
 			// no longer satisfies the streaming service (commonly because the
 			// scopes it was issued with are now insufficient). Purge the
@@ -1132,10 +1289,9 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "loading":
 			a.status = "Loading track..."
 		}
-		// Re-register the event listener only if the bridge is still alive.
-		// After bridge death, readEvents() resets Started() to false —
-		// a new listener will be registered when PlayTrack restarts the bridge.
-		if a.engine != nil && a.engine.Started() {
+		// One subscription per engine. Its event channel survives bridge restarts.
+		if a.engine != nil {
+			a.audioListening = true
 			return a, ListenForAudioEvents(a.engine)
 		}
 		return a, nil
@@ -1145,6 +1301,11 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// Onboarding wizard takes over input while active
+	key := msg.String()
+	if a.onboard.Active && a.onboard.Step == 0 && (key == "p" || key == "P" || key == "ctrl+p") {
+		a.openPlex()
+		return a, nil
+	}
 	if a.onboard.Active {
 		return a.handleOnboardKey(msg)
 	}
@@ -1154,27 +1315,136 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a.handleImportSetupKey(msg)
 	}
 	// Modal captures all input when active
+	if key == "ctrl+c" {
+		return a, tea.Quit
+	}
 	if a.modal.Active {
 		return a.handleModalKey(msg)
 	}
 
-	// A visible lyrics fetch-failure banner owns exactly the two keys its
-	// hint advertises — retry and dismiss (MUS-33). They are routed ahead of
-	// the switches below for the same reason as settingsOwnsKeys (MUS-32):
-	// anything later is either swallowed by the global playback letters or
-	// changes meaning per view. Every other key falls through untouched, so
-	// r/l/s/n/p keep their playback bindings while the banner is up.
-	if a.lyricsErrorShown() && !a.isSearchInputFocused() {
-		switch msg.String() {
-		case "ctrl+r":
-			if t := a.playback.Track; t != nil {
-				a.lyrics.Loading = true
-				a.lyrics.Error = ""
-				a.lyrics.TrackID = t.ID
-				return a, FetchLyricsCmd(t.Name, t.ArtistNames(), int(t.Duration.Seconds()), t.ID)
+	if a.actions == nil && !a.immersive && a.view == model.ViewPlex && a.focus == model.FocusContent &&
+		(a.plex.stage != plexBrowse || a.plex.filtering || key == "/" || a.plex.cancel != nil) {
+		return a.handlePlexKey(msg)
+	}
+	if a.actions != nil {
+		return a.actionKey(msg)
+	}
+	if a.edit.clear {
+		return a.handleRightKey(msg)
+	}
+	if a.view == model.ViewHelp && !a.immersive && key != "q" {
+		return a.handleContentKey(msg)
+	}
+	if a.isSearchInputFocused() && key != "ctrl+l" && key != "ctrl+o" && key != "f2" && key != "f3" && key != "tab" && key != "shift+tab" && key != "backtab" {
+		return a.handleSearchKey(msg)
+	}
+	if !a.immersive {
+		switch key {
+		case "Q", "f3":
+			a.toggleQueue()
+			return a, nil
+		case "f2":
+			if a.view == model.ViewPlex {
+				a.pls.selected = true
+			}
+			if a.view == model.ViewLibrary || a.view == model.ViewSearch {
+				a.pls.selected = false
+			}
+			a.openPlaylists()
+			return a, a.onViewEnter()
+		case ".":
+			a.actions = a.contextActions()
+			a.actionIndex = 0
+			if len(a.actions) > 0 {
+				return a, nil
+			}
+			a.actions = nil
+		case "?", "f1":
+			a.prevView = a.view
+			a.view = model.ViewHelp
+			a.help.Reset()
+			return a, nil
+		}
+		if a.focus == model.FocusRight {
+			switch key {
+			case "Q", "up", "down", "left", "right", "esc", "h", "k", "j", "K", "J", "shift+up", "shift+down", "pgdown", "pgup", "home", "end", "c", "d", "delete", "x", "u", "S", "enter":
+				return a.handleRightKey(msg)
+			}
+		}
+		if tracks, i := a.selection(); i >= 0 && i < len(tracks) {
+			switch key {
+			case "enter", "a", "A", "L", "N", "S":
+				return a.trackAction(key, tracks, i)
+			}
+		}
+	}
+	if !a.isSearchInputFocused() {
+		switch key {
+		case "ctrl+p", "P":
+			a.cache.artRows = ""
+			a.immersive = false
+			a.openPlex()
+			return a, nil
+		case "v":
+			a.immersive = !a.immersive
+			if a.immersive && !a.sceneChosen {
+				a.viz.Mariposa()
+				a.sceneChosen = true
+			}
+			a.sceneOnly = false
+			a.cache.artRows = ""
+			if a.artwork.UsesSixel() {
+				return a, tea.ClearScreen
 			}
 			return a, nil
-		case "esc":
+		case "[", "]", "{", "}", "\\":
+			a.adjustLyricTiming(key, a.lyrics.Synced)
+			return a, nil
+		}
+		if a.immersive {
+			switch key {
+			case "1", "2", "3", "4", "5", "6", "7", "8", "9", "0":
+				a.viz.SelectScene(strings.Index("1234567890", key))
+				return a, nil
+			case "f":
+				a.sceneOnly = !a.sceneOnly
+				a.cache.artRows = ""
+				if a.artwork.UsesSixel() {
+					return a, tea.ClearScreen
+				}
+				return a, nil
+			case "b":
+				a.viz.Mariposa()
+				return a, nil
+			case "M":
+				a.viz.PrevStyle()
+				return a, nil
+			case "m":
+				a.viz.NextStyle()
+				return a, nil
+			case "esc":
+				a.immersive = false
+				a.cache.artRows = ""
+				if a.artwork.UsesSixel() {
+					return a, tea.ClearScreen
+				}
+				return a, nil
+			case "q", "ctrl+c", " ", "+", "=", "-", "n", "p", "s", "r", "l", "ctrl+r":
+			default:
+				return a, nil
+			}
+		}
+	}
+	// Missing and untimed results can also be retried. Only an actual
+	// error banner owns Esc, so browsing never needs a second keypress.
+	if !a.isSearchInputFocused() && a.lyricsVisible() {
+		if key == "ctrl+r" && !a.lyrics.Synced && !a.lyrics.Loading && a.playback.Track != nil {
+			a.lyrics.Loading = true
+			a.lyrics.Error = ""
+			a.lyrics.TrackID = a.playback.Track.ID
+			return a, a.fetchLyricsCmd(*a.playback.Track)
+		}
+		if key == "esc" && a.lyrics.Error != "" {
 			a.lyrics.SetError("")
 			return a, nil
 		}
@@ -1231,7 +1501,7 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case model.FocusSidebar:
 			a.focus = model.FocusContent
 		case model.FocusContent:
-			a.focus = model.FocusRight
+			a.toggleQueue()
 		case model.FocusRight:
 			a.focus = model.FocusSidebar
 		}
@@ -1240,7 +1510,7 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// Reverse cycle: Sidebar ← Content ← Right
 		switch a.focus {
 		case model.FocusSidebar:
-			a.focus = model.FocusRight
+			a.toggleQueue()
 		case model.FocusContent:
 			a.focus = model.FocusSidebar
 		case model.FocusRight:
@@ -1248,7 +1518,7 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return a, nil
 	case "/":
-		if a.view != model.ViewSearch || a.search.ResultsFocused {
+		if !a.isSearchInputFocused() {
 			a.view = model.ViewSearch
 			a.focus = model.FocusContent
 			a.search.ResultsFocused = false
@@ -1261,30 +1531,32 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return a, nil
 		}
-	case "?":
-		// Don't swallow `?` while the user is typing in the search input.
-		if a.isSearchInputFocused() {
-			break
-		}
-		if a.view != model.ViewHelp {
-			a.prevView = a.view
-			a.view = model.ViewHelp
-			a.help.Reset()
-		}
-		return a, nil
 	}
-
 	// Arrow keys for panel switching (unless typing in search). The focused
 	// Settings panel keeps ←/→ for itself — they cycle the selected value
 	// there (MUS-32) — so panel switching skips that one case; Esc/h/Tab
 	// still leave the panel.
 	settingsOwnsKeys := a.view == model.ViewSettings && a.focus == model.FocusContent
 	if !a.isSearchInputFocused() && !settingsOwnsKeys {
+		if a.focus == model.FocusSidebar && (key == "left" || key == "right") {
+			if key == "left" {
+				a.sidebar.Up()
+			} else {
+				a.sidebar.Down()
+			}
+			a.view = a.sidebar.CurrentView()
+			return a, a.onViewEnter()
+		}
 		switch msg.String() {
 		case "left":
 			switch a.focus {
 			case model.FocusContent:
 				a.focus = model.FocusSidebar
+				for i, it := range a.sidebar.Items {
+					if it.View == a.view {
+						a.sidebar.Selected = i
+					}
+				}
 				return a, nil
 			case model.FocusRight:
 				a.focus = model.FocusContent
@@ -1292,11 +1564,8 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		case "right":
 			switch a.focus {
-			case model.FocusSidebar:
-				a.focus = model.FocusContent
-				return a, nil
 			case model.FocusContent:
-				a.focus = model.FocusRight
+				a.toggleQueue()
 				return a, nil
 			}
 		}
@@ -1307,56 +1576,75 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// notably r (reconnect service vs cycle repeat) — and this switch
 	// returns early, so the Import error screen's "r: reconnect" hint
 	// silently cycled repeat mode instead of reconnecting.
-	if !a.isSearchInputFocused() && a.view != model.ViewImport {
+	if !a.isSearchInputFocused() && (a.immersive || a.view != model.ViewImport || a.focus == model.FocusRight || key != "r") {
 		switch msg.String() {
 		case " ":
+			if a.resumePending {
+				return a.resumePlayback()
+			}
+			if a.playback.Track == nil {
+				if a.queue.Len() > 0 {
+					return a.playAt(0)
+				}
+				if ts, i := a.selection(); i >= 0 && i < len(ts) {
+					return a.trackAction("enter", ts, i)
+				}
+				a.notice("Select a song to play")
+				return a, nil
+			}
 			if a.engine != nil {
 				if a.playback.IsPlaying {
 					_ = a.engine.Pause()
+				} else if a.playback.Track.Duration > 0 && a.playback.Position >= a.playback.Track.Duration {
+					if a.queue.Index+1 < a.queue.Len() {
+						return a.playAt(a.queue.Index + 1)
+					}
+					return a.playAt(a.queue.Index)
 				} else {
 					_ = a.engine.Resume()
 				}
 			}
 			return a, nil
-		case "+", "=":
-			if a.engine != nil {
-				vol := a.engine.Volume() + 5
-				_ = a.engine.SetVolume(vol)
-				a.playback.Volume = a.engine.Volume()
+		case "+", "=", "-":
+			step := 5
+			if key == "-" {
+				step = -5
 			}
-			return a, nil
-		case "-":
+			a.playback.Volume = min(100, max(0, a.playback.Volume+step))
 			if a.engine != nil {
-				vol := a.engine.Volume() - 5
-				_ = a.engine.SetVolume(vol)
-				a.playback.Volume = a.engine.Volume()
+				_ = a.engine.SetVolume(a.playback.Volume)
 			}
 			return a, nil
 		case "n":
-			if next := a.queue.Next(); next != nil {
-				return a, func() tea.Msg { return PlayTrackMsg{Track: *next} }
+			if a.stepQueue(a.queue.Skip) != nil {
+				return a.playAt(a.queue.Index)
 			}
+			a.notice("End of queue")
 			return a, nil
 		case "p":
-			if prev := a.queue.Previous(); prev != nil {
-				return a, func() tea.Msg { return PlayTrackMsg{Track: *prev} }
+			if a.stepQueue(a.queue.Previous) != nil {
+				return a.playAt(a.queue.Index)
 			}
 			return a, nil
 		case "s":
-			a.queue.Shuffle = !a.queue.Shuffle
-			a.playback.Shuffle = a.queue.Shuffle
+			a.shuffleUpcoming()
 			return a, nil
 		case "r":
-			a.queue.Repeat = a.queue.Repeat.Next()
-			a.playback.Repeat = a.queue.Repeat
+			a.setRepeat(a.queue.Repeat.Next())
+			a.notice("Repeat " + strings.ToLower(a.queue.Repeat.String()))
 			return a, nil
 		case "l":
 			// The focused Settings panel uses l (vim-right) to cycle the
 			// selected value; everywhere else it toggles inline lyrics.
-			if settingsOwnsKeys {
+			if settingsOwnsKeys && !a.immersive {
 				break
 			}
 			a.showLyrics = !a.showLyrics
+			if !a.showLyrics {
+				a.notice("Lyrics hidden  ·  l to show")
+			} else {
+				a.noticeText = ""
+			}
 			return a, nil
 		}
 	}
@@ -1366,8 +1654,12 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// reaching them via the sidebar (where focus stays on Sidebar)
 	// leaves Esc and j/k unrouted.
 	switch a.view {
-	case model.ViewHelp, model.ViewImport:
+	case model.ViewHelp:
 		return a.handleContentKey(msg)
+	case model.ViewImport:
+		if a.focus == model.FocusContent || key == "r" || key == "esc" {
+			return a.handleContentKey(msg)
+		}
 	}
 
 	switch a.focus {
@@ -1619,11 +1911,22 @@ func (a App) handleImportSetupKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (a App) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if msg.String() == "enter" && a.modal.Action == components.ActionSavePlex {
+		return a.submitPlexSave()
+	}
+	if a.modal.Action == components.ActionReplaceQueue && (msg.String() == "n" || msg.String() == "N" || msg.String() == "esc") {
+		a.edit.replace = nil
+	}
 	switch a.modal.Kind {
 	case components.ModalConfirm:
 		switch msg.String() {
 		case "y", "Y":
 			switch a.modal.Action {
+			case components.ActionReplaceQueue:
+				a.modal.Close()
+				tracks := a.edit.replace
+				a.edit.replace = nil
+				return a.replaceQueue(tracks, a.edit.replaceAt)
 			case components.ActionDeletePlaylist:
 				id := a.modal.TargetID
 				a.modal.Close()
@@ -1748,36 +2051,34 @@ func (a App) findEmptyPlaylists() []model.Playlist {
 }
 
 func (a App) isSearchInputFocused() bool {
-	return a.view == model.ViewSearch && !a.search.ResultsFocused
+	return a.view == model.ViewSearch && a.focus == model.FocusContent && !a.search.ResultsFocused
 }
 
-// lyricsErrorShown reports whether the lyrics fetch-failure banner is
-// actually on screen — in the full Lyrics view, or in the inline panel any
-// other view renders while a track is playing. Its retry/dismiss keys are
-// live only then; a hidden banner must never eat a keypress.
-func (a App) lyricsErrorShown() bool {
-	if a.lyrics.Error == "" {
+func (a App) lyricsVisible() bool {
+	if a.resumePending {
+		return false
+	}
+	if a.immersive {
+		return a.showLyrics && !a.sceneOnly
+	}
+	if a.view == model.ViewPlex && a.plex.stage != plexBrowse {
+		return false
+	}
+	if a.view == model.ViewHelp {
 		return false
 	}
 	if a.view == model.ViewLyrics {
-		return true
+		return a.focus != model.FocusRight
+	}
+	if a.width < 80 && (a.focus == model.FocusRight || (a.height > 0 && a.height < 15)) {
+		return false
 	}
 	return a.showLyrics && a.playback.Track != nil
 }
 
 func (a App) handleNavKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if a.sidebarPlaylistFocus {
-		return a.handleSidebarPlaylistKey(msg)
-	}
 	switch msg.String() {
 	case "j", "down":
-		if a.sidebar.Selected >= len(a.sidebar.Items)-1 && len(a.playlist.Items) > 0 {
-			// Past last nav item → enter playlist section
-			a.sidebarPlaylistFocus = true
-			a.view = model.ViewPlaylists
-			a.playlist.Mode = components.PlaylistModeList
-			return a, nil
-		}
 		a.sidebar.Down()
 		a.view = a.sidebar.CurrentView()
 		return a, a.onViewEnter()
@@ -1794,45 +2095,15 @@ func (a App) handleNavKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, a.onViewEnter()
 	case "d", "x", "c", "e":
 		// Forward playlist management keys when on the Playlists nav item
-		if a.view == model.ViewPlaylists && len(a.playlist.Items) > 0 {
-			a.sidebarPlaylistFocus = true
-			return a.handleSidebarPlaylistKey(msg)
+		if a.view == model.ViewPlaylists && !a.pls.selected && a.client != nil && a.playlist.Mode == components.PlaylistModeList {
+			return a.managePlaylist(msg)
 		}
 	}
 	return a, nil
 }
 
-func (a App) handleSidebarPlaylistKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (a App) managePlaylist(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
-	case "j", "down":
-		if a.playlist.Selected < len(a.playlist.Items)-1 {
-			a.playlist.Selected++
-		}
-	case "k", "up":
-		if a.playlist.Selected <= 0 {
-			// Back to navigation section
-			a.sidebarPlaylistFocus = false
-			return a, nil
-		}
-		a.playlist.Selected--
-	case "enter", "l":
-		if a.playlist.Selected < len(a.playlist.Items) {
-			a.view = model.ViewPlaylists
-			a.focus = model.FocusContent
-			a.sidebarPlaylistFocus = false
-			// Open the selected playlist's tracks
-			pl := a.playlist.Items[a.playlist.Selected]
-			a.playlist.Mode = components.PlaylistModeTracks
-			a.playlist.CurrentID = pl.ID
-			a.playlist.CurrentName = pl.Name
-			a.playlist.Tracks = nil
-			a.playlist.TrackSelected = 0
-			a.playlist.TracksLoading = true
-			a.playlist.Error = ""
-			if a.client != nil {
-				return a, FetchPlaylistTracksCmd(a.client, pl.ID, 0)
-			}
-		}
 	case "d", "x":
 		if a.playlist.Selected < len(a.playlist.Items) {
 			pl := a.playlist.Items[a.playlist.Selected]
@@ -1871,6 +2142,9 @@ func (a App) onViewEnter() tea.Cmd {
 			return FetchLibraryCmd(a.client, 0)
 		}
 	case model.ViewPlaylists:
+		if a.pls.selected {
+			return nil
+		}
 		if a.playlist.NeedsFetch() {
 			a.playlist.Loading = true
 			return FetchPlaylistsCmd(a.client, 0)
@@ -1881,6 +2155,8 @@ func (a App) onViewEnter() tea.Cmd {
 
 func (a App) handleContentKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch a.view {
+	case model.ViewPlex:
+		return a.handlePlexKey(msg)
 	case model.ViewSearch:
 		return a.handleSearchKey(msg)
 	case model.ViewLibrary:
@@ -1963,7 +2239,11 @@ func (a App) handleContentKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.help.ScrollDown()
 		case "k", "up":
 			a.help.ScrollUp()
-		case "esc", "h", "?":
+		case "pgdown":
+			a.help.ScrollPos += max(1, a.height-10)
+		case "pgup":
+			a.help.ScrollPos = max(0, a.help.ScrollPos-max(1, a.height-10))
+		case "esc", "h", "?", "f1":
 			// Return to whatever view we came from; fall back to Home.
 			target := a.prevView
 			if target == model.ViewHelp {
@@ -2008,6 +2288,9 @@ func (a *App) changeSetting(delta int) {
 	switch a.settings.SelectedKey() {
 	case "theme":
 		a.cycleTheme(delta)
+	case "equalizer":
+		a.config.CycleEQ(delta)
+		a.applyEQ()
 	case "check_duplicates":
 		a.config.CheckDuplicates = !a.config.CheckDuplicates
 		_ = config.Save(a.config)
@@ -2033,9 +2316,13 @@ func (a *App) cycleTheme(delta int) {
 		}
 	}
 	idx = ((idx+delta)%len(opts) + len(opts)) % len(opts)
-	a.config.Theme = opts[idx]
+	a.setTheme(opts[idx])
+}
+
+func (a *App) setTheme(key string) {
+	a.config.Theme = key
 	_ = config.Save(a.config)
-	a.theme = theme.Resolve(a.config.Theme, a.termBg)
+	a.theme = theme.ForTerminal(a.config.Theme, a.termBg)
 }
 
 func (a App) handleLibraryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -2048,16 +2335,6 @@ func (a App) handleLibraryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "k", "up":
 		a.library.Up()
-	case "enter":
-		if t := a.library.SelectedTrack(); t != nil {
-			idx := a.library.Selected
-			tracks := a.library.Tracks
-			return a, func() tea.Msg { return PlayQueueMsg{Tracks: tracks, StartIdx: idx} }
-		}
-	case "a":
-		if t := a.library.SelectedTrack(); t != nil && len(a.playlist.Items) > 0 {
-			a.modal.ShowPicker("Add to Playlist", a.playlist.Items, t.URI)
-		}
 	case "esc", "h":
 		a.focus = model.FocusSidebar
 	}
@@ -2080,13 +2357,6 @@ func (a App) handleSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "enter":
 			kind, item := a.search.SelectedItem()
 			switch kind {
-			case "track":
-				if _, ok := item.(model.Track); ok && a.search.Results != nil {
-					// Queue all tracks in the results, start at the selected one
-					tracks := a.search.Results.Tracks
-					idx := a.search.SelectedResult // index within tracks section
-					return a, func() tea.Msg { return PlayQueueMsg{Tracks: tracks, StartIdx: idx} }
-				}
 			case "artist":
 				if art, ok := item.(model.Artist); ok && a.client != nil {
 					a.status = "Albums by " + art.Name
@@ -2098,19 +2368,22 @@ func (a App) handleSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					return a, FetchAlbumTracksCmd(a.client, alb, 0)
 				}
 			case "playlist":
-				a.status = "Playlist drill-down coming soon"
-			}
-		case "a":
-			kind, item := a.search.SelectedItem()
-			if kind == "track" {
-				if t, ok := item.(model.Track); ok && len(a.playlist.Items) > 0 {
-					a.modal.ShowPicker("Add to Playlist", a.playlist.Items, t.URI)
+				if pl, ok := item.(model.Playlist); ok && a.client != nil {
+					a.openPlaylists()
+					a.pls.selected = false
+					a.playlist.Mode = components.PlaylistModeTracks
+					a.playlist.CurrentID, a.playlist.CurrentName = pl.ID, pl.Name
+					a.playlist.Tracks = nil
+					a.playlist.TrackSelected = 0
+					a.playlist.TracksLoading = true
+					a.playlist.Error = ""
+					return a, FetchPlaylistTracksCmd(a.client, pl.ID, 0)
 				}
 			}
 		case "esc":
 			// Try to go back in search history before exiting
 			if a.search.PopResults() {
-				a.status = a.search.StatusTitle
+				a.status = ""
 				return a, nil
 			}
 			a.focus = model.FocusSidebar
@@ -2120,10 +2393,16 @@ func (a App) handleSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	// Input mode
 	switch msg.String() {
+	case "ctrl+u":
+		a.search.Clear()
 	case "backspace":
 		a.search.Backspace()
 	case "enter":
-		if a.search.Submit() && a.client != nil {
+		if a.client == nil {
+			a.status = "Ctrl+L connects Spotify · Esc returns"
+			return a, nil
+		}
+		if a.search.Submit() {
 			return a, SearchCmd(a.client, a.search.Query)
 		}
 	case "esc":
@@ -2147,20 +2426,33 @@ func (a App) handleSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (a App) handlePlaylistKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if msg.String() == "t" {
+		a.pls.selected = !a.pls.selected
+		a.status = ""
+		return a, a.onViewEnter()
+	}
+	if a.pls.selected {
+		return a.plexPlaylistKey(msg.String())
+	}
+	if a.client == nil {
+		if msg.String() == "esc" || msg.String() == "h" {
+			a.focus = model.FocusSidebar
+		}
+		return a, nil
+	}
+	if a.playlist.Mode == components.PlaylistModeList {
+		switch msg.String() {
+		case "c", "e", "d", "x":
+			return a.managePlaylist(msg)
+		}
+	}
 	switch msg.String() {
 	case "j", "down":
 		a.playlist.Down()
 	case "k", "up":
 		a.playlist.Up()
 	case "enter":
-		if a.playlist.Mode == components.PlaylistModeTracks {
-			// Play selected track, queue all playlist tracks
-			if t := a.playlist.SelectedTrack(); t != nil {
-				tracks := a.playlist.Tracks
-				idx := a.playlist.TrackSelected
-				return a, func() tea.Msg { return PlayQueueMsg{Tracks: tracks, StartIdx: idx} }
-			}
-		} else if id, ok := a.playlist.Select(); ok && a.client != nil {
+		if id, ok := a.playlist.Select(); ok && a.client != nil {
 			return a, FetchPlaylistTracksCmd(a.client, id, 0)
 		}
 	case "d", "x":
@@ -2196,30 +2488,10 @@ func (a App) handlePlaylistKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			len(bf.Playlists), bf.CreatedAt, bf.Reason, path)
 		a.modal.ShowConfirm("Restore Playlists", msg, components.ActionRestorePlaylists, "")
 	case "esc", "h":
+		a.pendingSong = ""
 		if !a.playlist.Back() {
 			a.focus = model.FocusSidebar
 		}
-	}
-	return a, nil
-}
-
-// handleRightKey handles keys when the TRACKLIST panel is focused.
-func (a App) handleRightKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
-	case "j", "down":
-		if !a.queue.IsEmpty() && a.queue.Index < a.queue.Len()-1 {
-			a.queue.Index++
-		}
-	case "k", "up":
-		if a.queue.Index > 0 {
-			a.queue.Index--
-		}
-	case "enter":
-		if t := a.queue.Current(); t != nil {
-			return a, func() tea.Msg { return PlayTrackMsg{Track: *t} }
-		}
-	case "esc", "h":
-		a.focus = model.FocusSidebar
 	}
 	return a, nil
 }
@@ -2271,31 +2543,6 @@ func (a App) handleImportEnter() (tea.Model, tea.Cmd) {
 	return a, nil
 }
 
-func (a App) viewTitle() string {
-	switch a.view {
-	case model.ViewHome:
-		return "HOME"
-	case model.ViewLibrary:
-		return "LIKED SONGS"
-	case model.ViewSearch:
-		return "SEARCH"
-	case model.ViewPlaylists:
-		return "PLAYLISTS"
-	case model.ViewVisualizer:
-		return "VISUALIZER"
-	case model.ViewLyrics:
-		return "LYRICS"
-	case model.ViewImport:
-		return "IMPORT"
-	case model.ViewHelp:
-		return "HELP"
-	case model.ViewSettings:
-		return "SETTINGS"
-	default:
-		return "musicTUI"
-	}
-}
-
 // panelMemo caches one panel's rendered string, keyed by a cheap content/geometry
 // signature. The key encodes everything that affects the render, so a hit can
 // never return stale output — a change to any input changes the key.
@@ -2314,10 +2561,12 @@ func (m *panelMemo) get(key string, build func() string) string {
 // during playback. The visualizer panel is deliberately NOT cached — it renders
 // live every frame.
 type viewCache struct {
-	left   panelMemo
-	center panelMemo
-	title  panelMemo
-	art    panelMemo
+	// Keep recent successful cues in memory only. Some Plex servers
+	// return empty lyrics on a second request for the same track.
+	recent      [8]components.Lyrics
+	lyricSource *plex.Client
+	title       panelMemo
+	art         panelMemo
 
 	// artRows is the last frame's content of the screen rows the sixel cover
 	// occupies. Bubble Tea rewrites a whole line when any column on it changes,
@@ -2326,11 +2575,51 @@ type viewCache struct {
 	artRows string
 }
 
+func (a *App) adjustLyricTiming(key string, synced bool) {
+	if !synced && key != "\\" {
+		return
+	}
+	switch key {
+	case "[":
+		a.config.LyricOffset = max(-30000, a.config.LyricOffset-100)
+	case "]":
+		a.config.LyricOffset = min(30000, a.config.LyricOffset+100)
+	case "{":
+		a.config.LyricLines = max(-3, a.config.LyricLines-1)
+	case "}":
+		a.config.LyricLines = min(3, a.config.LyricLines+1)
+	default:
+		a.config.LyricOffset = 0
+		a.config.LyricLines = 0
+	}
+	if err := config.Save(a.config); err != nil {
+		a.status = "Could not save lyric timing"
+	}
+}
+
+func (a *App) prepareLyrics(t model.Track) tea.Cmd {
+	if a.cache.lyricSource != a.lyricSource(t.ID) {
+		clear(a.cache.recent[:])
+		a.cache.lyricSource = a.lyricSource(t.ID)
+	}
+	for _, recent := range a.cache.recent {
+		if recent.Synced && recent.TrackID == t.ID {
+			a.lyrics = recent
+			return nil
+		}
+	}
+	a.lyrics = components.Lyrics{TrackID: t.ID, Loading: true}
+	return a.fetchLyricsCmd(t)
+}
+
 func (a App) View() string {
 	if a.width == 0 || a.height == 0 {
 		return ""
 	}
 
+	if a.width < 42 || a.height < 14 {
+		return lipgloss.NewStyle().MaxWidth(a.width).MaxHeight(a.height).Render("musicTUI · Resize to 42 × 14")
+	}
 	if a.onboard.Active {
 		return a.onboard.View(a.theme, a.width, a.height)
 	}
@@ -2338,380 +2627,16 @@ func (a App) View() string {
 		return a.importsetup.View(a.theme, a.width, a.height)
 	}
 
-	th := a.theme
-	bc := th.Border // all inner panels use this border color
-
-	// Theme fingerprint — prefixed into every cache key so switching themes
-	// invalidates all memoized panels. Name alone distinguishes the built-in
-	// themes; the color fields keep the key honest if names ever collide.
-	tf := th.Name + "/" + string(th.Border) + "/" + string(th.BorderFocused) + "/" +
-		string(th.Accent) + "/" + string(th.Surface) + "/" + string(th.FgDim)
-
-	// ── SONICA-style 6-panel grid layout ──
-	// Title line at top, 3-column grid in the middle, status bar at bottom.
-	// No outer frame border — the panels' own borders create the structure.
-
-	// Column widths — side panels ~25% each, center ~50%
-	leftW := a.width * 25 / 100
-	rightW := a.width * 25 / 100
-	if leftW < 18 {
-		leftW = 18
+	if a.immersive {
+		return a.spectrumView()
 	}
-	if rightW < 20 {
-		rightW = 20
-	}
-	centerW := a.width - leftW - rightW
-	if centerW < 20 {
-		centerW = 20
-	}
-
-	// Heights: title line (1) + grid (fill) + status bar (1)
-	gridH := a.height - 2
-	if gridH < 10 {
-		gridH = 10
-	}
-
-	// ══════════════════════════════════════════════════════════════
-	// LEFT COLUMN: NAVIGATION + PLAYLISTS (single bordered column)
-	// ══════════════════════════════════════════════════════════════
-	// Size to content: nav items + 1 buffer, playlists gets the rest
-	navLines := len(a.sidebar.Items) + 1
-	plLines := gridH - navLines - 3 // -3 for top border + divider + bottom border
-	if plLines < 3 {
-		plLines = 3
-	}
-
-	navContent := a.sidebar.ViewContent(th, leftW-2, navLines)
-
-	var plContent string
-	if len(a.playlist.Items) > 0 {
-		// Scrollable playlist list with selection highlight
-		startIdx := 0
-		if a.playlist.Selected >= plLines {
-			startIdx = a.playlist.Selected - plLines + 1
-		}
-		for i := startIdx; i < len(a.playlist.Items) && i < startIdx+plLines; i++ {
-			pl := a.playlist.Items[i]
-			name := pl.Name
-			if len(name) > leftW-6 {
-				name = name[:leftW-7] + "…"
-			}
-			if i > startIdx {
-				plContent += "\n"
-			}
-			if i == a.playlist.Selected && (a.sidebarPlaylistFocus || a.view == model.ViewPlaylists) {
-				plContent += lipgloss.NewStyle().Foreground(th.Accent).Bold(true).
-					Render(fmt.Sprintf(" ▸%s", name))
-			} else {
-				plContent += lipgloss.NewStyle().Foreground(th.FgDim).
-					Render(fmt.Sprintf("  %s", name))
-			}
-		}
-	} else if a.playlist.Loading {
-		plContent = lipgloss.NewStyle().Foreground(th.FgMuted).Italic(true).Render(" Loading...")
-	} else {
-		// If the user is authenticated but no playlists came back, point
-		// them at the Playlists view where the full User-Management fix
-		// is explained. "No playlists found" alone is misleading when
-		// they actually have playlists on Spotify.
-		if a.client != nil {
-			plContent = lipgloss.NewStyle().Foreground(th.FgMuted).Italic(true).
-				Render(" None — see Playlists view")
-		} else {
-			plContent = lipgloss.NewStyle().Foreground(th.FgMuted).Italic(true).
-				Render(" No playlists")
-		}
-	}
-
-	leftBc := bc
-	if a.focus == model.FocusSidebar {
-		leftBc = th.BorderFocused
-	}
-	leftKey := tf + "|" + string(leftBc) + "|" +
-		strconv.Itoa(leftW) + "x" + strconv.Itoa(gridH) + "|" +
-		strconv.Itoa(navLines) + "/" + strconv.Itoa(plLines) + "|" +
-		navContent + "\x1e" + plContent
-	leftCol := a.cache.left.get(leftKey, func() string {
-		return components.MultiSectionColumn(
-			[]components.PanelSection{
-				{Title: "NAVIGATION", Content: navContent, Lines: navLines},
-				{Title: "PLAYLISTS", Content: plContent, Lines: plLines},
-			},
-			leftW, gridH, leftBc, th.Surface, th,
-		)
-	})
-
-	// ══════════════════════════════════════════════════════════════
-	// CENTER COLUMN: NOW PLAYING / view content (full height)
-	// ══════════════════════════════════════════════════════════════
-	centerBc := bc
-	if a.focus == model.FocusContent {
-		centerBc = th.BorderFocused
-	}
-	rightBc := bc
-	if a.focus == model.FocusRight {
-		rightBc = th.BorderFocused
-	}
-
-	centerInnerW := centerW - 2
-	centerInnerH := gridH - 2
-
-	// Quantize the displayed position to 250ms so the center panel's content is
-	// byte-identical most frames (it then reuses its cached border render rather
-	// than rebuilding 60x/sec for a sub-character progress change). The live
-	// 1:28/5:26 clock is in the status bar, which is NOT cached. Lyrics highlight
-	// at 250ms resolution — imperceptible for line-synced lyrics.
-	qPlayback := a.playback
-	qPlayback.Position = a.playback.Position.Truncate(250 * time.Millisecond)
-	qMs := qPlayback.Position.Milliseconds()
-
-	// Build center panel content: now-playing info at top + current view below
-	var centerContent string
-
-	// Now-playing header (if playing)
-	if a.playback.Track != nil {
-		npContent := a.playing.PanelContent(th, qPlayback, centerInnerW)
-		separator := lipgloss.NewStyle().Foreground(th.Border).Render(
-			"\n" + strings.Repeat("─", centerInnerW) + "\n")
-		centerContent = npContent + separator
-	}
-
-	// View content below now-playing
-	viewH := centerInnerH
-	if a.playback.Track != nil {
-		viewH -= 6 // now-playing header takes ~5 lines + separator
-	}
-	if viewH < 4 {
-		viewH = 4
-	}
-
-	// Reserve space for inline lyrics when shown
-	inlineLyrics := a.showLyrics && a.playback.Track != nil && a.view != model.ViewLyrics
-	lyricsH := 0
-	if inlineLyrics {
-		lyricsH = viewH / 3
-		if lyricsH < 4 {
-			lyricsH = 4
-		}
-		viewH -= lyricsH + 3 // subtract lyrics height + separator/header
-		if viewH < 4 {
-			viewH = 4
-		}
-	}
-
-	var viewContent string
-	switch a.view {
-	case model.ViewHome:
-		a.home.NeedsConfig = a.auth == nil
-		a.home.Version = a.version
-		viewContent = a.home.View(th, centerInnerW, viewH)
-	case model.ViewLibrary:
-		viewContent = a.library.View(th, centerInnerW, viewH)
-	case model.ViewSearch:
-		viewContent = a.search.View(th, centerInnerW, viewH)
-	case model.ViewPlaylists:
-		viewContent = a.playlist.View(th, centerInnerW, viewH)
-	case model.ViewLyrics:
-		viewContent = a.lyrics.View(th, centerInnerW, viewH, qMs)
-	case model.ViewSettings:
-		viewContent = a.settings.View(th, a.config, centerInnerW, viewH)
-	case model.ViewHelp:
-		viewContent = a.help.View(th, centerInnerW, viewH)
-	case model.ViewImport:
-		viewContent = a.importv.View(th, centerInnerW, viewH)
-	default:
-		viewContent = lipgloss.NewStyle().
-			Foreground(th.FgMuted).Italic(true).
-			Render("  Coming soon...")
-	}
-
-	// Status message — cap width so a very long err.Error() from any
-	// source can't blow out the center column. Full message is still in
-	// the bridge log / stderr for debuggability.
-	if a.status != "" {
-		statusIcon := lipgloss.NewStyle().Foreground(th.Accent).Render("● ")
-		maxW := centerInnerW - 4 // account for icon + padding
-		if maxW < 20 {
-			maxW = 20
-		}
-		trimmed := a.status
-		if len([]rune(trimmed)) > maxW {
-			runes := []rune(trimmed)
-			trimmed = string(runes[:maxW-1]) + "…"
-		}
-		statusText := lipgloss.NewStyle().Foreground(th.FgDim).Render(trimmed)
-		viewContent += "\n" + statusIcon + statusText
-	}
-
-	// Inline lyrics below content
-	if inlineLyrics {
-		lyricsSep := lipgloss.NewStyle().Foreground(th.Border).Render(
-			"\n" + strings.Repeat("─", centerInnerW) + "\n")
-		lyricsHeader := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Render(" LYRICS") +
-			lipgloss.NewStyle().Foreground(th.FgMuted).Italic(true).Render("  (press l to hide)") + "\n"
-		lyricsContent := a.lyrics.View(th, centerInnerW, lyricsH, qMs)
-		viewContent += lyricsSep + lyricsHeader + lyricsContent
-	}
-
-	centerTitle := "NOW PLAYING"
-	if a.playback.Track == nil {
-		centerTitle = a.viewTitle()
-	}
-	centerContent += viewContent
-	centerKey := tf + "|" + string(centerBc) + "|" +
-		strconv.Itoa(centerW) + "x" + strconv.Itoa(gridH) + "|" +
-		centerTitle + "\x1e" + centerContent
-	centerPanel := a.cache.center.get(centerKey, func() string {
-		return components.TitledPanel(centerTitle, centerContent, centerW, gridH, centerBc, th)
-	})
-
-	// ══════════════════════════════════════════════════════════════
-	// RIGHT COLUMN: TRACKLIST + ARTWORK + VISUALIZER (single bordered column)
-	// ══════════════════════════════════════════════════════════════
-	// Size right column: artwork and visualizer are compact, tracklist gets the rest
-	// Split right column: tracklist 50%, artwork 30%, visualizer 20%
-	artLines := (gridH - 4) * 30 / 100
-	vizLines := (gridH - 4) * 20 / 100
-	tlLines := gridH - 4 - artLines - vizLines
-	if tlLines < 3 {
-		tlLines = 3
-	}
-	if artLines < 5 {
-		artLines = 5
-	}
-	if vizLines < 2 {
-		vizLines = 2
-	}
-
-	// Tracklist content — shows the play queue
-	var tlContent string
-	if !a.queue.IsEmpty() {
-		// Reserve the last row for a key hints line so the user knows
-		// the queue panel is interactive. Render tracks above it.
-		trackLines := tlLines - 1
-		if trackLines < 1 {
-			trackLines = 1
-		}
-		startIdx := 0
-		if a.queue.Index > trackLines/2 {
-			startIdx = a.queue.Index - trackLines/2
-		}
-		for i := startIdx; i < a.queue.Len() && i < startIdx+trackLines; i++ {
-			t := a.queue.Tracks[i]
-			prefix := "  "
-			style := lipgloss.NewStyle().Foreground(th.FgDim)
-			if i == a.queue.Index {
-				prefix = ">*"
-				style = lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
-			}
-			name := t.Name
-			if len(name) > rightW-8 {
-				name = name[:rightW-9] + "…"
-			}
-			line := style.Render(fmt.Sprintf("%s%02d %s", prefix, i+1, name))
-			if i > startIdx {
-				tlContent += "\n"
-			}
-			tlContent += line
-		}
-		tlContent += "\n" + components.RenderHints(th, []components.Hint{
-			{Key: "j/k · ↑↓", Desc: "move"},
-			{Key: "Enter", Desc: "play"},
-		})
-	} else {
-		tlContent = lipgloss.NewStyle().Foreground(th.FgMuted).Italic(true).Render(" No active queue")
-	}
-
-	// Where the ARTWORK section's content area starts on screen, 1-based. The
-	// sixel renderer paints at the cursor, so it needs absolute coordinates;
-	// every other style ignores this. Rows: title(1) + column top border(1) +
-	// tracklist(tlLines) + ARTWORK divider(1). Cols: left + center columns,
-	// then the column's own "│" border.
-	a.artwork.SetOrigin(leftW+centerW+2, tlLines+4)
-
-	// Artwork content — cached on the artwork's signature so the per-cell dot
-	// matrix isn't re-rendered every frame (the cover is static within a track;
-	// the signature changes when the art loads or the track changes).
-	//
-	// The modal state is part of the key because a modal painting over the
-	// artwork destroys a sixel image; dismissing it must re-render the panel so
-	// the pixels are drawn again.
-	artKey := tf + "|" + strconv.Itoa(rightW-2) + "x" + strconv.Itoa(artLines) + "|" +
-		strconv.FormatBool(a.modal.Active) + "|" + a.artwork.Signature()
-	artContent := a.cache.art.get(artKey, func() string {
-		return a.artwork.View(th, rightW-2, artLines)
-	})
-
-	// Visualizer: animated bars (sets the live BPM estimate as a side effect)
-	vizContent := a.viz.View(th, rightW-2, vizLines)
-	vizTitle := "VISUALIZER"
-	if bpm := a.viz.LastBPM(); bpm > 0 && a.playback.IsPlaying {
-		vizTitle = fmt.Sprintf("VISUALIZER · %d BPM", bpm)
-	}
-
-	rightCol := components.MultiSectionColumn(
-		[]components.PanelSection{
-			{Title: "TRACKLIST", Content: tlContent, Lines: tlLines},
-			{Title: "ARTWORK", Content: artContent, Lines: artLines},
-			{Title: vizTitle, Content: vizContent, Lines: vizLines},
-		},
-		rightW, gridH, rightBc, th.Surface, th,
-	)
-
-	// ══════════════════════════════════════════════════════════════
-	// ASSEMBLE: title + 3-column grid + status bar
-	// ══════════════════════════════════════════════════════════════
-	grid := lipgloss.JoinHorizontal(lipgloss.Top, leftCol, centerPanel, rightCol)
-
-	// Title line: ─── musicTUI v0.3.0 | Terminal Music Player | ● username ───
-	// The version is always visible here so a user can tell at a glance which
-	// build they're running (MUS-20) — the same string `musicTUI --version`
-	// prints.
-	titleStr := "musicTUI"
-	if a.version != "" {
-		titleStr += " " + a.version
-	}
-	titleStr += " | Terminal Music Player"
-	if a.home.Username != "" {
-		titleStr += " | ● " + a.home.Username
-	}
-	titleKey := tf + "|" + strconv.Itoa(a.width) + "|" + titleStr
-	titleLine := a.cache.title.get(titleKey, func() string {
-		titleText := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Render(titleStr)
-		titleVisualW := lipgloss.Width(titleText)
-		titleDashL := (a.width - titleVisualW - 2) / 2
-		titleDashR := a.width - titleDashL - titleVisualW - 2
-		if titleDashL < 1 {
-			titleDashL = 1
-		}
-		if titleDashR < 1 {
-			titleDashR = 1
-		}
-		borderStyle := lipgloss.NewStyle().Foreground(th.Border)
-		return borderStyle.Render(strings.Repeat("─", titleDashL)) + " " +
-			titleText + " " +
-			borderStyle.Render(strings.Repeat("─", titleDashR))
-	})
-
-	// Status bar (full width)
-	statusBar := a.playing.StatusBarView(th, a.playback, a.width)
-
-	output := titleLine + "\n" + grid + "\n" + statusBar
-
-	if a.modal.Active {
-		modalBox := a.modal.View(th, a.width, a.height)
-		output = components.Overlay(output, modalBox, a.width, a.height)
-	}
-
-	a.repaintSixelIfClobbered(output)
-
-	return output
+	return a.browserView()
 }
 
 // repaintSixelIfClobbered re-queues the cover whenever Bubble Tea is about to
 // rewrite a line the image sits on.
 //
-// The renderer diffs by whole line, and JoinHorizontal merges the three columns
+// The renderer diffs by whole line, and the layout merges both columns
 // into one. So a changing track position in the center column rewrites the full
 // line — artwork cells included — and erases the pixels on it. The rows below,
 // whose neighbours happened to be static, survive: the cover appears sliced in
@@ -2748,4 +2673,15 @@ func (a App) repaintSixelIfClobbered(frame string) {
 	// Atomic: this frame blanks the very cells the payload paints, so the two
 	// must render as one or the cover blinks on every lyric (MUS-30).
 	a.out.QueueAtomic(seq)
+}
+
+func (a *App) applyEQ() {
+	if a.engine != nil {
+		if err := a.engine.SetEQ(a.config.ActiveEQ()); err != nil {
+			a.status = "Could not reach audio engine"
+		}
+	}
+	if err := config.Save(a.config); err != nil {
+		a.status = "Could not save equalizer"
+	}
 }

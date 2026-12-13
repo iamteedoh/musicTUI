@@ -1,0 +1,241 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later
+     ## Author: iamteedoh
+     ## Name of Program: musicGUI
+     ## Date Created: 2026-12-12
+     ## Description: Desktop listening workspace, transport, library, and equalizer. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'"
+    />
+    <title>musicGUI</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div id="webDock">
+      <button data-do="service:close" title="Close player (Ctrl+W)" data-icon="arrow-left">musicGUI</button>
+      <button data-do="service:back" title="Back" data-icon="chevron-left"></button>
+      <button data-do="service:forward" title="Forward" data-icon="chevron-right"></button>
+      <button data-do="service:reload" title="Reload" data-icon="refresh-cw"></button>
+      <button data-do="service:open" id="webName"></button>
+      <span class="spacer"></span>
+      <span id="webOrigin"></span>
+    </div>
+    <div id="shell">
+      <nav>
+        <div class="brand">
+          <svg viewBox="0 0 36 36">
+            <linearGradient id="tint" x2="1" y2=".3">
+              <stop stop-color="#59ffe4" />
+              <stop offset=".52" stop-color="#56d5ff" />
+              <stop offset="1" stop-color="#a995ff" />
+            </linearGradient>
+            <path
+              d="M4 14v8m7-14v20m7-25v30m7-22v14m7-11v8"
+              stroke="url(#tint)"
+              stroke-width="4.2"
+              stroke-linecap="round"
+            /></svg
+          ><span>music<b>GUI</b></span>
+        </div>
+        <div class="navitems">
+          <small>Player</small>
+          <button data-go="player" data-icon="audio-lines">Now playing</button>
+          <button data-go="visual" data-icon="waves">Visualizer</button>
+          <button data-go="lyrics" data-icon="mic-vocal">Lyrics</button>
+          <button data-go="queue" data-icon="list-music">Queue</button>
+          <button data-go="mix" data-icon="disc-album">DJ Automix</button>
+          <small id="libraryLabel">Library</small>
+          <button data-go="plex" data-icon="library-big">Plex Music</button>
+          <button data-go="liked" data-icon="heart">Liked songs</button>
+          <button data-go="lists" data-icon="list-ordered">Playlists</button>
+          <button data-go="podcasts" data-icon="mic-2">Podcasts</button>
+          <button data-go="import" data-icon="download">Import</button>
+          <small id="streamLabel">Streaming</small>
+          <button data-go="spotify" data-icon="disc-3">Spotify</button>
+          <button data-go="radio" data-icon="radio-tower">Radio</button>
+          <button data-go="youtube" data-icon="circle-play">YouTube Music</button>
+          <button data-go="pandora" data-icon="radio">Pandora</button>
+          <button data-go="soundcloud" data-icon="cloud">SoundCloud</button>
+          <button data-go="tidal" data-icon="waves-horizontal">TIDAL</button>
+          <button data-go="iheart" data-icon="radio-tower">iHeartRadio</button>
+        </div>
+        <div class="bottom">
+          <button data-go="settings" data-icon="settings">Settings</button>
+          <button data-go="keys" data-icon="keyboard">Shortcuts</button>
+        </div>
+      </nav>
+      <header>
+        <form id="lookup">
+          <i data-icon="search"></i
+          ><input
+            id="search"
+            type="search"
+            aria-label="Search music"
+            placeholder="Search tracks, artists, albums"
+            autocomplete="off"
+          /><kbd>/</kbd>
+        </form>
+        <div class="spacer"></div>
+        <button id="source" data-go="settings">
+          <span class="light"></span><span id="connection">Connecting</span>
+        </button>
+        <button id="themeSwitch" data-do="theme" data-icon="palette" aria-haspopup="true" title="Next theme">
+          <span id="themeLabel">Auto</span>
+        </button>
+        <button
+          data-do="meters"
+          data-icon="activity"
+          title="Show or hide telemetry"
+          aria-pressed="true"
+        ></button>
+        <button data-do="smallEQ" data-icon="sliders-vertical" title="Toggle equalizer"></button>
+        <button data-do="side" data-icon="panel-right" title="Show or hide side panel"></button>
+        <button data-do="fullscreen" data-icon="maximize" title="Toggle fullscreen"></button>
+      </header>
+      <main>
+        <div id="workspace">
+          <div id="stage">
+            <section id="player">
+              <div id="meta">
+                <div id="art" class="artwork"></div>
+                <div class="details">
+                  <div class="eyebrow">
+                    <i data-icon="audio-lines"></i><span id="label">Now playing</span>
+                  </div>
+                  <h1 id="title">musicGUI</h1>
+                  <div id="artist"></div>
+                  <div id="album"></div>
+                  <div id="songActions"></div>
+                </div>
+              </div>
+              <div id="scene">
+                <canvas id="viz"></canvas>
+                <div id="caption"></div>
+                <div id="sceneTools">
+                  <button data-do="prevscene" data-icon="chevron-left" title="Previous visualizer"></button>
+                  <button data-do="scenes" id="sceneName"></button>
+                  <button data-do="nextscene" data-icon="chevron-right" title="Next visualizer"></button>
+                  <button data-do="response" id="response" data-icon="audio-lines">
+                    <span>Blend</span>
+                  </button>
+                  <button
+                    data-do="captions"
+                    id="captions"
+                    data-icon="mic-vocal"
+                    title="Synced lyrics (L)"
+                    aria-pressed="false"
+                    hidden
+                  ></button>
+                </div>
+                <button data-do="immersive" data-icon="expand" title="Expand visualizer (V)"></button>
+              </div>
+              <div id="meters" aria-label="Audio telemetry">
+                <div class="stereo">
+                  <small>Signal · dBFS</small>
+                  <div>
+                    <b>L</b><i><em></em></i><output>−∞</output>
+                  </div>
+                  <div>
+                    <b>R</b><i><em></em></i><output>−∞</output>
+                  </div>
+                </div>
+                <div class="history">
+                  <small>Energy <output></output></small><canvas id="trail" width="384" height="52"></canvas>
+                </div>
+                <div class="rate"><small>Tempo</small><strong>—</strong> BPM</div>
+                <div class="bands">
+                  <small>Low · Mid · High</small>
+                  <div>
+                    <i><em></em></i><i><em></em></i><i><em></em></i>
+                  </div>
+                </div>
+                <div class="remaining"><small>Queue left</small><strong>—</strong></div>
+                <div class="session"><small>Listening</small><strong>0:00</strong></div>
+              </div>
+            </section>
+            <div id="browser" hidden></div>
+            <section id="transport">
+              <div class="seek">
+                <time id="elapsed">0:00</time
+                ><input
+                  aria-label="Playback position"
+                  id="seek"
+                  type="range"
+                  min="0"
+                  max="1000"
+                  value="0"
+                /><time id="duration">0:00</time>
+              </div>
+              <div class="controls">
+                <button data-do="save" data-icon="bookmark-plus" title="Save to playlist"></button>
+                <button data-do="shuffle" data-icon="shuffle" title="Shuffle upcoming tracks"></button>
+                <button data-do="prev" data-icon="skip-back" title="Previous (P)"></button>
+                <button data-do="play" id="play" title="Play (Space)"></button>
+                <button data-do="next" data-icon="skip-forward" title="Next (N)"></button>
+                <button data-do="repeat" id="repeat"></button>
+                <div class="volume">
+                  <button data-do="mute" id="mute" title="Mute"></button
+                  ><input aria-label="Volume" id="volume" type="range" min="0" max="100" />
+                </div>
+              </div>
+            </section>
+          </div>
+          <section id="eq">
+            <div class="sectionTitle">
+              <i data-icon="sliders-vertical"></i>Equalizer
+              <button id="bypass" data-do="bypass" role="switch" aria-label="Enable equalizer">
+                <span></span>
+              </button>
+              <div class="spacer"></div>
+              <button id="preset" data-do="presets"></button>
+              <button data-do="reset" data-icon="rotate-ccw" title="Reset to Flat"></button>
+            </div>
+            <div id="bands">
+              <div class="scale"><span>+12</span><span>0 dB</span><span>−12</span></div>
+              <div id="graph">
+                <svg id="curve" viewBox="0 0 1000 240" preserveAspectRatio="none">
+                  <defs>
+                    <linearGradient id="spectrum">
+                      <stop stop-color="#44efd7" />
+                      <stop offset=".47" stop-color="#4bc8ff" />
+                      <stop offset="1" stop-color="#ad90ff" />
+                    </linearGradient>
+                  </defs>
+                  <path id="fill" fill="url(#spectrum)" opacity=".09" />
+                  <path
+                    id="line"
+                    fill="none"
+                    stroke="url(#spectrum)"
+                    stroke-width="2"
+                    vector-effect="non-scaling-stroke"
+                  />
+                </svg>
+              </div>
+            </div>
+          </section>
+        </div>
+        <aside>
+          <div class="tabs">
+            <button data-tab="queue">Queue</button><button data-tab="lyrics">Lyrics</button>
+          </div>
+          <div id="timing"></div>
+          <div id="pane"></div>
+        </aside>
+      </main>
+    </div>
+    <dialog id="dialog"></dialog>
+    <div id="popup" hidden></div>
+    <div id="toast" role="status" hidden></div>
+    <script src="meters.js"></script>
+    <script src="youtube.js"></script>
+    <script src="services.js"></script>
+    <script src="studio.js"></script>
+    <script src="visuals.js"></script>
+    <script src="player.js"></script>
+  </body>
+</html>
