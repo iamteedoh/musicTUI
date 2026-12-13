@@ -361,6 +361,7 @@ func (c *Client) ClassifyMusicPlaylists(ctx context.Context, playlists []Playlis
 	// Phase 1: sample up to samplePerPlaylist video IDs per playlist concurrently.
 	samples := make(map[string][]string, len(candidates))
 	var mu sync.Mutex
+	var sampleErr error
 	sem := make(chan struct{}, maxWorkers)
 	var wg sync.WaitGroup
 	sampleStr := strconv.Itoa(samplePerPlaylist)
@@ -381,6 +382,11 @@ func (c *Client) ClassifyMusicPlaylists(ctx context.Context, playlists []Playlis
 			}
 			var body playlistItemsResp
 			if err := c.get(ctx, "/playlistItems", params, &body); err != nil {
+				mu.Lock()
+				if sampleErr == nil {
+					sampleErr = err
+				}
+				mu.Unlock()
 				return
 			}
 			vids := make([]string, 0, len(body.Items))
@@ -397,6 +403,9 @@ func (c *Client) ClassifyMusicPlaylists(ctx context.Context, playlists []Playlis
 		}(pl.ID)
 	}
 	wg.Wait()
+	if sampleErr != nil {
+		return nil, sampleErr
+	}
 
 	// Phase 2: batch all unique sampled video IDs into 50-ID /videos calls.
 	seen := make(map[string]bool, len(samples)*samplePerPlaylist)

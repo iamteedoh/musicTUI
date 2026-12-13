@@ -1602,10 +1602,8 @@ func (a App) handleYTAccountMsg(msg tuiYTAccountMsg) (tea.Model, tea.Cmd) {
 		g.acctEditing = false
 		g.acctPlaylists = res.Playlists
 		g.acctMusicClassified = res.MusicClassified
-		if !g.acctMusicTouched {
-			g.acctMusicOnly = res.MusicClassified && g.musicPlaylistCount() > 0
-		} else if !res.MusicClassified {
-			g.acctMusicOnly = false
+		if res.MusicClassified && !g.acctMusicTouched {
+			g.acctMusicOnly = g.musicPlaylistCount() > 0
 		}
 		validIDs := make(map[string]bool, len(res.Playlists))
 		for _, pl := range res.Playlists {

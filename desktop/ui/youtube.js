@@ -272,10 +272,8 @@ function openYouTubeImport(initial, onSaved, play, playlists, openExisting, save
   function applyAccountPlaylists(res) {
     acct.playlists = res.Playlists || []
     acct.musicClassified = !!res.MusicClassified
-    if (!acct.musicToggleTouched) {
-      acct.musicOnly = acct.musicClassified && acct.playlists.some((p) => p.IsMusic)
-    } else if (!acct.musicClassified) {
-      acct.musicOnly = false
+    if (acct.musicClassified && !acct.musicToggleTouched) {
+      acct.musicOnly = acct.playlists.some((p) => p.IsMusic)
     }
     const validIDs = new Set(
       acct.playlists.filter((p) => !acct.musicOnly || !acct.musicClassified || p.IsMusic).map((p) => p.ID),
