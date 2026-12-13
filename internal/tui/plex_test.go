@@ -152,10 +152,10 @@ func TestLineSyncAcrossViewsAndRestarts(t *testing.T) {
 	a.onboard.Close()
 	a.playback.Track = &model.Track{ID: "test", Duration: time.Minute, Name: "Song"}
 	a.playback.IsPlaying = true
-	a.playback.Position = 3990 * time.Millisecond
+	a.playback.Position = 3500 * time.Millisecond
 	a.positionAt = time.Now().Add(-time.Second)
 	a.lyrics.SetLyrics(lyrics.Parse("[00:00]Zero\n[00:02]One\n[00:04]Two\n[00:04]Translation\n[00:28]Three\n[00:30]Four"), "test")
-	if a.lyricPosition() != 3990 || a.lyrics.LineInterval != 2000 {
+	if a.lyricPosition() != 3500 || a.lyrics.LineInterval != 2000 {
 		t.Fatal("early playhead or invalid line interval")
 	}
 	press := func(r rune) { m, _ := a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}}); a = m.(App) }
@@ -171,16 +171,16 @@ func TestLineSyncAcrossViewsAndRestarts(t *testing.T) {
 	}
 	press(']')
 	cfg := config.Load()
-	if a.lyricPosition() != 2090 || cfg.LyricOffset != 100 || cfg.LyricLines != -1 {
+	if a.lyricPosition() != 1600 || cfg.LyricOffset != 100 || cfg.LyricLines != -1 {
 		t.Fatal("adjustment not saved")
 	}
 	a.lyrics.SetLyrics(lyrics.Parse("[00:00]New\n[00:03]song"), "next")
-	if a.lyricPosition() != 1090 {
+	if a.lyricPosition() != 600 {
 		t.Fatal("line correction did not adapt to song")
 	}
 	press('\\')
 	cfg = config.Load()
-	if cfg.LyricOffset != 0 || cfg.LyricLines != 0 || a.lyricPosition() != 3990 {
+	if cfg.LyricOffset != 0 || cfg.LyricLines != 0 || a.lyricPosition() != 3500 {
 		t.Fatal("reset failed")
 	}
 }

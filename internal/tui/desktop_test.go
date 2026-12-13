@@ -79,8 +79,8 @@ func TestDesktopOutputWatchFallbackAndCancellation(t *testing.T) {
 func TestDesktopVocalAndPercussionSignalsAreIndependentOfBeat(t *testing.T) {
 	a := queueFixture(t)
 	a.createEngine("")
-	if a.engine.DesktopAnalysis {
-		t.Fatal("terminal enabled the desktop analyzer")
+	if !a.engine.DesktopAnalysis {
+		t.Fatal("terminal did not request vocal/percussion audio analysis")
 	}
 	a.desktop = true
 	a.createEngine("")

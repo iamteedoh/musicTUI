@@ -2,19 +2,21 @@
 // ## Author: iamteedoh
 // ## Name of Program: musicTUI library browser
 // ## Date Created: 2026-12-12
-// ## Description: Draw the navigation, library, sleeve, queue and transport.
+// ## Description: Draw the musicGUI-matched navigation sidebar, stage, library, sleeve, right Queue/Lyrics panel, and transport.
 
 package tui
 
 import (
 	"fmt"
-	tea "github.com/charmbracelet/bubbletea"
 	"strings"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/iamteedoh/musicTUI/internal/model"
+	"github.com/iamteedoh/musicTUI/internal/studio"
+	"github.com/iamteedoh/musicTUI/internal/theme"
 	"github.com/iamteedoh/musicTUI/internal/tui/components"
 )
 
@@ -22,12 +24,10 @@ func (a App) content(w, h int) string {
 	th := a.theme
 	var viewContent string
 	switch a.view {
+	case model.ViewHome:
+		viewContent = a.nowPlayingStageView(w, h)
 	case model.ViewPlex:
 		viewContent = a.plexView(w, h)
-	case model.ViewHome:
-		a.home.Plex = a.plex.profile.Library.Title
-		a.home.Version = a.version
-		viewContent = a.home.View(th, w, h)
 	case model.ViewLibrary:
 		if a.client == nil && len(a.library.Tracks) == 0 {
 			viewContent = " Ctrl+L  Connect Spotify for Liked Songs"
@@ -42,7 +42,22 @@ func (a App) content(w, h int) string {
 	case model.ViewPlaylists:
 		viewContent = a.playlistsView(w, h)
 	case model.ViewLyrics:
-		viewContent = a.reading(w, h)
+		toolbar := a.activeLyrics().SyncToolbar(th, w, a.config.LyricOffset, a.config.LyricLines)
+		if h >= 5 {
+			viewContent = toolbar + "\n\n" + a.reading(w, h-2)
+		} else {
+			viewContent = a.reading(w, h)
+		}
+	case model.ViewQueue:
+		if a.isStreaming() && a.studio.live.list.music() {
+			viewContent = a.streamQueueView(w, h)
+		} else {
+			viewContent = a.queueView(w, h)
+		}
+	case model.ViewMix:
+		viewContent = a.mixView(w, h)
+	case model.ViewEqualizer:
+		viewContent = a.eq.View(th, a.config, w, h, a.focus == model.FocusContent)
 	case model.ViewSettings:
 		viewContent = a.settings.View(th, a.config, w, h)
 	case model.ViewHelp:
@@ -50,14 +65,22 @@ func (a App) content(w, h int) string {
 	case model.ViewImport:
 		viewContent = a.importv.View(th, w, h)
 	default:
-		viewContent = lipgloss.NewStyle().
-			Foreground(th.FgMuted).Italic(true).
-			Render("  Coming soon...")
+		if isStudioView(a.view) {
+			viewContent = a.studioView(w, h)
+		} else {
+			viewContent = lipgloss.NewStyle().
+				Foreground(th.FgMuted).Italic(true).
+				Render("  Coming soon...")
+		}
 	}
 
 	return viewContent
 }
+
 func (a App) featuredTrack() *model.Track {
+	if a.isStreaming() {
+		return a.activePlayback().Track
+	}
 	if a.playback.Track != nil {
 		return a.playback.Track
 	}
@@ -78,13 +101,40 @@ func (a App) featuredTrack() *model.Track {
 		if t, ok := item.(model.Track); ok {
 			return &t
 		}
+	default:
+		if isStudioView(a.view) && a.studio != nil {
+			var it *studio.Item
+			if a.studio.episodeView != nil {
+				it = a.studio.episodeView
+			} else if a.studio.previewItem != nil {
+				it = a.studio.previewItem
+			} else {
+				rows := a.studio.rows
+				if a.view == model.ViewYouTube && !a.studio.ytShowingRes {
+					rows = a.studio.ytShelfItems()
+				}
+				if a.studio.cursor >= 0 && a.studio.cursor < len(rows) {
+					it = &rows[a.studio.cursor]
+				}
+			}
+			if it != nil {
+				t := model.Track{
+					ID:       it.ID,
+					Name:     it.Title,
+					Duration: time.Duration(it.MS) * time.Millisecond,
+					Artists:  []model.Artist{{Name: it.Detail}},
+					Album:    &model.AlbumRef{Name: it.Album, ImageURL: it.Art},
+				}
+				return &t
+			}
+		}
 	}
 	return nil
 }
 
 // Debounce arrow-key repeats so scrolling doesn't fetch a cover per row.
 func (a *App) previewCover() tea.Cmd {
-	if a.playback.Track != nil && !a.resumePending {
+	if a.isStreaming() || (a.playback.Track != nil && !a.resumePending) {
 		return nil
 	}
 	t := a.featuredTrack()
@@ -112,6 +162,9 @@ func (a *App) previewCover() tea.Cmd {
 		return nil
 	}
 	a.artwork.SetAlbumInfo(album, t.ArtistNames())
+	if strings.HasPrefix(url, "/media-art/") && a.studio != nil {
+		return studioCoverCmd(a.studio.ensureCatalog(), url)
+	}
 	if t.PlexPart != "" {
 		return plexCoverCmd(c, url)
 	}
@@ -243,27 +296,45 @@ func (a App) queueView(w, h int) string {
 }
 
 func (a App) reading(w, h int) string {
-	if a.resumePending {
+	if a.resumePending && !a.isStreaming() {
 		return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, lipgloss.NewStyle().Foreground(a.theme.Accent).Bold(true).Render("Space   Resume listening"))
 	}
-	pos := a.lyricPosition()
-	return a.lyrics.ViewAt(a.theme, w, h, pos, pos+(a.livePlayback().Position-a.playback.Position).Milliseconds())
+	if a.isStreaming() {
+		b := a.studio.live
+		if b.item.Live || (b.item.Kind != "youtube" && b.item.Kind != "soundcloud") {
+			return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, lipgloss.NewStyle().Foreground(a.theme.FgMuted).Italic(true).Render("Lyrics are unavailable for this source."))
+		}
+	}
+	pos, motion := a.activeLyricTimes()
+	return a.activeLyrics().ViewAt(a.theme, w, h, pos, motion)
 }
 
-// Keep the song list at a constant size while the listening area changes.
+// Keep the song list at a constant size while the right listening panel updates.
+// Mirrors musicGUI's <aside> with sleeve + track title + Queue | Lyrics tabs!
 func (a App) listening(col, row, w, h int) string {
 	th, t := a.theme, a.featuredTrack()
 	dim := lipgloss.NewStyle().Foreground(th.FgDim)
 	title := lipgloss.NewStyle().Foreground(th.Fg).Bold(true)
 	accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
 	center := func(s string) string {
-		return lipgloss.PlaceHorizontal(w, lipgloss.Center, ansi.Truncate(s, w-2, "…"))
+		return lipgloss.PlaceHorizontal(w, lipgloss.Center, ansi.Truncate(s, max(4, w-2), "…"))
 	}
-	artH := min(22, (w-2)/2, h/2)
+
+	// Effective side tab: mirror musicGUI (when viewing Lyrics center, show Queue;
+	// when viewing Queue center, show Lyrics; otherwise use rightTab / showLyrics).
+	sideLyrics := a.rightTab == 1
+	if a.view == model.ViewLyrics {
+		sideLyrics = false
+	} else if a.view == model.ViewQueue {
+		sideLyrics = true
+	}
+
+	// Sleeve starts at top of right column (so row is exact for Kitty & Sixel!).
+	artH := min(18, (w-2)/2, h/2)
 	if a.showLyrics && a.view != model.ViewLyrics && h < 24 {
 		artH = min(artH, max(0, h-11))
 	}
-	if artH < 4 {
+	if artH < 4 || (a.isStreaming() && a.studio.live.item.Art == "") {
 		artH = 0
 	}
 	lines := []string{}
@@ -274,6 +345,7 @@ func (a App) listening(col, row, w, h int) string {
 		}
 	}
 
+	// Track info header
 	if t == nil {
 		lines = append(lines, center(accent.Render("musicTUI")), center(dim.Render(a.version)))
 	} else {
@@ -282,30 +354,63 @@ func (a App) listening(col, row, w, h int) string {
 			lines = append(lines, center(dim.Render(t.Album.Name)))
 		}
 	}
-	if a.playback.Track == nil {
+
+	// Queue | Lyrics tab header matching musicGUI's <aside><div class="tabs">
+	// Highlights cleanly with solid accent when right panel owns keyboard focus.
+	if h-len(lines) >= 6 {
+		activeTab := lipgloss.NewStyle().Foreground(th.Accent).Background(th.SurfaceBright).Bold(true)
+		if a.focus == model.FocusRight {
+			activeTab = lipgloss.NewStyle().Foreground(th.Bg).Background(th.Accent).Bold(true)
+		}
+		qLbl, lLbl := dim.Render("  Queue  "), dim.Render("  Lyrics  ")
+		if !sideLyrics {
+			qLbl = activeTab.Render("  Queue  ")
+		} else {
+			lLbl = activeTab.Render("  Lyrics  ")
+		}
+		lines = append(lines, "", lipgloss.PlaceHorizontal(w, lipgloss.Center, qLbl+" "+lLbl))
+	}
+
+	if a.playback.Track == nil && !a.isStreaming() {
 		if t != nil && a.focus != model.FocusSidebar && a.actions == nil {
 			lines = append(lines, "", center(dim.Render("Enter  Play selection")))
 		}
 		return strings.Join(lines, "\n")
 	}
+
 	left := h - len(lines)
-	lyricH := 0
-	if a.showLyrics && a.view != model.ViewLyrics && left >= 4 {
-		lyricH = min(11, max(3, left*2/3))
-		if left <= 8 {
-			lyricH = left - 1
+	if left < 3 {
+		return strings.Join(lines, "\n")
+	}
+
+	if sideLyrics {
+		if a.showLyrics {
+			if left >= 5 && a.activeLyrics().Synced {
+				lines = append(lines, a.activeLyrics().SyncToolbar(th, w, a.config.LyricOffset, a.config.LyricLines))
+				left--
+			}
+			lines = append(lines, fitRows(a.reading(w, left), w, left)...)
+		} else {
+			lines = append(lines, "", center(dim.Render("Lyrics hidden · l to show")))
+		}
+		return strings.Join(lines, "\n")
+	}
+
+	// Queue tab (with optional compact visualizer above when browsing non-Home views)
+	if a.view != model.ViewHome && !a.resumePending && left >= 10 {
+		vizH := min(6, left/3)
+		if vizH >= 3 {
+			lines = append(lines, fitRows(a.viz.View(th, w, vizH), w, vizH)...)
+			left -= vizH
 		}
 	}
-	vizH := min(9, left-lyricH-1)
-	if vizH >= 3 && !a.resumePending {
-		lines = append(lines, fitRows(a.viz.View(th, w, vizH), w, vizH)...)
-	}
-	if lyricH > 0 {
+	if left >= 4 {
 		lines = append(lines, "")
-		lines = append(lines, fitRows(a.reading(w, lyricH), w, lyricH)...)
-	}
-	if n := h - len(lines) - 1; n >= 4 && !a.queue.IsEmpty() && a.focus != model.FocusRight {
-		lines = append(lines, "", a.queueView(w, n))
+		if a.isStreaming() && a.studio.live.list.music() {
+			lines = append(lines, a.streamQueueView(w, left-1))
+		} else {
+			lines = append(lines, a.queueView(w, left-1))
+		}
 	}
 	return strings.Join(lines, "\n")
 }
@@ -313,11 +418,15 @@ func (a App) listening(col, row, w, h int) string {
 // The tab bar drops secondary details on small terminals. Keep repeat
 // beside the playback time so it is visible at every supported width.
 func (a App) repeatIndicator() string {
-	if a.queue.Repeat == model.RepeatOff {
+	rep := a.queue.Repeat
+	if a.isStreaming() && a.studio.live.list.music() {
+		rep = a.studio.live.list.repeat
+	}
+	if rep == model.RepeatOff {
 		return ""
 	}
 	return lipgloss.NewStyle().Foreground(a.theme.Accent).Bold(true).
-		Render("r Repeat "+strings.ToLower(a.queue.Repeat.String())) + "  "
+		Render("r Repeat "+strings.ToLower(rep.String())) + "  "
 }
 
 func (a App) transport(pb model.PlaybackState, w int) string {
@@ -332,18 +441,18 @@ func (a App) transport(pb model.PlaybackState, w int) string {
 			return dim.Render(" Esc  Back to music")
 		}
 		if a.focus == model.FocusSidebar {
-			return " " + accent.Render("← →") + "  " + dim.Render("Browse") + "     " + accent.Render("Enter") + "  " + dim.Render("Open")
+			return " " + accent.Render("↑ ↓") + "  " + dim.Render("Browse") + "     " + accent.Render("Enter") + "  " + dim.Render("Open")
 		}
-		return " " + dim.Render("←  Navigation    →  Queue")
+		return " " + dim.Render("←  Sidebar    →  Queue    Ctrl+T  Themes")
 	}
 	icon := "▶"
 	if !pb.IsPlaying {
 		icon = "Ⅱ"
 	}
-	if a.status == "Loading track..." {
+	if a.status == "Loading track..." || (a.isStreaming() && a.studio.live.buffering) {
 		icon = "◌"
 	}
-	if a.resumePending {
+	if a.resumePending && !a.isStreaming() {
 		icon = "Space  Resume"
 	}
 	name := pb.Track.Name
@@ -352,17 +461,100 @@ func (a App) transport(pb model.PlaybackState, w int) string {
 	}
 	pos := int(pb.Position.Seconds())
 	stamp := fmt.Sprintf("%d:%02d  /  %s", pos/60, pos%60, pb.Track.FormatDuration())
+	if a.isStreaming() && a.studio.live.item.Live {
+		stamp = "● LIVE"
+	}
 	right := a.repeatIndicator() + dim.Render(stamp+" ")
-	if a.resumePending && w-lipgloss.Width(right) < 22 {
+	if a.resumePending && !a.isStreaming() && w-lipgloss.Width(right) < 22 {
 		icon = "Ⅱ"
 	}
-	left := " " + accent.Render(icon) + "  " + lipgloss.NewStyle().Foreground(th.Fg).Bold(true).Render(ansi.Truncate(name, w-lipgloss.Width(right)-lipgloss.Width(icon)-5, "…"))
+	left := " " + accent.Render(icon) + "  " + lipgloss.NewStyle().Foreground(th.Fg).Bold(true).Render(ansi.Truncate(name, max(6, w-lipgloss.Width(right)-lipgloss.Width(icon)-5), "…"))
 	return components.StatusBar(left, right, w, th)
+}
+
+func paneRail(title string, w int, active bool, th theme.Theme) string {
+	if w <= 0 {
+		return ""
+	}
+	ch := "─"
+	style := lipgloss.NewStyle().Foreground(th.Border)
+	labelStyle := lipgloss.NewStyle().Foreground(th.FgMuted)
+	prefix := "── "
+	if active {
+		ch = "━"
+		style = lipgloss.NewStyle().Foreground(th.Accent)
+		labelStyle = lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
+		prefix = "━━ ● "
+	}
+	lbl := ansi.Truncate(title, max(2, w-lipgloss.Width(prefix)-2), "…")
+	head := style.Render(prefix) + labelStyle.Render(lbl) + " "
+	rem := max(0, w-lipgloss.Width(head))
+	return head + style.Render(strings.Repeat(ch, rem))
+}
+
+func (a App) centerPaneTitle() string {
+	if a.actions != nil {
+		return "ACTIONS"
+	}
+	if a.edit.clear {
+		return "CLEAR QUEUE"
+	}
+	if a.focus == model.FocusRight && a.view != model.ViewHelp {
+		if a.isStreaming() && a.studio.live.list.music() {
+			return "STREAM QUEUE"
+		}
+		return "QUEUE"
+	}
+	if a.eqFocused {
+		return "NOW PLAYING · EQUALIZER"
+	}
+	switch a.view {
+	case model.ViewHome:
+		return "NOW PLAYING"
+	case model.ViewPlex:
+		return "PLEX MUSIC"
+	case model.ViewLibrary:
+		return "LIKED SONGS"
+	case model.ViewPlaylists:
+		return "PLAYLISTS"
+	case model.ViewSearch:
+		return "SEARCH"
+	case model.ViewLyrics:
+		return "LYRICS"
+	case model.ViewQueue:
+		return "QUEUE"
+	case model.ViewMix:
+		return "DJ AUTOMIX"
+	case model.ViewEqualizer:
+		return "EQUALIZER"
+	case model.ViewRadio:
+		return "RADIO"
+	case model.ViewPodcasts:
+		return "PODCASTS"
+	case model.ViewYouTube:
+		return "YOUTUBE MUSIC"
+	case model.ViewSoundCloud:
+		return "SOUNDCLOUD"
+	case model.ViewIHeart:
+		return "IHEART RADIO"
+	case model.ViewPandora:
+		return "PANDORA"
+	case model.ViewTidal:
+		return "TIDAL"
+	case model.ViewImport:
+		return "IMPORT"
+	case model.ViewSettings:
+		return "SETTINGS"
+	case model.ViewHelp:
+		return "SHORTCUTS"
+	default:
+		return "MUSIC"
+	}
 }
 
 func (a App) browserView() string {
 	w, h := a.width, a.height
-	pb := a.livePlayback()
+	pb := a.activePlayback()
 	pad, gap := 1, 3
 	if w >= 110 {
 		pad, gap = 3, 5
@@ -380,33 +572,112 @@ func (a App) browserView() string {
 		bodyH--
 	}
 	setup := a.view == model.ViewPlex && a.plex.stage != plexBrowse
-	rightW, leftW := 0, inner
-	if w >= 80 && !setup && a.view != model.ViewHelp {
-		rightW = min(70, inner*38/100)
-		leftW = inner - rightW - gap
+
+	// Wide layout (>= 112 cols): musicGUI 3-column shell (Left Sidebar | Center Stage | Right Aside)
+	sidebarW := 0
+	if w >= 112 && !setup && a.view != model.ViewHelp {
+		sidebarW = 21
 	}
-	var left string
-	if a.actions != nil {
-		left = a.actionView(leftW, bodyH)
-	} else if a.focus == model.FocusRight && a.view != model.ViewHelp {
-		left = a.queueView(leftW, bodyH)
-	} else if rightW == 0 && !setup && a.view != model.ViewHelp && a.showLyrics && pb.Track != nil && a.view != model.ViewLyrics && bodyH >= 10 {
-		lh := min(9, bodyH/3)
-		left = strings.Join(fitRows(a.content(leftW, bodyH-lh-1), leftW, bodyH-lh-1), "\n") + "\n\n" + a.reading(leftW, lh)
-	} else {
-		left = a.content(leftW, bodyH)
-	}
-	body := fitRows(left, leftW, bodyH)
-	if rightW > 0 {
-		x := pad + leftW + gap + 1
-		right := fitRows(a.listening(x, top+1, rightW, bodyH), rightW, bodyH)
-		for i := range body {
-			body[i] += strings.Repeat(" ", gap) + right[i]
+	rightW := 0
+	if w >= 80 && !setup && a.view != model.ViewHelp && !a.config.HideSidePanel {
+		if sidebarW > 0 {
+			rightW = min(44, inner*30/100)
+		} else {
+			rightW = min(70, inner*38/100)
 		}
 	}
+	leftW := inner
+	if sidebarW > 0 {
+		leftW -= sidebarW + 3 // 21 + " │ "
+	}
+	if rightW > 0 {
+		leftW -= rightW + gap
+	}
+	if leftW < 24 && rightW > 0 {
+		rightW = 0
+		leftW = inner
+		if sidebarW > 0 {
+			leftW -= sidebarW + 3
+		}
+	}
+
+	var center string
+	if a.actions != nil {
+		center = a.actionView(leftW, bodyH)
+	} else if a.focus == model.FocusRight && a.view != model.ViewHelp {
+		if a.isStreaming() && a.studio.live.list.music() {
+			center = a.streamQueueView(leftW, bodyH)
+		} else {
+			center = a.queueView(leftW, bodyH)
+		}
+	} else if rightW == 0 && !setup && a.view != model.ViewHelp && a.showLyrics && pb.Track != nil && a.view != model.ViewLyrics && a.view != model.ViewHome && bodyH >= 10 {
+		lh := min(9, bodyH/3)
+		center = strings.Join(fitRows(a.content(leftW, bodyH-lh-1), leftW, bodyH-lh-1), "\n") + "\n\n" + a.reading(leftW, lh)
+	} else {
+		center = a.content(leftW, bodyH)
+	}
+
+	body := fitRows(center, leftW, bodyH)
+
+	// Sleek structural vertical grid dividers between Sidebar │ Center │ Right Aside.
+	// The divider beside the focused pane subtly highlights in the theme accent color.
+	leftDivStyle := lipgloss.NewStyle().Foreground(a.theme.Border)
+	leftDivGlyph := "│"
+	if a.focus == model.FocusSidebar {
+		leftDivStyle = lipgloss.NewStyle().Foreground(a.theme.Accent)
+		leftDivGlyph = "┃"
+	}
+	rightDivStyle := lipgloss.NewStyle().Foreground(a.theme.Border)
+	rightDivGlyph := "│"
+	if a.focus == model.FocusRight {
+		rightDivStyle = lipgloss.NewStyle().Foreground(a.theme.Accent)
+		rightDivGlyph = "┃"
+	}
+
+	// Prepend musicGUI left sidebar column on wide terminals with crisp vertical grid line.
+	if sidebarW > 0 {
+		navRows := fitRows(a.sidebar.View(a.theme, a.view, a.focus == model.FocusSidebar, sidebarW, bodyH), sidebarW, bodyH)
+		sep := " " + leftDivStyle.Render(leftDivGlyph) + " "
+		for i := range body {
+			body[i] = navRows[i] + sep + body[i]
+		}
+	}
+
+	// Append right panel column (Artwork + Queue / Lyrics tabs) with crisp vertical grid line.
+	if rightW > 0 {
+		x := pad + leftW + gap + 1
+		if sidebarW > 0 {
+			x += sidebarW + 3
+		}
+		right := fitRows(a.listening(x, top+1, rightW, bodyH), rightW, bodyH)
+		lpad := (gap - 1) / 2
+		rpad := gap - 1 - lpad
+		sep := strings.Repeat(" ", lpad) + rightDivStyle.Render(rightDivGlyph) + strings.Repeat(" ", rpad)
+		for i := range body {
+			body[i] += sep + right[i]
+		}
+	}
+
 	margin := strings.Repeat(" ", pad)
 	lines := make([]string, top)
 	lines[top-2] = a.titleBar()
+	// Structural top pane rail separating Header from the 3-column grid (lights up focused pane!).
+	if top >= 2 && !setup && a.view != model.ViewHelp {
+		rail := ""
+		if sidebarW > 0 {
+			rail += paneRail("MENU", sidebarW, a.focus == model.FocusSidebar, a.theme) + "   "
+		}
+		centerActive := a.focus == model.FocusContent || (a.focus == model.FocusRight && rightW == 0)
+		rail += paneRail(a.centerPaneTitle(), leftW, centerActive, a.theme)
+		if rightW > 0 {
+			rightTitle := "QUEUE · LYRICS"
+			if a.rightTab == 1 || a.view == model.ViewQueue {
+				rightTitle = "LYRICS · QUEUE"
+			}
+			rail += strings.Repeat(" ", gap) + paneRail(rightTitle, rightW, a.focus == model.FocusRight, a.theme)
+		}
+		lines[top-1] = margin + rail
+	}
 	for _, l := range body {
 		lines = append(lines, margin+l)
 	}
@@ -416,6 +687,8 @@ func (a App) browserView() string {
 	progress := ""
 	if pb.Track != nil && pb.Track.Duration > 0 {
 		progress = a.theme.GradientProgress(min(inner, max(0, int(float64(inner)*float64(pb.Position)/float64(pb.Track.Duration)))), inner)
+	} else {
+		progress = lipgloss.NewStyle().Foreground(a.theme.Border).Render(strings.Repeat("─", max(0, inner)))
 	}
 	if note := a.feedback(inner); note != "" {
 		if h >= 22 {
@@ -430,7 +703,9 @@ func (a App) browserView() string {
 	}
 	lines = append(lines, margin+a.footer(inner, pb, setup))
 	output := strings.Join(lines, "\n")
-	if a.modal.Active {
+	if a.themePicker.Active {
+		output = components.Overlay(output, a.themePicker.View(a.theme, a.termBg, w, h), w, h)
+	} else if a.modal.Active {
 		output = components.Overlay(output, a.modal.View(a.theme, w, h), w, h)
 	}
 	if rightW > 0 {

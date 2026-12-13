@@ -70,6 +70,9 @@ func (a App) selection() ([]model.Track, int) {
 
 func (a *App) queueChanged() {
 	a.mixFade = 0
+	if a.mix != nil {
+		a.mix.confirmed = false
+	}
 	a.edit.changed = true
 	a.edit.undo = nil
 	a.status = ""
@@ -229,9 +232,41 @@ func (a *App) clearQueue(keep bool) {
 }
 
 func (a App) handleRightKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	q := &a.queue
-	i := a.queueCursor
 	key := msg.String()
+	// Streaming queue navigation when a YouTube/SoundCloud streaming queue is active.
+	if a.isStreaming() && a.studio.live.list.music() {
+		b := a.studio.live
+		n := len(b.list.tracks)
+		i := min(max(0, a.queueCursor), max(0, n-1))
+		switch key {
+		case "esc", "h", "left":
+			a.toggleQueue()
+			return a, nil
+		case "x":
+			a.studio.stopBroadcast(&a)
+			a.notice("Returned to saved music queue")
+			return a, nil
+		case "j", "down":
+			if n > 0 {
+				a.queueCursor = min(n-1, i+1)
+			}
+		case "k", "up":
+			a.queueCursor = max(0, i-1)
+		case "enter":
+			return a, a.streamSelect(i)
+		case "d", "delete":
+			a.streamDrop(i)
+			a.queueCursor = min(max(0, a.queueCursor), max(0, len(b.list.tracks)-1))
+		}
+		return a, nil
+	}
+	q := &a.queue
+	if q.IsEmpty() {
+		a.queueCursor = 0
+	} else {
+		a.queueCursor = min(max(0, a.queueCursor), q.Len()-1)
+	}
+	i := a.queueCursor
 	if a.edit.clear {
 		switch key {
 		case "y", "Y":

@@ -44,15 +44,16 @@ func (c *Catalog) present(r record) Item {
 	}
 	return item
 }
-func (c *Catalog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+
+// ArtworkBytes resolves a catalog-issued /media-art/<id> path to cached PNG/JPEG bytes.
+func (c *Catalog) ArtworkBytes(ctx context.Context, path string) ([]byte, error) {
 	c.mu.Lock()
-	source, ok := c.images[r.URL.Path]
+	source, ok := c.images[path]
 	c.mu.Unlock()
-	if !ok || r.Method != http.MethodGet {
-		http.NotFound(w, r)
-		return
+	if !ok {
+		return nil, errors.New("artwork not found")
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 18*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
 	defer cancel()
 	stop := context.AfterFunc(c.ctx, cancel)
 	defer stop()
@@ -60,18 +61,39 @@ func (c *Catalog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case c.artSlots <- struct{}{}:
 		defer func() { <-c.artSlots }()
 	case <-ctx.Done():
-		http.NotFound(w, r)
-		return
+		return nil, ctx.Err()
 	}
-	name := filepath.Join(c.dir, "thumbnails", filepath.Base(r.URL.Path))
+	name := filepath.Join(c.dir, "thumbnails", filepath.Base(path))
 	b, err := os.ReadFile(name)
 	if err != nil || len(b) == 0 || len(b) > 1<<20 {
 		b, err = c.loadArt(ctx, source)
 		if err != nil {
-			http.NotFound(w, r)
-			return
+			return nil, err
 		}
 		storeThumbnail(name, b)
+	}
+	return b, nil
+}
+
+// ArtworkImage decodes a catalog-issued /media-art/<id> thumbnail for terminal cover rendering.
+func (c *Catalog) ArtworkImage(ctx context.Context, path string) (image.Image, error) {
+	b, err := c.ArtworkBytes(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	img, _, err := image.Decode(bytes.NewReader(b))
+	return img, err
+}
+
+func (c *Catalog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.NotFound(w, r)
+		return
+	}
+	b, err := c.ArtworkBytes(r.Context(), r.URL.Path)
+	if err != nil {
+		http.NotFound(w, r)
+		return
 	}
 	w.Header().Set("Content-Type", http.DetectContentType(b))
 	w.Header().Set("X-Content-Type-Options", "nosniff")

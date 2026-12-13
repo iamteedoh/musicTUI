@@ -137,6 +137,18 @@ type App struct {
 	// the Client ID is wrong and Spotify never redirects back — before it
 	// blocks a fresh attempt on the same port. nil when no wait is active.
 	authWaitCancel context.CancelFunc
+
+	// musicGUI-parity features (shared studio catalog, native streaming,
+	// audio telemetry, 10-band graphic EQ, live theme picker, DJ Automix,
+	// right-panel tab state, and mute memory).
+	studio      *tuiStudio
+	telemetry   *components.Telemetry
+	eq          components.Equalizer
+	eqFocused   bool
+	themePicker components.ThemePicker
+	mix         *tuiMix
+	rightTab    int // 0=Queue, 1=Lyrics
+	lastVolume  int
 }
 
 func NewApp(cfg config.Config, bridgePath string, version string) App {
@@ -174,17 +186,17 @@ func newPlayer(cfg config.Config, bridgePath, version string, caps termcap.Caps)
 		playback:    model.PlaybackState{Volume: cfg.Volume},
 		queue:       model.NewQueue(),
 		bridgePath:  bridgePath,
+		studio:      newTUIStudio(),
+		telemetry:   components.NewTelemetry(),
+		eq:          components.NewEqualizer(),
+		themePicker: components.NewThemePicker(),
+		mix:         newTUIMix(),
+		rightTab:    1, // Lyrics by default in right panel, switchable with Queue tab
+		lastVolume:  max(1, cfg.Volume),
 	}
-	// Pixel-perfect album art where the terminal supports kitty-graphics
-	// Unicode placeholders (kitty, Ghostty), sixel (Windows Terminal,
-	// Konsole, …) or iTerm2's native inline images; error-minimized block
-	// art elsewhere (MUSICTUI_ARTWORK=blocks|braille|kitty|sixel|iterm2
-	// overrides). The terminal is queried directly for support (reliable
-	// across platforms, unlike env sniffing which missed Ghostty on Linux —
-	// MUS-20), except iTerm2, which answers the kitty query without
-	// rendering placeholders and is identified by name instead (MUS-30).
-	// Terminals that answer nothing get character art.
+	app.sidebar.SetHiddenSources(cfg.HiddenSourceList())
 	app.viz.Background = caps.Bg
+	app.syncVizConfig()
 	art := components.NewArtwork()
 	app.artwork = &art
 	app.artwork.SetStyle(components.DetectArtworkStyle(caps.Kitty, caps.Sixel))
@@ -300,9 +312,13 @@ func writeRawCmd(seq string) tea.Cmd {
 }
 
 func (a App) tickCmd() tea.Cmd {
+	playing := a.activePlaying()
 	period := time.Second / 60
-	if !a.playback.IsPlaying && time.Since(a.positionAt) > time.Second {
+	if !playing && time.Since(a.positionAt) > time.Second {
 		period = 125 * time.Millisecond
+	} else if playing && !a.immersive && a.view != model.ViewHome && a.width < 80 {
+		// No live visualizer on screen on narrow browsing views — save CPU while keeping smooth 20fps lyrics/clock.
+		period = 50 * time.Millisecond
 	}
 	return tea.Tick(period, func(t time.Time) tea.Msg {
 		return TickMsg{}
@@ -440,14 +456,48 @@ func (a App) waitForAuthCallbackCmd(ctx context.Context) tea.Cmd {
 
 func (a *App) createEngine(token string) {
 	a.engine = audio.NewEngine(a.bridgePath, token)
-	a.engine.DesktopAnalysis = a.desktop
+	a.engine.DesktopAnalysis = true
 	_ = a.engine.SetEQ(a.config.ActiveEQ())
 	_ = a.engine.SetVolume(a.playback.Volume)
 	a.viz.SetSpectrum(a.engine.Spectrum)
+	a.syncVizVolume()
 }
 
 func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.MouseMsg:
+		return a.handleMouse(msg)
+	case outputVolumeMsg:
+		if a.studio != nil && msg.ctx.Err() == nil {
+			a.studio.outputVol = msg.percent
+			a.viz.SetOutputVolume(msg.percent)
+			return a, listenOutputVolumeCmd(a.studio.watchEvents)
+		}
+		return a, nil
+	case mixIndex:
+		if a.mix != nil {
+			a.mix.settle(msg, a.plex)
+		}
+		return a, nil
+	case tuiStreamEventMsg:
+		cmd := a.handleStreamEvent(msg)
+		watchCmd := a.syncOutputWatchTUI()
+		return a, tea.Batch(cmd, watchCmd)
+	case tuiStreamLyricsMsg:
+		a.handleStreamLyrics(msg)
+		return a, nil
+	case tuiStudioResultMsg:
+		return a.handleStudioResult(msg)
+	case tuiStudioActionMsg:
+		return a.handleStudioActionResult(msg)
+	case tuiYTShelfMsg:
+		if a.studio != nil {
+			a.studio.ytPins = msg.pins
+			a.studio.ytLists = msg.lists
+		}
+		return a, nil
+	case tuiYTImportDoneMsg:
+		return a.handleYTImportDone(msg)
 	case sessionRequest:
 		// Serialize against queue edits on the player loop, never the audio callback.
 		if a.checkpoint == nil {
@@ -491,6 +541,23 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return a.handleKey(msg)
 	case mprisCommandMsg:
+		if a.isStreaming() && !a.desktop {
+			var cmd tea.Cmd
+			switch msg.Cmd {
+			case mpris.CmdPlayPause:
+				cmd = a.streamTogglePlay()
+			case mpris.CmdNext:
+				cmd = a.streamSkip(1)
+			case mpris.CmdPrevious:
+				cmd = a.streamSkip(-1)
+			case mpris.CmdStop:
+				a.studio.stopBroadcast(&a)
+			}
+			if a.mprisServer != nil {
+				return a, tea.Batch(cmd, listenMprisCmd(a.mprisServer))
+			}
+			return a, cmd
+		}
 		var cmds []tea.Cmd
 		switch msg.Cmd {
 		case mpris.CmdPlayPause:
@@ -561,7 +628,17 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.cache.artRows = ""
 		return a, nil
 	case TickMsg:
-		a.viz.Update(a.playback.IsPlaying)
+		playing := a.activePlaying()
+		a.viz.Update(playing)
+		if a.telemetry != nil {
+			a.telemetry.SyncPlayback(playing, a.activeTrackTitle())
+			if playing {
+				if spec := a.activeSpectrum(); spec != nil {
+					d := spec.Read()
+					a.telemetry.Sample(&d)
+				}
+			}
+		}
 		if cmd := a.previewCover(); cmd != nil {
 			return a, tea.Batch(a.tickCmd(), cmd)
 		}
@@ -1147,6 +1224,9 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// Playback
 	case PlayTrackMsg:
+		if a.studio != nil && !a.desktop {
+			a.studio.stopBroadcast(&a)
+		}
 		if a.focus != model.FocusRight || a.queueCursor >= a.queue.Len() {
 			a.queueCursor = max(0, a.queue.Index)
 		}
@@ -1238,11 +1318,25 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.playback.IsPlaying = true
 			a.playback.Position = time.Duration(msg.Event.PositionMs) * time.Millisecond
 			a.status = "" // clear "Loading track..."
+			a.syncVizVolume()
 		case "paused":
 			a.playback.IsPlaying = false
 			a.playback.Position = time.Duration(msg.Event.PositionMs) * time.Millisecond
 		case "position":
 			a.playback.Position = time.Duration(msg.Event.PositionMs) * time.Millisecond
+			if !a.desktop {
+				if fade := a.transition(); fade > 0 {
+					a.nextFade = fade
+					a.stepQueue(a.queue.Next)
+					playing, more := a.playAt(a.queue.Index)
+					next := playing.(App)
+					if next.engine != nil && !next.audioListening {
+						next.audioListening = true
+						return next, tea.Batch(more, ListenForAudioEvents(next.engine))
+					}
+					return next, more
+				}
+			}
 		case "end_of_track":
 			if a.playback.Track != nil {
 				a.playback.Position = a.playback.Track.Duration
@@ -1290,11 +1384,12 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.status = "Loading track..."
 		}
 		// One subscription per engine. Its event channel survives bridge restarts.
+		watchCmd := a.syncOutputWatchTUI()
 		if a.engine != nil {
 			a.audioListening = true
-			return a, ListenForAudioEvents(a.engine)
+			return a, tea.Batch(ListenForAudioEvents(a.engine), watchCmd)
 		}
-		return a, nil
+		return a, watchCmd
 	}
 	return a, nil
 }
@@ -1318,8 +1413,17 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key == "ctrl+c" {
 		return a, tea.Quit
 	}
+	if a.themePicker.Active {
+		return a.handleThemePickerKey(msg)
+	}
 	if a.modal.Active {
 		return a.handleModalKey(msg)
+	}
+	if a.eqFocused {
+		return a.handleEQKey(msg)
+	}
+	if !a.immersive && isStudioView(a.view) && a.focus == model.FocusContent && a.studio != nil && (a.studio.typing || a.studio.ytGuide.active) {
+		return a.handleStudioKey(msg)
 	}
 
 	if a.actions == nil && !a.immersive && a.view == model.ViewPlex && a.focus == model.FocusContent &&
@@ -1385,6 +1489,15 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.immersive = false
 			a.openPlex()
 			return a, nil
+		case "ctrl+t":
+			a.themePicker.Open(a.config.Theme)
+			return a, nil
+		case "V":
+			label := a.viz.CycleResponse()
+			a.config.VisualizerResponse = string(a.viz.Response())
+			_ = config.Save(a.config)
+			a.notice("Visualizer · " + label)
+			return a, nil
 		case "v":
 			a.immersive = !a.immersive
 			if a.immersive && !a.sceneChosen {
@@ -1398,13 +1511,15 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return a, nil
 		case "[", "]", "{", "}", "\\":
-			a.adjustLyricTiming(key, a.lyrics.Synced)
+			a.adjustLyricTiming(key, a.activeLyrics().Synced)
 			return a, nil
 		}
 		if a.immersive {
 			switch key {
 			case "1", "2", "3", "4", "5", "6", "7", "8", "9", "0":
 				a.viz.SelectScene(strings.Index("1234567890", key))
+				a.config.VisualizerScene = a.viz.Style()
+				_ = config.Save(a.config)
 				return a, nil
 			case "f":
 				a.sceneOnly = !a.sceneOnly
@@ -1415,12 +1530,18 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return a, nil
 			case "b":
 				a.viz.Mariposa()
+				a.config.VisualizerScene = a.viz.Style()
+				_ = config.Save(a.config)
 				return a, nil
 			case "M":
 				a.viz.PrevStyle()
+				a.config.VisualizerScene = a.viz.Style()
+				_ = config.Save(a.config)
 				return a, nil
 			case "m":
 				a.viz.NextStyle()
+				a.config.VisualizerScene = a.viz.Style()
+				_ = config.Save(a.config)
 				return a, nil
 			case "esc":
 				a.immersive = false
@@ -1429,23 +1550,29 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					return a, tea.ClearScreen
 				}
 				return a, nil
-			case "q", "ctrl+c", " ", "+", "=", "-", "n", "p", "s", "r", "l", "ctrl+r":
+			case "q", "ctrl+c", " ", "+", "=", "-", "n", "p", "s", "r", "l", "ctrl+r", "<", ">":
 			default:
 				return a, nil
 			}
 		}
 	}
-	// Missing and untimed results can also be retried. Only an actual
-	// error banner owns Esc, so browsing never needs a second keypress.
+	// Missing, untimed, and synced results can all be reloaded with Ctrl+R.
+	// Only an actual error banner owns Esc, so browsing never needs a second keypress.
 	if !a.isSearchInputFocused() && a.lyricsVisible() {
-		if key == "ctrl+r" && !a.lyrics.Synced && !a.lyrics.Loading && a.playback.Track != nil {
-			a.lyrics.Loading = true
-			a.lyrics.Error = ""
-			a.lyrics.TrackID = a.playback.Track.ID
-			return a, a.fetchLyricsCmd(*a.playback.Track)
+		l := a.activeLyricsPtr()
+		if key == "ctrl+r" && !l.Loading {
+			if a.isStreaming() {
+				return a, fetchStreamLyricsCmd(a.studio.live)
+			}
+			if a.playback.Track != nil {
+				a.lyrics.Loading = true
+				a.lyrics.Error = ""
+				a.lyrics.TrackID = a.playback.Track.ID
+				return a, a.fetchLyricsCmd(*a.playback.Track)
+			}
 		}
-		if key == "esc" && a.lyrics.Error != "" {
-			a.lyrics.SetError("")
+		if key == "esc" && l.Error != "" {
+			l.SetError("")
 			return a, nil
 		}
 	}
@@ -1519,44 +1646,86 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, nil
 	case "/":
 		if !a.isSearchInputFocused() {
+			if isStudioView(a.view) {
+				a.focus = model.FocusContent
+				a.studio.typing = true
+				return a, nil
+			}
 			a.view = model.ViewSearch
 			a.focus = model.FocusContent
 			a.search.ResultsFocused = false
 			// Update sidebar selection to match
-			for i, item := range a.sidebar.Items {
-				if item.View == model.ViewSearch {
-					a.sidebar.Selected = i
-					break
-				}
+			a.sidebar.SelectView(model.ViewSearch)
+			return a, nil
+		}
+	case "E":
+		if !a.isSearchInputFocused() && !a.immersive {
+			if a.view == model.ViewHome && a.height >= 18 {
+				a.config.ShowEQ = !a.config.ShowEQ
+				a.eqFocused = a.config.ShowEQ
+				_ = config.Save(a.config)
+				return a, nil
+			}
+			return a.activateView(model.ViewEqualizer)
+		}
+	case "T":
+		if !a.isSearchInputFocused() && !a.immersive {
+			a.config.HideTelemetry = !a.config.HideTelemetry
+			_ = config.Save(a.config)
+			if a.config.TelemetryEnabled() {
+				a.notice("Audio telemetry enabled")
+			} else {
+				a.notice("Audio telemetry hidden")
+			}
+			return a, nil
+		}
+	case "W":
+		if !a.isSearchInputFocused() && !a.immersive {
+			a.config.HideSidePanel = !a.config.HideSidePanel
+			_ = config.Save(a.config)
+			if a.config.HideSidePanel {
+				a.notice("Side panel hidden · W to show")
+			} else {
+				a.notice("Side panel visible")
 			}
 			return a, nil
 		}
 	}
-	// Arrow keys for panel switching (unless typing in search). The focused
-	// Settings panel keeps ←/→ for itself — they cycle the selected value
-	// there (MUS-32) — so panel switching skips that one case; Esc/h/Tab
-	// still leave the panel.
-	settingsOwnsKeys := a.view == model.ViewSettings && a.focus == model.FocusContent
-	if !a.isSearchInputFocused() && !settingsOwnsKeys {
-		if a.focus == model.FocusSidebar && (key == "left" || key == "right") {
-			if key == "left" {
-				a.sidebar.Up()
-			} else {
-				a.sidebar.Down()
+	// Arrow keys for panel switching (unless typing in search). Focused
+	// Settings, Equalizer, and DJ Automix panels keep ←/→ for adjusting values.
+	panelOwnsArrows := a.focus == model.FocusContent && (a.view == model.ViewSettings || a.view == model.ViewEqualizer || a.view == model.ViewMix)
+	settingsOwnsKeys := panelOwnsArrows
+	if !a.isSearchInputFocused() && !panelOwnsArrows {
+		if a.focus == model.FocusSidebar {
+			if a.width >= 112 {
+				// Wide vertical sidebar: → enters the selected view (just like Enter),
+				// making ←/→ strictly spatial: Sidebar ↔ Main View ↔ Queue.
+				if key == "right" {
+					return a.activateView(a.sidebar.CurrentView())
+				}
+				if key == "left" {
+					return a, nil
+				}
+			} else if key == "left" || key == "right" {
+				// Compact horizontal top tab bar: ←/→ switches tabs.
+				if key == "left" {
+					a.sidebar.Up()
+				} else {
+					a.sidebar.Down()
+				}
+				if v := a.sidebar.CurrentView(); v != model.ViewVisualizer {
+					a.view = v
+					return a, a.onViewEnter()
+				}
+				return a, nil
 			}
-			a.view = a.sidebar.CurrentView()
-			return a, a.onViewEnter()
 		}
 		switch msg.String() {
 		case "left":
 			switch a.focus {
 			case model.FocusContent:
 				a.focus = model.FocusSidebar
-				for i, it := range a.sidebar.Items {
-					if it.View == a.view {
-						a.sidebar.Selected = i
-					}
-				}
+				a.sidebar.SelectView(a.view)
 				return a, nil
 			case model.FocusRight:
 				a.focus = model.FocusContent
@@ -1577,75 +1746,128 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// returns early, so the Import error screen's "r: reconnect" hint
 	// silently cycled repeat mode instead of reconnecting.
 	if !a.isSearchInputFocused() && (a.immersive || a.view != model.ViewImport || a.focus == model.FocusRight || key != "r") {
-		switch msg.String() {
-		case " ":
-			if a.resumePending {
-				return a.resumePlayback()
-			}
-			if a.playback.Track == nil {
-				if a.queue.Len() > 0 {
-					return a.playAt(0)
+		studioOwnsP := isStudioView(a.view) && a.focus == model.FocusContent && !a.immersive && key == "p"
+		eqOwnsPR := a.view == model.ViewEqualizer && a.focus == model.FocusContent && (key == "p" || key == "r")
+		if !studioOwnsP && !eqOwnsPR {
+			switch msg.String() {
+			case " ":
+				if a.isStreaming() && !a.desktop {
+					return a, a.streamTogglePlay()
 				}
-				if ts, i := a.selection(); i >= 0 && i < len(ts) {
-					return a.trackAction("enter", ts, i)
+				if a.resumePending {
+					return a.resumePlayback()
 				}
-				a.notice("Select a song to play")
+				if a.playback.Track == nil {
+					if a.queue.Len() > 0 {
+						return a.playAt(0)
+					}
+					if ts, i := a.selection(); i >= 0 && i < len(ts) {
+						return a.trackAction("enter", ts, i)
+					}
+					a.notice("Select a song to play")
+					return a, nil
+				}
+				if a.engine != nil {
+					if a.playback.IsPlaying {
+						_ = a.engine.Pause()
+					} else if a.playback.Track.Duration > 0 && a.playback.Position >= a.playback.Track.Duration {
+						if a.queue.Index+1 < a.queue.Len() {
+							return a.playAt(a.queue.Index + 1)
+						}
+						return a.playAt(a.queue.Index)
+					} else {
+						_ = a.engine.Resume()
+					}
+				}
+				return a, nil
+			case "+", "=", "-":
+				step := 5
+				if key == "-" {
+					step = -5
+				}
+				a.setVolumeAll(a.playback.Volume + step)
+				return a, nil
+			case "m":
+				// Mute outside immersive visualizer (unless Playlists track move or Plex setup uses 'm').
+				inPlaylistMove := a.view == model.ViewPlaylists && a.focus == model.FocusContent && !a.pls.selected && a.playlist.Mode == components.PlaylistModeTracks
+				inPlexSetup := a.view == model.ViewPlex && a.plex.stage != plexBrowse
+				if !a.immersive && !inPlaylistMove && !inPlexSetup {
+					a.toggleMute()
+					return a, nil
+				}
+			case "<", ">":
+				delta := int64(10000)
+				if key == "<" {
+					delta = -10000
+				}
+				return a, a.seekBy(delta)
+			case "x":
+				if a.isStreaming() && a.focus != model.FocusRight && a.view != model.ViewPlaylists && a.view != model.ViewMix {
+					a.studio.stopBroadcast(&a)
+					a.notice("Returned to saved music queue")
+					return a, nil
+				}
+			case "n":
+				if a.isStreaming() && !a.desktop {
+					return a, a.streamSkip(1)
+				}
+				if a.stepQueue(a.queue.Skip) != nil {
+					return a.playAt(a.queue.Index)
+				}
+				a.notice("End of queue")
+				return a, nil
+			case "p":
+				if a.isStreaming() && !a.desktop {
+					return a, a.streamSkip(-1)
+				}
+				if a.stepQueue(a.queue.Previous) != nil {
+					return a.playAt(a.queue.Index)
+				}
+				return a, nil
+			case "s":
+				if a.isStreaming() && !a.desktop && a.studio.live.list.music() {
+					a.streamShuffle()
+					return a, nil
+				}
+				a.shuffleUpcoming()
+				return a, nil
+			case "r":
+				if a.isStreaming() && !a.desktop && a.studio.live.list.music() {
+					a.streamCycleRepeat()
+					return a, nil
+				}
+				a.setRepeat(a.queue.Repeat.Next())
+				a.notice("Repeat " + strings.ToLower(a.queue.Repeat.String()))
+				return a, nil
+			case "b", "B":
+				// Cycle visualizer scenes right from Now Playing (matching musicGUI's b/B).
+				if !a.immersive && a.view == model.ViewHome && a.focus == model.FocusContent && !a.eqFocused {
+					if key == "b" {
+						a.viz.NextStyle()
+					} else {
+						a.viz.PrevStyle()
+					}
+					a.sceneChosen = true
+					a.config.VisualizerScene = a.viz.Style()
+					_ = config.Save(a.config)
+					a.notice("Visualizer · " + a.viz.Style())
+					return a, nil
+				}
+			case "l":
+				// Focused Settings/Mix/EQ panels use l (vim-right) to adjust values;
+				// everywhere else it toggles lyrics (and switches right aside to Lyrics).
+				if settingsOwnsKeys && !a.immersive {
+					break
+				}
+				a.showLyrics = !a.showLyrics
+				if a.showLyrics {
+					a.rightTab = 1
+					a.noticeText = ""
+				} else {
+					a.notice("Lyrics hidden  ·  l to show")
+				}
 				return a, nil
 			}
-			if a.engine != nil {
-				if a.playback.IsPlaying {
-					_ = a.engine.Pause()
-				} else if a.playback.Track.Duration > 0 && a.playback.Position >= a.playback.Track.Duration {
-					if a.queue.Index+1 < a.queue.Len() {
-						return a.playAt(a.queue.Index + 1)
-					}
-					return a.playAt(a.queue.Index)
-				} else {
-					_ = a.engine.Resume()
-				}
-			}
-			return a, nil
-		case "+", "=", "-":
-			step := 5
-			if key == "-" {
-				step = -5
-			}
-			a.playback.Volume = min(100, max(0, a.playback.Volume+step))
-			if a.engine != nil {
-				_ = a.engine.SetVolume(a.playback.Volume)
-			}
-			return a, nil
-		case "n":
-			if a.stepQueue(a.queue.Skip) != nil {
-				return a.playAt(a.queue.Index)
-			}
-			a.notice("End of queue")
-			return a, nil
-		case "p":
-			if a.stepQueue(a.queue.Previous) != nil {
-				return a.playAt(a.queue.Index)
-			}
-			return a, nil
-		case "s":
-			a.shuffleUpcoming()
-			return a, nil
-		case "r":
-			a.setRepeat(a.queue.Repeat.Next())
-			a.notice("Repeat " + strings.ToLower(a.queue.Repeat.String()))
-			return a, nil
-		case "l":
-			// The focused Settings panel uses l (vim-right) to cycle the
-			// selected value; everywhere else it toggles inline lyrics.
-			if settingsOwnsKeys && !a.immersive {
-				break
-			}
-			a.showLyrics = !a.showLyrics
-			if !a.showLyrics {
-				a.notice("Lyrics hidden  ·  l to show")
-			} else {
-				a.noticeText = ""
-			}
-			return a, nil
 		}
 	}
 
@@ -2080,19 +2302,22 @@ func (a App) handleNavKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "j", "down":
 		a.sidebar.Down()
-		a.view = a.sidebar.CurrentView()
-		return a, a.onViewEnter()
+		v := a.sidebar.CurrentView()
+		if v != model.ViewVisualizer {
+			a.view = v
+			return a, a.onViewEnter()
+		}
+		return a, nil
 	case "k", "up":
 		a.sidebar.Up()
-		a.view = a.sidebar.CurrentView()
-		return a, a.onViewEnter()
-	case "enter", "l":
-		a.view = a.sidebar.CurrentView()
-		a.focus = model.FocusContent
-		if a.view == model.ViewSearch {
-			a.search.ResultsFocused = false
+		v := a.sidebar.CurrentView()
+		if v != model.ViewVisualizer {
+			a.view = v
+			return a, a.onViewEnter()
 		}
-		return a, a.onViewEnter()
+		return a, nil
+	case "enter", "l":
+		return a.activateView(a.sidebar.CurrentView())
 	case "d", "x", "c", "e":
 		// Forward playlist management keys when on the Playlists nav item
 		if a.view == model.ViewPlaylists && !a.pls.selected && a.client != nil && a.playlist.Mode == components.PlaylistModeList {
@@ -2132,29 +2357,41 @@ func (a App) managePlaylist(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // onViewEnter triggers data fetching when navigating to a view.
 func (a App) onViewEnter() tea.Cmd {
-	if a.client == nil {
-		return nil
-	}
 	switch a.view {
+	case model.ViewMix:
+		return a.ensureMixIndex()
 	case model.ViewLibrary:
-		if a.library.NeedsFetch() {
+		if a.client != nil && a.library.NeedsFetch() {
 			a.library.Loading = true
 			return FetchLibraryCmd(a.client, 0)
 		}
 	case model.ViewPlaylists:
-		if a.pls.selected {
+		if a.pls.selected || a.client == nil {
 			return nil
 		}
 		if a.playlist.NeedsFetch() {
 			a.playlist.Loading = true
 			return FetchPlaylistsCmd(a.client, 0)
 		}
+	default:
+		if isStudioView(a.view) {
+			return a.enterStudioView(a.view)
+		}
 	}
 	return nil
 }
 
 func (a App) handleContentKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if isStudioView(a.view) {
+		return a.handleStudioKey(msg)
+	}
 	switch a.view {
+	case model.ViewMix:
+		return a.handleMixKey(msg)
+	case model.ViewEqualizer:
+		return a.handleEQKey(msg)
+	case model.ViewQueue:
+		return a.handleRightKey(msg)
 	case model.ViewPlex:
 		return a.handlePlexKey(msg)
 	case model.ViewSearch:
@@ -2164,11 +2401,16 @@ func (a App) handleContentKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case model.ViewPlaylists:
 		return a.handlePlaylistKey(msg)
 	case model.ViewLyrics:
+		pos, _ := a.activeLyricTimes()
 		switch msg.String() {
 		case "j", "down":
-			a.lyrics.ScrollDown()
+			a.activeLyricsPtr().MoveCursor(1, pos)
 		case "k", "up":
-			a.lyrics.ScrollUp()
+			a.activeLyricsPtr().MoveCursor(-1, pos)
+		case "enter":
+			if ms, ok := a.activeLyrics().SelectedLineTimeMs(); ok {
+				return a, a.seekTo(ms)
+			}
 		case "esc", "h":
 			a.focus = model.FocusSidebar
 		}
@@ -2263,10 +2505,35 @@ func (a App) handleContentKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.settings.Down()
 		case "k", "up":
 			a.settings.Up()
-		// Enter and →/l step a setting forward, ← steps it back; a boolean
-		// just flips either way. h keeps meaning "back to sidebar", so only
-		// the arrow pair (and l, vim's right) cycles values.
-		case "enter", "l", "right":
+		// Enter opens/runs interactive rows (EQ, Plex, Spotify, Theme picker) or steps forward;
+		// ←/→/l cycle values directly without leaving Settings.
+		case "enter":
+			switch a.settings.SelectedKey() {
+			case "equalizer":
+				return a.activateView(model.ViewEqualizer)
+			case "plex_connect":
+				a.openPlex()
+				return a, nil
+			case "spotify_connect":
+				if a.auth == nil {
+					a.onboard.Start()
+					return a, nil
+				}
+				return a, a.startInteractiveAuthCmd()
+			case "visual_intensity":
+				a.config.VisualIntensity = 100
+				a.viz.SetVisualIntensity(100)
+				_ = config.Save(a.config)
+				a.notice("Visual intensity reset to 100%")
+				return a, nil
+			case "lyrics_offset":
+				a.adjustLyricTiming("\\", true)
+				a.notice("Lyrics timing reset to 0 ms")
+				return a, nil
+			default:
+				a.changeSetting(1)
+			}
+		case "l", "right":
 			a.changeSetting(1)
 		case "left":
 			a.changeSetting(-1)
@@ -2283,17 +2550,66 @@ func (a App) handleContentKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 // changeSetting applies a value change to the selected settings row and
-// persists it: booleans flip, the theme cycles delta steps.
+// persists it: booleans flip, multi-choice settings step by delta.
 func (a *App) changeSetting(delta int) {
-	switch a.settings.SelectedKey() {
+	key := a.settings.SelectedKey()
+	switch key {
 	case "theme":
 		a.cycleTheme(delta)
 	case "equalizer":
 		a.config.CycleEQ(delta)
-		a.applyEQ()
+		a.applyEQAll()
+	case "equalizer_bypass":
+		a.config.Bypass = !a.config.Bypass
+		a.applyEQAll()
 	case "check_duplicates":
 		a.config.CheckDuplicates = !a.config.CheckDuplicates
 		_ = config.Save(a.config)
+	case "visualizer_scene":
+		if delta >= 0 {
+			a.viz.NextStyle()
+		} else {
+			a.viz.PrevStyle()
+		}
+		a.sceneChosen = true
+		a.config.VisualizerScene = a.viz.Style()
+		_ = config.Save(a.config)
+	case "visualizer_response":
+		a.viz.CycleResponse()
+		a.config.VisualizerResponse = string(a.viz.Response())
+		_ = config.Save(a.config)
+	case "volume_reactive":
+		a.config.NoVolumeReactive = !a.config.NoVolumeReactive
+		a.viz.SetVolumeReactive(a.config.VolumeReactiveEnabled())
+		_ = config.Save(a.config)
+	case "visual_intensity":
+		next := min(200, max(0, a.config.VisualIntensityPct()+delta*10))
+		a.config.VisualIntensity = next
+		a.viz.SetVisualIntensity(next)
+		_ = config.Save(a.config)
+	case "telemetry":
+		a.config.HideTelemetry = !a.config.HideTelemetry
+		_ = config.Save(a.config)
+	case "side_panel":
+		a.config.HideSidePanel = !a.config.HideSidePanel
+		_ = config.Save(a.config)
+	case "lyrics_offset":
+		if delta >= 0 {
+			a.adjustLyricTiming("]", true)
+		} else {
+			a.adjustLyricTiming("[", true)
+		}
+	case "show_all_sources":
+		a.config.ShowAllSources()
+		a.sidebar.SetHiddenSources(nil)
+		_ = config.Save(a.config)
+		a.notice("All sidebar sources restored")
+	default:
+		if src, ok := strings.CutPrefix(key, "source:"); ok {
+			a.config.ToggleSource(src)
+			a.sidebar.SetHiddenSources(a.config.HiddenSourceList())
+			_ = config.Save(a.config)
+		}
 	}
 }
 
@@ -2323,6 +2639,7 @@ func (a *App) setTheme(key string) {
 	a.config.Theme = key
 	_ = config.Save(a.config)
 	a.theme = theme.ForTerminal(a.config.Theme, a.termBg)
+	a.syncVizTheme()
 }
 
 func (a App) handleLibraryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {

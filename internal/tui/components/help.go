@@ -38,34 +38,83 @@ type helpGroup struct {
 	hints []Hint
 }
 
-// The focused action menu handles dispatch. Help also covers global
-// and less common commands, including the typing-mode exceptions.
+// The focused action menu handles dispatch. Help covers all musicGUI-parity
+// and terminal shortcuts cleanly by category.
 var helpGroups = []helpGroup{
 	{"Start here", []Hint{
-		{".", "Actions for this selection"}, {"F3 / Shift+Q", "Queue · press again to go back"}, {"F2", "Playlists"}, {"P", "Plex Music"}, {"? / F1", "Toggle help"}, {"Esc", "Back or cancel"}, {"Shift", "Hold for uppercase shortcuts"}, {"q", "Quit outside text fields"}, {"Ctrl+C", "Quit"},
+		{".", "Actions for this selection"},
+		{"F3 / Shift+Q", "Queue · press again to go back"},
+		{"F2", "Playlists"},
+		{"P", "Plex Music"},
+		{"Ctrl+T", "Live theme picker with swatches"},
+		{"E", "Toggle / focus 10-band Equalizer"},
+		{"T", "Toggle Audio Telemetry meters"},
+		{"W", "Toggle right side panel (Queue / Lyrics)"},
+		{"? / F1", "Toggle shortcuts reference"},
+		{"Esc", "Back or cancel"},
+		{"q / Ctrl+C", "Quit"},
 	}},
-	{"On a song", []Hint{
-		{"Enter", "Play now and keep upcoming songs"}, {"a", "Add to the end of the queue"}, {"N", "Play next"}, {"A", "Append all loaded songs"}, {"L", "Play list from here, replacing the queue"}, {"S", "Save to a playlist on the same service"},
+	{"Playback & Transport", []Hint{
+		{"Space", "Play, pause, or resume"},
+		{"n / p", "Next / previous track"},
+		{"< / >", "Seek backward / forward 10 seconds"},
+		{"+ / -", "Volume up / down"},
+		{"m", "Mute / unmute (outside visualizer)"},
+		{"s", "Shuffle upcoming tracks"},
+		{"r", "Repeat all → repeat one → off"},
+		{"S", "Save track to playlist"},
+		{"x", "End active stream and return to saved queue"},
 	}},
-	{"Queue", []Hint{
-		{"↑ / ↓", "Select without skipping"}, {"Enter", "Play selected entry"}, {"J / K", "Move down / up"}, {"d / Delete", "Remove selected entry"}, {"u", "Undo last removal"}, {"c", "Clear · y stops all, k keeps this song"}, {"Home / End", "First / last entry"}, {"PgUp / PgDn", "Jump ten entries"}, {"Esc / ←", "Return to browsing"},
+	{"Visualizer", []Hint{
+		{"v", "Toggle full-screen visualizer"},
+		{"Shift+V", "Cycle response: Blend / Vocal focus / Rhythm / Beats / Original"},
+		{"m / M", "Next / previous scene (in visualizer)"},
+		{"1–9 / 0", "Jump directly to a scene"},
+		{"b", "Mariposa scene (in visualizer)"},
+		{"f", "Toggle scene-only fullscreen mode"},
+		{"l", "Toggle synced lyrics caption overlay"},
+		{"Esc", "Return to player"},
 	}},
-	{"Playlists", []Hint{
-		{"t", "Switch Plex / Spotify"}, {"Enter", "Open playlist"}, {"Esc", "Return to playlists"}, {"f", "Refresh Plex lists or songs"}, {"S", "Save a song or create a Plex list"}, {"c / e", "Create / edit Spotify playlist"}, {"d", "Remove Spotify playlist or track"}, {"m", "Move Spotify song to another playlist"}, {"R", "Restore Spotify playlist backup"},
+	{"Lyrics", []Hint{
+		{"l", "Switch right panel to Lyrics / toggle inline lyrics"},
+		{"↑↓ / j k", "Scroll lyrics & select cue line (in Lyrics view)"},
+		{"Enter", "Seek directly to highlighted synced lyric line"},
+		{"Ctrl+R", "Reload lyrics"},
+		{"[ / ]", "Adjust lyrics timing −100 ms / +100 ms"},
+		{"{ / }", "Adjust lyrics timing −1 line / +1 line"},
+		{"\\", "Reset lyrics timing to 0 ms"},
 	}},
-	{"Navigate", []Hint{
-		{"←", "Focus tabs from a list"}, {"← / →", "Choose tab, then Enter to open"}, {"→", "Open queue from a list"}, {"↑↓ / j k", "Move selection"}, {"Tab", "Next focus, or search input / results"}, {"Shift+Tab", "Previous focus"}, {"/", "Filter Plex or search Spotify"}, {"Ctrl+U", "Clear text in search or Plex"}, {"b / c", "Plex library / server"}, {"← / →", "Adjust a focused setting"},
+	{"10-Band Equalizer", []Hint{
+		{"E", "Toggle Equalizer panel / open Equalizer"},
+		{"← / →", "Select frequency band (31 Hz – 16 kHz)"},
+		{"↑ / ↓", "Adjust selected band ±1 dB (Shift: ±3 dB)"},
+		{"0 / Backspace", "Zero selected band"},
+		{"p / P", "Next / previous EQ preset"},
+		{"b", "Bypass / enable equalizer"},
+		{"R", "Reset all bands to Flat"},
 	}},
-	{"Playback", []Hint{
-		{"Space", "Start queue, pause or resume"}, {"n / p", "Next / previous song"}, {"+ / -", "Volume up / down"}, {"s", "Shuffle upcoming songs once"}, {"r", "Repeat all → repeat one → off. Choosing a song ends repeat one."}, {"v", "Toggle listening view"}, {"l", "Show / hide inline lyrics"}, {"Ctrl+R", "Retry missing or untimed lyrics"}, {"[ / ]", "Lyrics later / earlier by 100 ms"}, {"{ / }", "Lyrics later / earlier by one line"}, {"\\", "Reset lyric timing"},
+	{"Streaming, Podcasts & DJ Automix", []Hint{
+		{"/", "Search Radio, Podcasts, YouTube Music, SoundCloud, iHeart, Plex or Spotify"},
+		{"Enter", "Play track/station, open podcast episode notes, or open playlist"},
+		{"p", "Play highlighted podcast episode or YouTube playlist immediately"},
+		{"d", "Download / remove offline podcast episode, or unfollow/unpin"},
+		{"a", "Add stream track to streaming queue, or toggle podcast auto-download"},
+		{"A", "Play all search/playlist results"},
+		{"i", "Open YouTube Music import guide (Playlist URL, Song links, Takeout CSV)"},
+		{"1 / 2 / 3", "Podcasts: My shows / Discover / Downloads"},
 	}},
-	{"Listening view", []Hint{
-		{"m / M", "Next / previous scene"}, {"1–9 / 0", "Choose a scene"}, {"b", "Mariposa"}, {"f", "Toggle scene only"}, {"Esc", "Return to browser"},
+	{"On a song & Queue", []Hint{
+		{"Enter", "Play now and keep upcoming songs"},
+		{"a / N", "Add to end of queue / Play next"},
+		{"A / L", "Queue all loaded songs / Play list from here"},
+		{"J / K", "Move track down / up in Queue"},
+		{"d / u / c", "Remove track / Undo removal / Clear queue"},
 	}},
-	{"Connections", []Hint{
-		{"Ctrl+L", "Connect Spotify"}, {"Ctrl+O", "Change Spotify client ID"}, {"Ctrl+U", "Install an available app update outside text fields"},
+	{"Connections & Mouse", []Hint{
+		{"Ctrl+L / Ctrl+O", "Connect Spotify / Change Spotify Client ID"},
+		{"Ctrl+U", "Install an available app update"},
+		{"Mouse", "Click sidebar, tabs, seek bar, and scroll wheel in lists/lyrics"},
 	}},
-	{"Dialogs", []Hint{{"y / n", "Confirm / decline"}, {"Enter", "Submit input or choose item"}, {"Tab", "Next input field"}, {"Esc", "Cancel"}}},
 }
 
 // View renders the help screen. width is the content area width; height
@@ -88,10 +137,10 @@ func (h Help) View(th theme.Theme, width, height int) string {
 		}
 		lines = append(lines, " "+groupTitle.Render(g.title))
 		for _, kv := range g.hints {
-			key := keyStyle.Width(14).Render(kv.Key)
-			for j, part := range strings.Split(ansi.Wrap(kv.Desc, width-20, ""), "\n") {
+			key := keyStyle.Width(16).Render(kv.Key)
+			for j, part := range strings.Split(ansi.Wrap(kv.Desc, max(12, width-22), ""), "\n") {
 				if j > 0 {
-					key = strings.Repeat(" ", 14)
+					key = strings.Repeat(" ", 16)
 				}
 				lines = append(lines, "   "+key+"  "+descStyle.Render(part))
 			}
@@ -120,7 +169,7 @@ func (h Help) View(th theme.Theme, width, height int) string {
 	var b strings.Builder
 	b.WriteString(" " + title + "   " + hint + "\n")
 	b.WriteString(" " + lipgloss.NewStyle().Foreground(th.Border).
-		Render(strings.Repeat("─", width-2)) + "\n")
+		Render(strings.Repeat("─", max(4, width-2))) + "\n")
 	b.WriteString(strings.Join(lines[start:end], "\n"))
 
 	return b.String()

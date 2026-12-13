@@ -71,21 +71,17 @@ func (c *Catalog) Decode(ctx context.Context, track Selection, start int64, out 
 		}
 		r.URL = raw
 	}
-	var input io.ReadCloser
-	var producer *exec.Cmd
-	var err error
-	if r.Kind == "youtube" || r.Kind == "soundcloud" {
-		// Even stdout playback can stage individual HLS fragments. Isolate
-		// concurrent streams and clean up if the producer is interrupted.
-		dir, dirErr := os.MkdirTemp("", "musicgui-media-*")
-		if dirErr != nil {
-			return errors.New("cannot create a private stream directory")
+	if r.Kind == "youtube" {
+		if alt := c.cachedFallback(r.ID); alt != "" {
+			r.URL = alt
 		}
-		defer os.RemoveAll(dir)
-		producer = audioCommand(ctx, r)
-		producer.Dir = dir
-		input, err = producer.StdoutPipe()
-	} else if saved {
+	}
+	if r.Kind == "youtube" || r.Kind == "soundcloud" {
+		return c.decodeWithProducer(ctx, r, start, out)
+	}
+	var input io.ReadCloser
+	var err error
+	if saved {
 		input, err = os.Open(c.file(r.ID))
 	} else {
 		input, err = c.stream(ctx, r.URL, 0)
@@ -116,29 +112,6 @@ func (c *Catalog) Decode(ctx context.Context, track Selection, start int64, out 
 	args = append(args, "-map", "0:a:0", "-vn", "-f", "f32le", "-ar", "44100", "-ac", "2", "-flush_packets", "1", "pipe:1")
 	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
 	cmd.Stdout = out
-	if producer != nil {
-		cmd.Stdin = input
-		if err := producer.Start(); err != nil {
-			return errors.New("cannot start yt-dlp")
-		}
-		if err := cmd.Start(); err != nil {
-			cancel()
-			_ = producer.Wait()
-			return errors.New("cannot start FFmpeg")
-		}
-		// The decoder now owns the read end. Closing here lets failed or
-		// cancelled decoders interrupt the producer even while it is writing.
-		input.Close()
-		decodeErr := cmd.Wait()
-		if decodeErr != nil {
-			cancel()
-		}
-		sourceErr := producer.Wait()
-		if sourceErr != nil || decodeErr != nil {
-			return errors.New("cannot play this public track. Check availability and update yt-dlp")
-		}
-		return nil
-	}
 	if saved {
 		cmd.Stdin = input
 		if err := cmd.Start(); err != nil {
@@ -163,6 +136,91 @@ func (c *Catalog) Decode(ctx context.Context, track Selection, start int64, out 
 		return errors.New("cannot decode this stream with FFmpeg")
 	}
 	return nil
+}
+
+func (c *Catalog) runProducerOnce(ctx context.Context, r record, start int64, out *os.File) (stderr string, err error) {
+	// Even stdout playback can stage individual HLS fragments. Isolate
+	// concurrent streams and clean up if the producer is interrupted.
+	dir, dirErr := os.MkdirTemp("", "musicgui-media-*")
+	if dirErr != nil {
+		return "", errors.New("cannot create a private stream directory")
+	}
+	defer os.RemoveAll(dir)
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	producer := audioCommand(runCtx, r)
+	producer.Dir = dir
+	var prodErr limitedOutput
+	producer.Stderr = &prodErr
+	input, err := producer.StdoutPipe()
+	if err != nil {
+		return "", errors.New("cannot open audio. Check the connection or try another stream")
+	}
+	defer input.Close()
+
+	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "pipe", "-fflags", "+discardcorrupt", "-analyzeduration", "500000", "-probesize", "128k", "-i", "pipe:0"}
+	if start > 0 {
+		args = append(args, "-ss", fmt.Sprintf("%.3f", float64(start)/1000))
+	}
+	args = append(args, "-map", "0:a:0", "-vn", "-f", "f32le", "-ar", "44100", "-ac", "2", "-flush_packets", "1", "pipe:1")
+	cmd := exec.CommandContext(runCtx, "ffmpeg", args...)
+	cmd.Stdin = input
+	cmd.Stdout = out
+	if err := producer.Start(); err != nil {
+		return "", errors.New("cannot start yt-dlp")
+	}
+	if err := cmd.Start(); err != nil {
+		cancel()
+		_ = producer.Wait()
+		return "", errors.New("cannot start FFmpeg")
+	}
+	// The decoder now owns the read end. Closing here lets failed or
+	// cancelled decoders interrupt the producer even while it is writing.
+	input.Close()
+	decodeErr := cmd.Wait()
+	if decodeErr != nil {
+		cancel()
+	}
+	sourceErr := producer.Wait()
+	diag := prodErr.buf.String()
+	if sourceErr != nil || decodeErr != nil {
+		return diag, errors.New("cannot play this public track. Check availability and update yt-dlp")
+	}
+	return diag, nil
+}
+
+func (c *Catalog) decodeWithProducer(ctx context.Context, r record, start int64, out *os.File) error {
+	diag, err := c.runProducerOnce(ctx, r, start, out)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	// Many YouTube Music playlists reference Music Premium-only Art Track IDs
+	// even when a public upload of the same song exists on YouTube. Fall back
+	// to a matching public copy (duration + title + artist verified) without
+	// using sign-in or cookies.
+	if r.Kind == "youtube" && isRestrictedYouTubeError(diag) && r.Title != "" {
+		for _, altURL := range c.findPublicYouTubeFallbacks(ctx, r) {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			altRec := r
+			altRec.URL = altURL
+			altDiag, altErr := c.runProducerOnce(ctx, altRec, start, out)
+			if altErr == nil {
+				c.setFallback(r.ID, altURL)
+				return nil
+			}
+			if ctx.Err() != nil {
+				if !isRestrictedYouTubeError(altDiag) {
+					c.setFallback(r.ID, altURL)
+				}
+				return ctx.Err()
+			}
+		}
+		return errors.New("track is restricted on YouTube Music and no public copy was found")
+	}
+	return err
 }
 
 // resumableStream wraps a direct HTTP audio stream with a 128 KiB read buffer

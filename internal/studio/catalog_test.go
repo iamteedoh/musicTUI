@@ -224,6 +224,10 @@ func TestDiscoveryArtworkAndDetails(t *testing.T) {
 		if rr.Code != 200 || err != nil || cfg.Width != 384 || cfg.Height != 384 {
 			t.Fatal(rr.Code, err, cfg)
 		}
+		img, err := c.ArtworkImage(context.Background(), path)
+		if err != nil || img == nil || img.Bounds().Dx() != 384 || img.Bounds().Dy() != 384 {
+			t.Fatalf("ArtworkImage(%q) = (%v, %v)", path, img, err)
+		}
 	}
 	show := lookup("discover", "Night Shift")
 	if show.Count != 12 || show.Published != "11 Dec 2026" || show.Publisher != "Production House" || show.Genres != "Society" || !strings.HasPrefix(show.Art, "/media-art/") {

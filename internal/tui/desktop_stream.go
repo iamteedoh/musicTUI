@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -299,13 +300,17 @@ func (d *Desktop) finishStream(b *broadcast, e audio.Event) {
 
 	// Reopen once per song at the last frame heard. A failed retry
 	// must not recursively restart the song or erase the queue.
-	if !b.retried && (b.playing || b.buffering) {
+	if !b.retried && (b.playing || b.buffering) && !strings.Contains(strings.ToLower(e.Error), "restricted") {
 		if retry := d.tune(b.list, b.position); retry != nil {
 			retry.retried = true
 			return
 		}
 	}
-	d.holdStream(b, "Playback interrupted")
+	status := "Playback interrupted"
+	if strings.Contains(strings.ToLower(e.Error), "restricted") {
+		status = "Track restricted"
+	}
+	d.holdStream(b, status)
 	if e.Error != "" {
 		d.emit("notice", e.Error)
 	}

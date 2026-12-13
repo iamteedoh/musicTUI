@@ -393,6 +393,7 @@ func runTerminal(cfg config.Config, bridgePath string) {
 	p := tea.NewProgram(app, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithOutput(out))
 	final, err := p.Run()
 	if player, ok := final.(tui.App); ok {
+		player.Close()
 		if saveErr := player.SaveSession(); saveErr != nil {
 			fmt.Fprintln(os.Stderr, "Could not save listening position:", saveErr)
 		}

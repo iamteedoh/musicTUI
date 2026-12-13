@@ -234,6 +234,84 @@ func TokyoNight() Theme {
 	}
 }
 
+func MidnightNeon() Theme {
+	return Theme{
+		Name:          "Midnight Neon",
+		Tier:          TierDark,
+		BaseBg:        lipgloss.Color("#000000"),
+		Bg:            lipgloss.Color("#090C13"),
+		Fg:            lipgloss.Color("#F5F7FF"),
+		FgDim:         lipgloss.Color("#96A2B9"),
+		FgMuted:       lipgloss.Color("#5E6B84"),
+		Surface:       lipgloss.Color("#101520"),
+		SurfaceBright: lipgloss.Color("#1B2436"),
+		Accent:        lipgloss.Color("#5BEADA"),
+		AccentDim:     lipgloss.Color("#56D5FF"),
+		Success:       lipgloss.Color("#28FFD5"),
+		Warning:       lipgloss.Color("#FFD580"),
+		Error:         lipgloss.Color("#FF6E8E"),
+		SidebarBg:     lipgloss.Color("#080B12"),
+		SidebarSel:    lipgloss.Color("#142230"),
+		NowPlayingBg:  lipgloss.Color("#101520"),
+		Border:        lipgloss.Color("#2B3B55"),
+		BorderFocused: lipgloss.Color("#AD9DFF"),
+		ProgressBar:   lipgloss.Color("#5BEADA"),
+		ProgressBg:    lipgloss.Color("#1C2436"),
+	}
+}
+
+func Synthwave() Theme {
+	return Theme{
+		Name:          "Synthwave",
+		Tier:          TierDark,
+		BaseBg:        lipgloss.Color("#000000"),
+		Bg:            lipgloss.Color("#181024"),
+		Fg:            lipgloss.Color("#F6ECFF"),
+		FgDim:         lipgloss.Color("#B89CD9"),
+		FgMuted:       lipgloss.Color("#735C94"),
+		Surface:       lipgloss.Color("#211633"),
+		SurfaceBright: lipgloss.Color("#32204D"),
+		Accent:        lipgloss.Color("#FF6AD5"),
+		AccentDim:     lipgloss.Color("#36F9F6"),
+		Success:       lipgloss.Color("#72F1B8"),
+		Warning:       lipgloss.Color("#FEDE5D"),
+		Error:         lipgloss.Color("#FE4450"),
+		SidebarBg:     lipgloss.Color("#110B1A"),
+		SidebarSel:    lipgloss.Color("#2A1B40"),
+		NowPlayingBg:  lipgloss.Color("#211633"),
+		Border:        lipgloss.Color("#593B85"),
+		BorderFocused: lipgloss.Color("#36F9F6"),
+		ProgressBar:   lipgloss.Color("#FF6AD5"),
+		ProgressBg:    lipgloss.Color("#2F1E47"),
+	}
+}
+
+func Kanagawa() Theme {
+	return Theme{
+		Name:          "Kanagawa",
+		Tier:          TierDark,
+		BaseBg:        lipgloss.Color("#000000"),
+		Bg:            lipgloss.Color("#1F1F28"),
+		Fg:            lipgloss.Color("#DCD7BA"),
+		FgDim:         lipgloss.Color("#A6A69C"),
+		FgMuted:       lipgloss.Color("#727169"),
+		Surface:       lipgloss.Color("#1F1F28"),
+		SurfaceBright: lipgloss.Color("#2D2D3A"),
+		Accent:        lipgloss.Color("#7E9CD8"),
+		AccentDim:     lipgloss.Color("#7FB4CA"),
+		Success:       lipgloss.Color("#98BB6C"),
+		Warning:       lipgloss.Color("#E6C384"),
+		Error:         lipgloss.Color("#E46876"),
+		SidebarBg:     lipgloss.Color("#14141A"),
+		SidebarSel:    lipgloss.Color("#2A2A37"),
+		NowPlayingBg:  lipgloss.Color("#1F1F28"),
+		Border:        lipgloss.Color("#54546D"),
+		BorderFocused: lipgloss.Color("#957FB8"),
+		ProgressBar:   lipgloss.Color("#7E9CD8"),
+		ProgressBg:    lipgloss.Color("#2A2A37"),
+	}
+}
+
 // ── Medium tier ─────────────────────────────────────────────────────────────
 // Softened palettes for mid-tone terminal backgrounds: brighter frames than
 // the dark tier and no pure-black anywhere, so they sit comfortably on
@@ -470,6 +548,9 @@ var registry = []struct {
 	{"catppuccin", Catppuccin},
 	{"gruvbox", Gruvbox},
 	{"tokyo_night", TokyoNight},
+	{"midnight_neon", MidnightNeon},
+	{"synthwave", Synthwave},
+	{"kanagawa", Kanagawa},
 	{"solarized", SolarizedDark},
 	{"everforest", Everforest},
 	{"rose_pine_moon", RosePineMoon},
@@ -512,6 +593,29 @@ var aliases = map[string]string{
 	"catppuccin_mocha": "catppuccin",
 	"latte":            "catppuccin_latte",
 	"github":           "github_light",
+	"midnight":         "midnight_neon",
+	"midnight-neon":    "midnight_neon",
+}
+
+// VisualizerPalette returns 5 luminous hex colors derived from the theme for
+// synced visualizer scenes, matching musicGUI's desktopThemes().
+func (t Theme) VisualizerPalette() [5]string {
+	var out [5]string
+	sources := [5]lipgloss.Color{t.Success, t.Accent, t.AccentDim, t.BorderFocused, t.Error}
+	for i, c := range sources {
+		col, err := colorful.Hex(string(c))
+		if err != nil {
+			out[i] = "#5BEADA"
+			continue
+		}
+		h, s, l := col.Hsl()
+		if t.Tier == TierLight {
+			out[i] = colorful.Hsl(h, max(0.55, s), min(0.48, max(0.28, l))).Hex()
+		} else {
+			out[i] = colorful.Hsl(h, max(0.48, s), max(0.68, l)).Hex()
+		}
+	}
+	return out
 }
 
 // FromName resolves an explicit theme key (or alias). Unknown names fall back

@@ -77,6 +77,7 @@ type Catalog struct {
 	active     map[string]bool
 	downloads  chan struct{}
 	images     map[string]artSource
+	fallbacks  map[string]string
 	artSlots   chan struct{}
 	resolvers  chan struct{}
 	ctx        context.Context

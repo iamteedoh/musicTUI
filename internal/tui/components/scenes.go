@@ -52,14 +52,18 @@ type canvas struct {
 	w, h                         int
 	cx, cy, radius, fade         float64
 	bass, mids, highs, t, travel float64
+	dim                          float64
 }
 
 func (v *MiniVisualizer) scene(cols, rows int, dt float64, data *audio.SpectrumData) {
-	c := canvas{MiniVisualizer: v, w: cols * 2, h: rows * 4, cx: float64(cols) - .5, cy: float64(rows*2) - .5}
+	c := canvas{MiniVisualizer: v, w: cols * 2, h: rows * 4, cx: float64(cols) - .5, cy: float64(rows*2) - .5, dim: 1}
+	if v.response == ResponseFocus {
+		c.dim = 0.58
+	}
 	c.radius = min(c.cx, c.cy)
 	var peak float64
 	for i, h := range v.heights {
-		level := clamp01(h * v.peakGain)
+		level := clamp01(v.amplify(h * v.peakGain))
 		peak = max(peak, level)
 		switch band := i * audio.NumBins / len(v.heights); {
 		case band < 45:
@@ -71,6 +75,9 @@ func (v *MiniVisualizer) scene(cols, rows int, dt float64, data *audio.SpectrumD
 		}
 	}
 	c.fade = clamp01(peak * 4)
+	if v.percussionOnly() && v.energy == 0 && !(v.style == oscilloscope && v.traceFrames > 0) {
+		c.fade = 0
+	}
 	if c.fade < .04 {
 		v.motion.traces = [4]audioTrace{}
 		return
@@ -79,11 +86,15 @@ func (v *MiniVisualizer) scene(cols, rows int, dt float64, data *audio.SpectrumD
 	if v.bpm > 0 {
 		tempo = float64(v.bpm) / 120
 	}
+	speedScale := 0.2 + 0.8*v.intensity
+	if v.percussionOnly() {
+		speedScale *= v.energy * 3
+	}
 	m := &v.motion
-	m.time += dt
-	m.travel += dt * (tempo*(.32+.5*c.bass) + 1.8*v.pulse)
+	m.time += dt * speedScale
+	m.travel += dt * speedScale * (tempo*(.32+.5*c.bass) + 1.8*v.pulse)
 	for i, e := range [...]float64{c.bass, c.mids, c.highs} {
-		m.phase[i] += dt * (.13 + .75*e + .35*v.pulse)
+		m.phase[i] += dt * speedScale * (.13 + .75*e + .35*v.pulse)
 	}
 	c.t, c.travel = m.time, m.travel
 	switch v.style {
@@ -127,12 +138,12 @@ func seed(i int) float64 {
 
 func (c canvas) band(u float64) float64 {
 	i := int(clamp01(u)*float64(c.w-1) + .5)
-	return clamp01(c.heights[i] * c.peakGain)
+	return clamp01(c.amplify(c.heights[i] * c.peakGain))
 }
 
 func (c canvas) point(x, y, hue, light float64) {
 	ix, iy := int(math.Floor(x+.5)), int(math.Floor(y+.5))
-	brightness := int(min(15., light*c.fade) + .5)
+	brightness := int(min(15., light*c.fade*c.dim) + .5)
 	if ix >= 0 && ix < c.w && iy >= 0 && iy < c.h && brightness > 0 {
 		c.dot(c.w/2, ix, iy, int(clamp01(hue)*(hues-1)), brightness)
 	}
@@ -348,6 +359,26 @@ func (c canvas) vortex() {
 }
 
 func (c canvas) scope(data *audio.SpectrumData) {
+	if c.percussionOnly() {
+		// Mirror musicGUI's drum envelope scope when in Rhythm or Beats mode.
+		for ch := range 2 {
+			base := float64(c.h)*(.25+.50*float64(ch)) - .5
+			sign := -1.0
+			if ch == 1 {
+				sign = 1.0
+			}
+			var px, py float64
+			for i := range drumTraceLen {
+				x := 2 * c.cx * float64(i) / float64(drumTraceLen-1)
+				y := base + sign*c.amplify(c.drums[ch][i])*float64(c.h)*0.22
+				if i > 0 {
+					c.line(px, py, x, y, float64(ch), 14)
+				}
+				px, py = x, y
+			}
+		}
+		return
+	}
 	traces := &c.motion.traces
 	if data.ScopeSize > 1 {
 		// Sample persistence in seconds, independent of terminal refresh.
@@ -377,7 +408,7 @@ func (c canvas) scope(data *audio.SpectrumData) {
 			// Connect all samples, even at low resolution, to retain spikes.
 			for i, s := range trace.pcm[:trace.n] {
 				x := 2 * c.cx * float64(i) / float64(trace.n-1)
-				y := base - float64(s[ch])/32768*float64(c.h)*.24
+				y := base - c.amplify(float64(s[ch])/32768)*float64(c.h)*.24
 				if i > 0 {
 					c.line(px, py, x, y, float64(ch), light)
 				}
@@ -405,5 +436,77 @@ func (c canvas) rain() {
 			c.point(x, y-k, hue, (1-k/length)*(6+7*e))
 		}
 		c.point(x, y, hue, 12+4*e)
+	}
+}
+
+// Precomputed contour envelope LUT (matches desktop/ui/visuals.js CONTOUR_N).
+const contourN = 96
+
+var (
+	contourX   [contourN + 1]float64
+	contourU   [contourN + 1]float64
+	contourEnv [contourN + 1]float64
+)
+
+func init() {
+	for i := 0; i <= contourN; i++ {
+		x := float64(i) / contourN
+		u := (x - 0.5) * 2
+		contourX[i] = x
+		contourU[i] = u
+		c := math.Cos(u * math.Pi * 0.5)
+		contourEnv[i] = c * c * c
+	}
+}
+
+// drawContour renders the warm syllable contour overlay on top of any scene
+// when a live vocal is present, matching musicGUI's contour() in visuals.js.
+func (v *MiniVisualizer) drawContour(cells, rows int) {
+	vocal := clamp01(v.amplify(v.voice))
+	if vocal <= 0.02 {
+		return
+	}
+	w := float64(cells * 2)
+	h := float64(rows * 4)
+	cy := h * 0.46
+	reach := h * vocal * 0.29
+	if v.response == ResponseFocus {
+		reach = h * vocal * 0.36
+	}
+	folds := 2.5 + v.pitch*1.5
+	pitchBias := -0.72*v.pitch - 0.28
+	t3 := v.motion.time * 3
+	ink := vocal * (1.65 - 0.65*vocal)
+	maxX, maxY := cells*2, rows*4
+	for j := -2; j <= 2; j++ {
+		f := float64(j) / 2.0
+		f85 := f * 0.85
+		f26 := f * 0.26
+		weight := 0.62
+		if j == 0 {
+			weight = 1.0
+		}
+		light := min(15, max(1, int(math.Round(15*ink*weight))))
+		var px, py float64
+		for i := 0; i <= contourN; i++ {
+			u := contourU[i]
+			arc := math.Cos(u*math.Pi*folds + f85)
+			ripple := math.Sin(u*15 - t3 + f)
+			x := w * contourX[i]
+			y := cy + reach*contourEnv[i]*(0.61*arc+f26+0.15*ripple+pitchBias)
+			if i > 0 {
+				dx, dy := x-px, y-py
+				steps := max(1, int(math.Ceil(max(math.Abs(dx), math.Abs(dy)))))
+				for s := 0; s <= steps; s++ {
+					frac := float64(s) / float64(steps)
+					ix := int(math.Floor(px + frac*dx + 0.5))
+					iy := int(math.Floor(py + frac*dy + 0.5))
+					if ix >= 0 && ix < maxX && iy >= 0 && iy < maxY {
+						v.vocalDot(cells, ix, iy, light)
+					}
+				}
+			}
+			px, py = x, y
+		}
 	}
 }
