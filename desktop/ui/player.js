@@ -270,6 +270,14 @@ function themePicker(anchor) {
   }
   popup.querySelector('.on')?.focus()
 }
+function playbackLabel(data) {
+  if (data.StreamStatus) return data.StreamStatus
+  if (!data.Song) return 'Music player'
+  if (!data.Current) return 'Ready to play'
+  if (data.Buffering) return 'Connecting…'
+  if (!data.Playing) return 'Paused'
+  return data.Live ? 'On air' : 'Now playing'
+}
 function render(data) {
   const old = state
   // Follow the saved playlist on the first frame only. A late provider
@@ -299,20 +307,7 @@ function render(data) {
           : 'Connect music',
   )
   $('#source').classList.toggle('online', data.Plex || data.Spotify)
-  text(
-    '#label',
-    s
-      ? data.Current
-        ? data.Buffering
-          ? 'Connecting…'
-          : data.Playing
-            ? data.Live
-              ? 'On air'
-              : 'Now playing'
-            : 'Paused'
-        : 'Ready to play'
-      : 'Music player',
-  )
+  text('#label', playbackLabel(data))
   text('#title', s?.Name || (data.Busy ? 'Loading music…' : 'Your music'))
   $('#title').title = s?.Name || ''
   text('#artist', s?.Artist || (data.Busy ? 'Connecting to Plex' : 'Listen with Plex or Spotify'))
@@ -333,9 +328,12 @@ function render(data) {
             ? ''
             : primary('connect', 'Connect Plex') + btn('login', 'Spotify'),
   )
-  update($('#play'), icon(data.Buffering && data.Broadcast ? 'x' : data.Playing ? 'pause' : 'play'))
-  $('#play').title =
-    data.Buffering && data.Broadcast ? 'Cancel stream' : data.Playing ? 'Pause (Space)' : 'Play (Space)'
+  const activity = Services.audioActivity(data)
+  body.classList.toggle('streamLoading', Boolean(activity))
+  update($('#streamActivity'), activity)
+  update($('#play'), icon(activity ? 'x' : data.Playing ? 'pause' : 'play'))
+  const playLabel = data.StreamStatus && data.Position ? 'Resume track (Space)' : 'Play (Space)'
+  $('#play').title = activity ? 'Cancel stream (Space)' : data.Playing ? 'Pause (Space)' : playLabel
   $('#play').setAttribute('aria-label', $('#play').title)
   update($('#mute'), icon(data.Volume ? 'volume-2' : 'volume-x'))
   update($('#repeat'), icon(data.Repeat === 2 ? 'repeat-1' : 'repeat'))
@@ -499,7 +497,7 @@ function screenView() {
     browser.dataset.page = view
     const s = state.Song,
       mini = s
-        ? `<div class="mini"><div class="artwork">${art(s)}</div><div class="summary"><b>${esc(s.Name)}</b><span>${esc(s.Artist)}</span></div>${action('home', 'expand', 'Now playing')}</div>`
+        ? `<div class="mini"><div class="artwork">${art(s)}</div><div class="summary"><b>${esc(s.Name)}</b><span>${esc(s.Artist)}</span></div>${Services.audioActivity(state)}${action('home', 'expand', 'Now playing')}</div>`
         : ''
     const content = page()
     update(browser, content + mini)

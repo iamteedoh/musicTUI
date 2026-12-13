@@ -11,6 +11,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -426,6 +427,85 @@ func TestDesktopStreamingQueue(t *testing.T) {
 	}
 	if _, ok := d.snapshot()["StreamRows"]; ok {
 		t.Fatal("ended stream still visible")
+	}
+}
+
+func TestStreamDrainsBeforeReportingDecoderFailure(t *testing.T) {
+	in := streamInput{ctx: t.Context(), done: make(chan error, 1)}
+	in.done <- errors.New("source disconnected")
+	events := make(chan audio.Event, 3)
+	events <- audio.Event{Kind: "position", PositionMs: 226300}
+	events <- audio.Event{Kind: "end_of_track", PositionMs: 227628}
+	events <- audio.Event{Kind: "stopped"}
+	var got []audio.Event
+	in.forward(events, func(e audio.Event) { got = append(got, e) })
+	if len(got) != 2 || got[0].Kind != "position" || got[0].Error != "" ||
+		got[1].Kind != "end_of_track" || got[1].PositionMs != 227628 || got[1].Error != "source disconnected" {
+		t.Fatalf("expected one terminal event after all the audio, got %+v", got)
+	}
+	b := broadcast{item: studio.Item{MS: 228000}}
+	if !b.complete(got[1]) {
+		t.Fatal("a rounded duration and late error prevented advancing")
+	}
+	for _, e := range []audio.Event{
+		{Kind: "end_of_track", PositionMs: 210000},
+		{Kind: "end_of_track", PositionMs: 210000, Error: "disconnected"},
+		{Kind: "error", Error: "no audio"},
+		{Kind: "stopped"},
+	} {
+		if b.complete(e) {
+			t.Errorf("treated an interruption as a complete song: %+v", e)
+		}
+	}
+	b.item.MS = 0
+	if !b.complete(audio.Event{Kind: "end_of_track", PositionMs: 9000}) || b.complete(got[1]) {
+		t.Fatal("unknown duration must use the decoder result")
+	}
+}
+
+func TestStreamRetainsQueueUntilExplicitStop(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		at     int
+		event  audio.Event
+		wantAt int
+		wantMS int64
+	}{
+		{"retry exhausted", 0, audio.Event{Kind: "end_of_track", PositionMs: 19000, Error: "disconnected"}, 0, 19000},
+		{"bridge stopped", 0, audio.Event{Kind: "stopped"}, 0, 18000},
+		{"failed handoff", 0, audio.Event{Kind: "end_of_track", PositionMs: 29900, Error: "late exit"}, 1, 0},
+		{"last song played", 1, audio.Event{Kind: "end_of_track", PositionMs: 29900}, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := queueFixture(t)
+			t.Setenv("PATH", t.TempDir()) // The next decoder cannot start.
+			a.queue.SetQueue(slices.Clone(a.plex.all), 1)
+			a.stageSong(1, 42000)
+			tracks := []studio.Selection{
+				{Item: studio.Item{ID: "one", Kind: "youtube", MS: 30000}},
+				{Item: studio.Item{ID: "two", Kind: "youtube", MS: 30000}},
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			b := &broadcast{
+				ctx: ctx, cancel: cancel, engine: audio.NewEngine("", ""),
+				list: streamList{tracks: tracks, at: tc.at}, item: tracks[tc.at].Item,
+				playing: true, position: 18000, retried: true,
+			}
+			d := Desktop{a: a, Covers: newCovers(), emit: func(string, any) {}, live: b}
+			d.handleStream(streamEvent{b, tc.event})
+			d.handleStream(streamEvent{b, audio.Event{Kind: "playing", PositionMs: 1}})
+			s := d.snapshot()
+			if d.live != b || b.engine != nil || ctx.Err() == nil || b.playing || b.buffering || b.idle == "" ||
+				s["StreamAt"] != tc.wantAt || s["StreamID"] != tracks[tc.wantAt].ID ||
+				len(s["StreamRows"].([]row)) != 2 || s["Position"] != tc.wantMS {
+				t.Fatalf("lost the selection, retry point or queue at %d ms", tc.wantMS)
+			}
+			d.handleStream(Action{Op: "stream", Key: "stop"})
+			if d.live != nil || d.a.queue.Len() != 3 || d.a.queue.Index != 1 || d.a.playback.Position != 42*time.Second {
+				t.Fatal("End stream did not return to the parked queue")
+			}
+		})
 	}
 }
 

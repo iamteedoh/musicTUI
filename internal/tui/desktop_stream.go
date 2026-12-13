@@ -63,6 +63,40 @@ type streamInput struct {
 	done   chan error
 }
 
+// The decoder can exit with a second of audio still queued in the bridge.
+// Only the bridge knows when the last sample has actually played. Decode
+// owns the pipe writer until it returns, so EOF also guarantees a result.
+func (in *streamInput) forward(events <-chan audio.Event, send func(audio.Event)) {
+	for {
+		select {
+		case <-in.ctx.Done():
+			return
+		case e := <-events:
+			switch e.Kind {
+			case "end_of_track":
+				if err := <-in.done; err != nil {
+					e.Error = err.Error()
+				}
+			case "error", "stopped":
+				// An output device failure can precede the first byte of
+				// audio. Never wait on a writer blocked on a dead bridge.
+				select {
+				case err := <-in.done:
+					if err != nil {
+						e.Error = err.Error()
+					}
+				default:
+				}
+			default:
+				send(e)
+				continue
+			}
+			send(e)
+			return
+		}
+	}
+}
+
 func (d *Desktop) openStream(track studio.Selection, start int64) (*streamInput, error) {
 	rd, wr, err := os.Pipe()
 	if err != nil {
@@ -85,6 +119,8 @@ type broadcast struct {
 	position  int64
 	playing   bool
 	buffering bool
+	retried   bool
+	idle      string
 }
 type streamEvent struct {
 	source *broadcast
@@ -99,7 +135,7 @@ type streamLyrics struct {
 
 func (d *Desktop) fetchStreamLyrics(b *broadcast) {
 	r := b.item
-	if b.lyrics.Loading || r.Live || (r.Kind != "youtube" && r.Kind != "soundcloud") {
+	if b.idle != "" || b.lyrics.Loading || r.Live || (r.Kind != "youtube" && r.Kind != "soundcloud") {
 		return
 	}
 	b.lyrics.Loading = true
@@ -131,11 +167,18 @@ func (d *Desktop) prepareNext(b *broadcast) {
 	}
 }
 
+func (b *broadcast) close() {
+	b.discardNext()
+	b.cancel()
+	if b.engine != nil {
+		b.engine.Close()
+		b.engine = nil
+	}
+}
+
 func (d *Desktop) stopBroadcast() {
 	if b := d.live; b != nil {
-		b.discardNext()
-		b.cancel()
-		b.engine.Close()
+		b.close()
 		d.live = nil
 		if d.a.engine != nil {
 			d.spectrum.Store(d.a.engine.Spectrum)
@@ -152,15 +195,15 @@ func (d *Desktop) pauseMusic() {
 		d.a.positionAt = time.Time{}
 	}
 }
-func (d *Desktop) tune(list streamList, start int64) {
+func (d *Desktop) tune(list streamList, start int64) *broadcast {
 	if list.at < 0 || list.at >= len(list.tracks) {
 		d.emit("notice", "Search again to refresh this selection")
-		return
+		return nil
 	}
 	track := list.tracks[list.at]
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		d.emit("notice", "Install FFmpeg to play streams")
-		return
+		return nil
 	}
 	var in *streamInput
 	if b := d.live; b != nil && b.next != nil && b.next.id == track.ID && start == 0 {
@@ -177,7 +220,7 @@ func (d *Desktop) tune(list streamList, start int64) {
 		in, err = d.openStream(track, start)
 		if err != nil {
 			d.emit("notice", "Audio pipe unavailable")
-			return
+			return nil
 		}
 	}
 	defer in.pipe.Close()
@@ -187,8 +230,6 @@ func (d *Desktop) tune(list streamList, start int64) {
 		captions = b.lyrics
 		captions.Loading = false
 	}
-	d.stopBroadcast()
-	d.pauseMusic()
 	engine := audio.NewEngine(d.a.bridgePath, "")
 	engine.DesktopAnalysis = true
 	_ = engine.SetVolume(d.a.playback.Volume)
@@ -197,32 +238,86 @@ func (d *Desktop) tune(list streamList, start int64) {
 		in.cancel()
 		engine.Close()
 		d.emit("notice", "Cannot start the audio engine")
-		return
+		return nil
 	}
+	d.stopBroadcast()
+	d.pauseMusic()
 	b := &broadcast{ctx: in.ctx, lyrics: captions, item: track.Item, list: list, cancel: in.cancel, engine: engine, position: start, buffering: true}
 	d.live = b
 	d.spectrum.Store(engine.Spectrum)
 	if b.lyrics.TrackID == "" {
 		d.fetchStreamLyrics(b)
 	}
-	go func() {
-		done := in.done
-		for {
-			select {
-			case <-in.ctx.Done():
-				return
-			case err := <-done:
-				done = nil
-				if err != nil && in.ctx.Err() == nil {
-					d.program.Send(streamEvent{b, audio.Event{Kind: "error", Error: err.Error()}})
-					return
-				}
-			case e := <-engine.Events():
-				d.program.Send(streamEvent{b, e})
-			}
-		}
-	}()
+	go in.forward(engine.Events(), func(e audio.Event) {
+		d.program.Send(streamEvent{b, e})
+	})
+	return b
 }
+
+// Playlist durations are rounded to seconds. A late downloader error after
+// the audio has played through is harmless. A materially short stream can
+// also look like clean EOF if FFmpeg decoded the available bytes normally.
+func (b *broadcast) complete(e audio.Event) bool {
+	if e.Kind != "end_of_track" {
+		return false
+	}
+	if b.item.MS == 0 {
+		return e.Error == ""
+	}
+	return b.item.MS-e.PositionMs <= 1500
+}
+
+func (d *Desktop) finishStream(b *broadcast, e audio.Event) {
+	if !b.list.music() || b.item.Live {
+		d.stopBroadcast()
+		if e.Error != "" {
+			d.emit("notice", e.Error)
+		} else if b.item.Live {
+			d.emit("notice", "Live stream ended")
+		}
+		return
+	}
+
+	b.position = max(b.position, e.PositionMs)
+	if b.complete(e) {
+		b.position = 0
+		i, ok := b.list.next(1, true)
+		if !ok {
+			d.holdStream(b, "Queue ended")
+			return
+		}
+		list := b.list
+		list.at = i
+		if d.tune(list, 0) == nil {
+			// Even a local failure starting the bridge should leave Play
+			// pointing at the requested track.
+			b.list, b.item, b.lyrics = list, list.tracks[i].Item, components.Lyrics{}
+			d.holdStream(b, "Playback interrupted")
+		}
+		return
+	}
+
+	// Reopen once per song at the last frame heard. A failed retry
+	// must not recursively restart the song or erase the queue.
+	if !b.retried && (b.playing || b.buffering) {
+		if retry := d.tune(b.list, b.position); retry != nil {
+			retry.retried = true
+			return
+		}
+	}
+	d.holdStream(b, "Playback interrupted")
+	if e.Error != "" {
+		d.emit("notice", e.Error)
+	}
+}
+
+func (d *Desktop) holdStream(b *broadcast, status string) {
+	b.close()
+	b.idle = status
+	b.playing, b.buffering, b.lyrics.Loading = false, false, false
+	d.spectrum.Store(nil)
+}
+
 func (d *Desktop) streamState(s data) {
 	if b := d.live; b != nil {
 		r := b.item
@@ -233,6 +328,11 @@ func (d *Desktop) streamState(s data) {
 		s["Song"] = row{Kind: r.Kind, Name: r.Title, Artist: r.Detail, Art: r.Art, Album: album, MS: r.MS}
 		s["Current"], s["Playing"], s["Position"] = true, b.playing, b.position
 		s["Buffering"] = b.buffering
+		if b.idle != "" {
+			s["StreamStatus"] = b.idle
+		} else if b.buffering && b.retried {
+			s["StreamStatus"] = "Reconnecting…"
+		}
 		if b.list.music() {
 			all := make([]row, len(b.list.tracks))
 			var remain int64
@@ -258,7 +358,7 @@ func (d *Desktop) streamState(s data) {
 func (d *Desktop) handleStream(msg tea.Msg) (bool, tea.Cmd) {
 	b := d.live
 	if ev, ok := msg.(streamLyrics); ok {
-		if b == nil || ev.source != b {
+		if b == nil || ev.source != b || b.idle != "" {
 			return true, nil
 		}
 		if ev.err != nil {
@@ -272,7 +372,7 @@ func (d *Desktop) handleStream(msg tea.Msg) (bool, tea.Cmd) {
 		return true, nil
 	}
 	if ev, ok := msg.(streamEvent); ok {
-		if b == nil || ev.source != b {
+		if b == nil || ev.source != b || b.idle != "" {
 			return true, nil
 		}
 		switch e := ev.event; e.Kind {
@@ -289,21 +389,7 @@ func (d *Desktop) handleStream(msg tea.Msg) (bool, tea.Cmd) {
 				b.discardNext()
 			}
 		case "end_of_track", "error", "stopped":
-			if e.Kind == "end_of_track" && b.list.music() && !b.item.Live {
-				if i, ok := b.list.next(1, true); ok {
-					list := b.list
-					list.at = i
-					d.tune(list, 0)
-				}
-			}
-			if d.live == b {
-				d.stopBroadcast()
-			}
-			if e.Kind == "error" {
-				d.emit("notice", e.Error)
-			} else if b.item.Live {
-				d.emit("notice", "Live stream ended")
-			}
+			d.finishStream(b, e)
 		}
 		d.emit("state", d.snapshot())
 		return true, nil
@@ -375,8 +461,17 @@ func (d *Desktop) handleStream(msg tea.Msg) (bool, tea.Cmd) {
 		d.emit("state", d.snapshot())
 	}
 	toggle := func() {
+		if b.idle != "" {
+			d.tune(b.list, b.position)
+			d.emit("state", d.snapshot())
+			return
+		}
 		if b.buffering {
-			d.stopBroadcast()
+			if b.retried {
+				d.holdStream(b, "Playback interrupted")
+			} else {
+				d.stopBroadcast()
+			}
 			d.emit("state", d.snapshot())
 			return
 		}
