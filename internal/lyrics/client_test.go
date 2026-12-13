@@ -252,22 +252,26 @@ func TestStreamNormalizedFallbackAndCaching(t *testing.T) {
 		case "/api/get":
 			w.WriteHeader(404)
 		case "/api/search":
+			if strings.Contains(r.URL.Query().Get("track_name"), "feat.") {
+				w.Write([]byte(`[]`))
+				return
+			}
 			w.Write([]byte(`[
 				{"trackName":"Midnight City (Live)","artistName":"M83","duration":243,"syncedLyrics":"[00:01]wrong live"},
 				{"trackName":"Midnight City","artistName":"M83","duration":243,"syncedLyrics":"[00:01.00]Waiting in a car"}
 			]`))
 		}
 	})
-	got, err := FetchStream(t.Context(), "Midnight City (feat. Guest) (Explicit) [Official Audio]", "M83, Guest", "", 246)
+	got, err := FetchStream(t.Context(), "Midnight City (feat. Guest) [Official Audio]", "M83, Guest", "", 246)
 	if err != nil || !got.Synced || got.Lines[0].Text != "Waiting in a car" {
 		t.Fatalf("expected normalized synced match, got %+v, %v", got, err)
 	}
-	if *n != 2 {
-		t.Fatalf("expected 2 requests (get + search), got %d", *n)
+	if *n != 3 {
+		t.Fatalf("expected 3 requests (get + raw search + normalized search), got %d", *n)
 	}
 	// Second lookup for the same track should be served from the in-memory cache.
-	cached, err := FetchStream(t.Context(), "Midnight City (feat. Guest) (Explicit) [Official Audio]", "M83, Guest", "", 246)
-	if err != nil || !cached.Synced || *n != 2 {
+	cached, err := FetchStream(t.Context(), "Midnight City (feat. Guest) [Official Audio]", "M83, Guest", "", 246)
+	if err != nil || !cached.Synced || *n != 3 {
 		t.Fatalf("expected cache hit without network calls, requests=%d", *n)
 	}
 }

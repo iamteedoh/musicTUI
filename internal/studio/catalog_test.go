@@ -367,6 +367,7 @@ func TestResumableStreamRecoversFromMidStreamDrop(t *testing.T) {
 			if rng != "bytes=10-" {
 				t.Fatalf("unexpected Range header: %q", rng)
 			}
+			hdr.Set("Content-Range", fmt.Sprintf("bytes 10-%d/%d", len(payload)-1, len(payload)))
 			return &http.Response{
 				Request:       req,
 				StatusCode:    http.StatusPartialContent,

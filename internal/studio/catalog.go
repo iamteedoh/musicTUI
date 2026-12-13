@@ -189,10 +189,10 @@ func (c *Catalog) save() error {
 }
 
 func (c *Catalog) get(ctx context.Context, raw string) (*http.Response, error) {
-	return c.getRange(ctx, raw, -1)
+	return c.getRange(ctx, raw, -1, "")
 }
 
-func (c *Catalog) getRange(ctx context.Context, raw string, offset int64) (*http.Response, error) {
+func (c *Catalog) getRange(ctx context.Context, raw string, offset int64, ifRange string) (*http.Response, error) {
 	if !validURL(raw) {
 		return nil, errors.New("enter a public HTTP or HTTPS address")
 	}
@@ -203,6 +203,9 @@ func (c *Catalog) getRange(ctx context.Context, raw string, offset int64) (*http
 	req.Header.Set("User-Agent", "musicGUI/1.0 (+https://github.com/iamteedoh/musicTUI)")
 	if offset > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+		if ifRange != "" {
+			req.Header.Set("If-Range", ifRange)
+		}
 	}
 	resp, err := c.client.Do(req)
 	if err != nil {

@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -94,8 +95,9 @@ func (c *Catalog) Decode(ctx context.Context, track Selection, start int64, out 
 	}
 	defer input.Close()
 	// Minimize startup probe latency while discarding occasional corrupt packets
-	// instead of aborting live or remote streams.
-	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "pipe", "-fflags", "+nobuffer+discardcorrupt", "-analyzeduration", "500000", "-probesize", "128k"}
+	// instead of aborting live or remote streams. Avoid +nobuffer so FFmpeg never
+	// drops analyzed opening packets (which would offset PCM timing).
+	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "pipe", "-fflags", "+discardcorrupt", "-analyzeduration", "500000", "-probesize", "128k"}
 	if saved {
 		// A regular descriptor also supports indexed MP4 and fast seeks.
 		args = []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "fd", "-fd", "0"}
@@ -167,9 +169,12 @@ func (c *Catalog) Decode(ctx context.Context, track Selection, start int64, out 
 // and transparent Range reconnects on transient network drops for finite files
 // (such as podcast episodes).
 type resumableStream struct {
+	mu        sync.Mutex
+	closed    bool
 	ctx       context.Context
 	catalog   *Catalog
 	url       string
+	validator string
 	body      io.ReadCloser
 	reader    *bufio.Reader
 	offset    int64
@@ -178,9 +183,38 @@ type resumableStream struct {
 	retries   int
 }
 
+// Verify a 206 Content-Range matches the exact requested byte offset and total length.
+func validContentRange(header string, wantStart, wantTotal int64) bool {
+	if !strings.HasPrefix(header, "bytes ") {
+		return false
+	}
+	spec := strings.TrimSpace(strings.TrimPrefix(header, "bytes "))
+	rng, totalStr, ok := strings.Cut(spec, "/")
+	if !ok {
+		return false
+	}
+	startStr, endStr, ok := strings.Cut(rng, "-")
+	if !ok {
+		return false
+	}
+	start, err1 := strconv.ParseInt(startStr, 10, 64)
+	end, err2 := strconv.ParseInt(endStr, 10, 64)
+	total, err3 := strconv.ParseInt(totalStr, 10, 64)
+	return err1 == nil && err2 == nil && err3 == nil &&
+		start == wantStart && end >= start && total == wantTotal && end < total
+}
+
 func (s *resumableStream) Read(p []byte) (int, error) {
 	for {
-		n, err := s.reader.Read(p)
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return 0, io.ErrClosedPipe
+		}
+		reader := s.reader
+		s.mu.Unlock()
+
+		n, err := reader.Read(p)
 		s.offset += int64(n)
 		if n > 0 {
 			s.retries = 0
@@ -200,22 +234,45 @@ func (s *resumableStream) Read(p []byte) (int, error) {
 			return 0, s.ctx.Err()
 		case <-time.After(backoff):
 		}
-		resp, reqErr := s.catalog.getRange(s.ctx, s.url, s.offset)
-		if reqErr != nil || resp.StatusCode != http.StatusPartialContent {
-			if resp != nil {
-				resp.Body.Close()
+		resp, reqErr := s.catalog.getRange(s.ctx, s.url, s.offset, s.validator)
+		if reqErr != nil {
+			if s.retries >= 3 {
+				return 0, reqErr
 			}
+			continue
+		}
+		if resp.StatusCode != http.StatusPartialContent || !validContentRange(resp.Header.Get("Content-Range"), s.offset, s.total) {
+			resp.Body.Close()
 			return 0, err
 		}
-		_ = s.body.Close()
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			resp.Body.Close()
+			return 0, io.ErrClosedPipe
+		}
+		oldBody := s.body
 		s.body = resp.Body
 		s.reader = bufio.NewReaderSize(resp.Body, 128*1024)
+		s.mu.Unlock()
+		if oldBody != nil {
+			_ = oldBody.Close()
+		}
 	}
 }
 
 func (s *resumableStream) Close() error {
-	if s.body != nil {
-		return s.body.Close()
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	body := s.body
+	s.body = nil
+	s.mu.Unlock()
+	if body != nil {
+		return body.Close()
 	}
 	return nil
 }
@@ -236,10 +293,18 @@ func (c *Catalog) stream(ctx context.Context, raw string, depth int) (io.ReadClo
 			finalURL = resp.Request.URL.String()
 		}
 		acceptsRange := strings.Contains(strings.ToLower(resp.Header.Get("Accept-Ranges")), "bytes")
+		validator := resp.Header.Get("ETag")
+		if strings.HasPrefix(validator, "W/") {
+			validator = ""
+		}
+		if validator == "" {
+			validator = resp.Header.Get("Last-Modified")
+		}
 		return &resumableStream{
 			ctx:       ctx,
 			catalog:   c,
 			url:       finalURL,
+			validator: validator,
 			body:      resp.Body,
 			reader:    b,
 			total:     resp.ContentLength,

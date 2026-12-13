@@ -145,17 +145,10 @@ func (idx artIndex) track(t model.Track, c *plex.Client, i int) row {
 	return r
 }
 
-type lyricMemoKey struct {
-	trackID string
-	count   int
-	firstMs int64
-	lastMs  int64
-}
-
 var (
-	lyricMemoMu   sync.RWMutex
-	lyricMemoLast lyricMemoKey
-	lyricMemoData []data
+	lyricMemoMu  sync.RWMutex
+	lyricMemoRev uint64
+	lyricMemoVal []data
 )
 
 // Provider word positions use UTF-8 byte offsets. Split here so JavaScript
@@ -164,16 +157,10 @@ func desktopLyrics(l components.Lyrics) []data {
 	if len(l.Lines) == 0 {
 		return nil
 	}
-	key := lyricMemoKey{
-		trackID: l.TrackID,
-		count:   len(l.Lines),
-		firstMs: l.Lines[0].TimeMs,
-		lastMs:  l.Lines[len(l.Lines)-1].TimeMs,
-	}
-	if key.trackID != "" {
+	if l.Revision != 0 {
 		lyricMemoMu.RLock()
-		if key == lyricMemoLast && lyricMemoData != nil {
-			cached := lyricMemoData
+		if l.Revision == lyricMemoRev && lyricMemoVal != nil {
+			cached := lyricMemoVal
 			lyricMemoMu.RUnlock()
 			return cached
 		}
@@ -200,10 +187,10 @@ func desktopLyrics(l components.Lyrics) []data {
 		}
 		lines = append(lines, data{"TimeMs": line.TimeMs, "Text": line.Text, "Words": words, "ExactWords": line.NativeWords})
 	}
-	if key.trackID != "" {
+	if l.Revision != 0 {
 		lyricMemoMu.Lock()
-		lyricMemoLast = key
-		lyricMemoData = lines
+		lyricMemoRev = l.Revision
+		lyricMemoVal = lines
 		lyricMemoMu.Unlock()
 	}
 	return lines

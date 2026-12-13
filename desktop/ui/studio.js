@@ -463,13 +463,18 @@ const Studio = (() => {
     }
     if (op === 'download') notify('Episode saved for offline listening')
     if (token !== serial) return
-    if (episodeView && episodeView.ID === id && (op === 'download' || op === 'delete')) {
-      episodeView.Saved = op === 'download'
-      const match = rows.find((r) => r.ID === id)
-      if (match) match.Saved = op === 'download'
+    if (episodeView && (op === 'download' || op === 'delete')) {
+      const saved = op === 'download'
+      if (episodeView.ID === id) episodeView.Saved = saved
+      if (mode === 'files' && op === 'delete') {
+        rows = rows.filter((r) => r.ID !== id)
+      } else {
+        const match = rows.find((r) => r.ID === id)
+        if (match) match.Saved = saved
+      }
       if (preview) {
         const sample = preview.samples.find((r) => r.ID === id)
-        if (sample) sample.Saved = op === 'download'
+        if (sample) sample.Saved = saved
       }
       return screenView()
     }

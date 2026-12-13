@@ -64,6 +64,7 @@ let state = {},
   lastSeekMs = -1,
   lyricFrame = 0,
   manualScrollUntil = 0,
+  scrollPending = false,
   activeLineIdx = -2,
   activeWordIdx = -2,
   cachedLines = [],
@@ -575,13 +576,14 @@ function highlight(pos = livePosition()) {
   const time = pos + state.Delay + displayLead
   const i = findLyricLine(lines, time)
   const wordIdx = i >= 0 && lines[i].ExactWords ? findWordIndex(lines[i].Words, time - lines[i].TimeMs) : -1
-  if (i === activeLineIdx && wordIdx === activeWordIdx) return
+  const now = performance.now()
+  const dueRecenter = scrollPending && now >= manualScrollUntil
+  if (i === activeLineIdx && wordIdx === activeWordIdx && !dueRecenter) return
   const lineChanged = i !== activeLineIdx
   activeLineIdx = i
   activeWordIdx = wordIdx
   if (caption) renderCaption(lines, i, wordIdx)
   if (!cachedLines.length) return
-  const now = performance.now()
   for (let k = 0; k < cachedLines.length; k++) {
     const el = cachedLines[k]
     const idx = +el.dataset.line
@@ -597,7 +599,10 @@ function highlight(pos = livePosition()) {
           if (ch.classList.contains('sung')) ch.classList.remove('sung')
         }
       }
-      if (isCur && now >= manualScrollUntil) {
+    }
+    if (idx === i && (lineChanged || dueRecenter)) {
+      if (now >= manualScrollUntil) {
+        scrollPending = false
         const list = el.closest('.scroll,#pane')
         if (list) {
           const targetTop = Math.max(0, el.offsetTop - list.clientHeight * 0.34)
@@ -605,6 +610,8 @@ function highlight(pos = livePosition()) {
             list.scrollTo({ top: targetTop, behavior: 'smooth' })
           }
         }
+      } else {
+        scrollPending = true
       }
     }
     if (idx === i && el.children.length) {
@@ -708,6 +715,7 @@ function immersive() {
   body.classList.toggle('immersive')
   const active = body.classList.contains('immersive')
   update($('[data-do=immersive]'), icon(active ? 'shrink' : 'expand'))
+  if (active) activeLineIdx = -2
   screenView()
 }
 

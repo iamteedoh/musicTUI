@@ -3,6 +3,7 @@ package components
 import (
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -17,8 +18,11 @@ type lyricPages struct {
 	parts              [][]string
 }
 
+var nextLyricRevision atomic.Uint64
+
 type Lyrics struct {
 	pages        *lyricPages
+	Revision     uint64
 	Lines        []lyrics.LyricLine
 	PlainText    string
 	TrackID      string // which track these lyrics are for
@@ -35,6 +39,7 @@ func NewLyrics() Lyrics {
 
 func (l *Lyrics) SetLyrics(result *lyrics.Result, trackID string) {
 	l.pages = &lyricPages{}
+	l.Revision = nextLyricRevision.Add(1)
 	l.TrackID = trackID
 	l.Loading = false
 	l.Error = ""

@@ -137,18 +137,22 @@ func parseFeed(b []byte, raw string) (feed, error) {
 		if live {
 			ms = 0
 		}
-		notes := e.Description
-		if len(strings.TrimSpace(e.Encoded)) > len(strings.TrimSpace(notes)) {
-			notes = e.Encoded
+		// Format candidates before selecting so markup-only content:encoded (e.g. an
+		// iframe) falls back cleanly to a readable description or summary.
+		descNotes := formatNotes(e.Description, 6000)
+		encodedNotes := formatNotes(e.Encoded, 6000)
+		notes := descNotes
+		if len(encodedNotes) > len(notes) {
+			notes = encodedNotes
 		}
-		if strings.TrimSpace(notes) == "" {
-			notes = e.Summary
+		if notes == "" {
+			notes = formatNotes(e.Summary, 6000)
 		}
 		date := displayDate(e.published)
 		if f.Published == "" && !live {
 			f.Published = date
 		}
-		f.Episodes = append(f.Episodes, record{Item: Item{ID: id(identity), Title: e.Title, Detail: detail, Kind: "episode", MS: ms, Live: live, Published: date, About: formatNotes(notes, 6000)}, URL: media, Artwork: artwork(e.Images, raw)})
+		f.Episodes = append(f.Episodes, record{Item: Item{ID: id(identity), Title: e.Title, Detail: detail, Kind: "episode", MS: ms, Live: live, Published: date, About: notes}, URL: media, Artwork: artwork(e.Images, raw)})
 	}
 	for _, e := range ch.Live {
 		if e.Status == "live" {

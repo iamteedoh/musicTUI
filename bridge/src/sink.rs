@@ -173,7 +173,7 @@ impl Sink for AnalyzerSink {
         if self.device.is_none() {
             let clock = Arc::new(Clock::default());
             clock.volume.store(100, Relaxed); // librespot already applied the mixer
-            self.device = Some(output(self.spectrum.clone(), clock, 8192)?);
+            self.device = Some(output(self.spectrum.clone(), clock, 4096)?);
         }
         Ok(())
     }

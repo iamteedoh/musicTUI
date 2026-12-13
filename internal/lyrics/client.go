@@ -135,10 +135,10 @@ func Fetch(trackName, artistName string, durationSec int) (*Result, error) {
 }
 
 var (
-	videoLabel     = regexp.MustCompile(`(?i)\s*[\[(](?:official (?:music )?(?:audio|video|visualizer|lyric video)|audio|lyrics?|lyric video|visualizer|video oficial|audio oficial|hd|4k|hq|explicit|clean)[\])]\s*$`)
+	videoLabel     = regexp.MustCompile(`(?i)\s*[\[(](?:official (?:music )?(?:audio|video|visualizer|lyric video)|audio|lyrics?|lyric video|visualizer|video oficial|audio oficial|hd|4k|hq)[\])]\s*$`)
 	featSuffix     = regexp.MustCompile(`(?i)\s*(?:[\[(](?:feat\.?|ft\.?|featuring|with)\s+[^\]\)]+[\])]|(?:feat\.?|ft\.?)\s+.+)$`)
 	remasterSuffix = regexp.MustCompile(`(?i)\s*[\[(](?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?[\])]\s*$`)
-	qualifierWords = []string{"live", "acoustic", "remix", "cover", "karaoke", "instrumental", "slowed", "sped up", "nightcore", "unplugged", "demo"}
+	qualifierWords = []string{"live", "acoustic", "remix", "cover", "karaoke", "instrumental", "slowed", "sped up", "nightcore", "unplugged", "demo", "clean", "explicit"}
 )
 
 func stripPresentationLabels(title string) string {
@@ -231,10 +231,10 @@ func fetchAlbum(ctx context.Context, trackName, artistName, album string, durati
 	}
 	wantCore := coreTitle(trackName)
 	wantArtist := primaryArtist(artistName)
-	pick := func(strict bool, maxDelta float64) *Result {
+	pick := func(candidates []lrcResponse, strict bool, maxDelta float64) *Result {
 		var best *Result
 		distance := math.Inf(1)
-		for _, match := range matches {
+		for _, match := range candidates {
 			delta := math.Abs(match.Duration - float64(durationSec))
 			if delta > maxDelta || delta >= distance || match.SyncedLyrics == "" || match.Instrumental {
 				continue
@@ -256,13 +256,24 @@ func fetchAlbum(ctx context.Context, trackName, artistName, album string, durati
 		}
 		return best
 	}
-	if best := pick(true, 2); best != nil {
+	if best := pick(matches, true, 2); best != nil {
 		putCached(key, best)
 		return best, nil
 	}
-	if best := pick(false, 4); best != nil {
+	if best := pick(matches, false, 4); best != nil {
 		putCached(key, best)
 		return best, nil
+	}
+	// If decorated names (e.g. "(feat. ...)" or "Artist A, Artist B") returned no
+	// eligible hits, run a second search with normalized core title and primary artist.
+	if wantCore != normalizeKey(trackName) || wantArtist != normalizeKey(artistName) {
+		var fallback []lrcResponse
+		if err := requestLyrics(ctx, "search", url.Values{"track_name": {wantCore}, "artist_name": {wantArtist}}, &fallback); err == nil {
+			if best := pick(fallback, false, 4); best != nil {
+				putCached(key, best)
+				return best, nil
+			}
+		}
 	}
 	return exact, nil
 }

@@ -150,16 +150,17 @@ const Scenes = (() => {
   function followRhythm({ Low = 0, Mid = 0, High = 0 } = {}) {
     voice = pitch = 0
     kickHit = Low
-    snareHit = Mid
-    hatHit = High
     for (const trace of drums) trace.copyWithin(0, 1)
     if (response === 'Beats') {
       // The full-mix Beat can fire on a syllable or hi-hat. Use the kick
       // envelope alone, trim its quiet tail and mirror it on both traces.
+      snareHit = hatHit = 0
       energy = glow = Math.max(0, (Low - 0.08) / 0.92)
       for (let i = 0; i < bins.length; i++) bins[i] = pulseShape[i] * energy
       for (const trace of drums) trace[traceLength - 1] = energy
     } else {
+      snareHit = Mid
+      hatHit = High
       glow = Math.max(Low, Mid * 0.88, High * 0.65)
       energy = Math.max(Low, Mid, High)
       for (let i = 0; i < bins.length; i++) {
