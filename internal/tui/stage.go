@@ -2,7 +2,7 @@
 // ## Author: iamteedoh
 // ## Name of Program: musicTUI listening screen
 // ## Date Created: 2026-12-12
-// ## Description: Paint shared transport, live timing and full-width spectrum.
+// ## Description: Paint shared transport, live timing, header bar, and full-width spectrum.
 
 package tui
 
@@ -14,13 +14,14 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/iamteedoh/musicTUI/internal/model"
+	"github.com/iamteedoh/musicTUI/internal/theme"
 	"github.com/iamteedoh/musicTUI/internal/tui/components"
 )
 
 func (a App) livePlayback() model.PlaybackState {
 	pb := a.playback
 	if pb.IsPlaying && !a.positionAt.IsZero() {
-		pb.Position += min(time.Since(a.positionAt), 150*time.Millisecond)
+		pb.Position += min(time.Since(a.positionAt), 220*time.Millisecond)
 		if pb.Track != nil && pb.Track.Duration > 0 {
 			pb.Position = min(pb.Position, pb.Track.Duration)
 		}
@@ -28,14 +29,19 @@ func (a App) livePlayback() model.PlaybackState {
 	return pb
 }
 
-// Use the last confirmed playhead. Interpolating between callbacks can
-// highlight the next cue while audio is stalled or just before a pause.
+// Return confirmed playhead + configured timing offset (used by desktop snapshot
+// and lyric timing calculations).
 func (a App) lyricPosition() int64 {
-	return a.playback.Position.Milliseconds() + a.config.LyricLines*a.lyrics.LineInterval + a.config.LyricOffset
+	l := a.activeLyrics()
+	if a.studio != nil && a.studio.live != nil {
+		return a.studio.live.position + a.config.LyricLines*l.LineInterval + a.config.LyricOffset
+	}
+	return a.playback.Position.Milliseconds() + a.config.LyricLines*l.LineInterval + a.config.LyricOffset
 }
 
 func (a App) lyricTitle() string {
-	if a.lyrics.Synced && (a.config.LyricLines != 0 || a.config.LyricOffset != 0) {
+	l := a.activeLyrics()
+	if l.Synced && (a.config.LyricLines != 0 || a.config.LyricOffset != 0) {
 		title := "LYRICS"
 		if n := a.config.LyricLines; n != 0 {
 			title += fmt.Sprintf("  %+d line", n)
@@ -48,14 +54,84 @@ func (a App) lyricTitle() string {
 		}
 		return title
 	}
-	if a.lyrics.Synced {
+	if l.Synced {
 		return "LIVE LYRICS"
 	}
 	return "LYRICS"
 }
 
+func (a App) connectionBadge() (online bool, text string) {
+	hasPlex := a.plex.client != nil
+	hasSpotify := a.client != nil
+	switch {
+	case hasPlex && hasSpotify:
+		return true, "Plex + Spotify"
+	case hasPlex:
+		if a.plex.profile.Library.Title != "" {
+			return true, "Plex · " + a.plex.profile.Library.Title
+		}
+		return true, "Plex Music"
+	case hasSpotify:
+		if a.home.Username != "" {
+			return true, "Spotify · " + a.home.Username
+		}
+		return true, "Spotify"
+	default:
+		return false, "Connect music"
+	}
+}
+
 func (a App) titleBar() string {
 	th := a.theme
+	online, connLabel := a.connectionBadge()
+	themeLabel := "Auto"
+	if a.config.Theme != "" && a.config.Theme != theme.Auto {
+		themeLabel = th.Name
+	}
+
+	// Wide mode (>= 112 cols) uses the musicGUI-style left sidebar, so the top
+	// header mirrors musicGUI's <header>: brand, search bar, connection dot,
+	// theme pill, and quick telemetry/EQ/side-panel indicators!
+	if a.width >= 112 {
+		key := fmt.Sprintf("wide/%s/%d/%t/%s/%s/%t/%t/%t/%v", th.Name, a.width, online, connLabel, themeLabel, a.config.TelemetryEnabled(), a.config.ShowEQ, !a.config.HideSidePanel, a.view)
+		return a.cache.title.get(key, func() string {
+			accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
+			dim := lipgloss.NewStyle().Foreground(th.FgDim)
+			muted := lipgloss.NewStyle().Foreground(th.FgMuted)
+			logo := "   " + lipgloss.NewStyle().Foreground(th.AccentDim).Render("▂▅") + accent.Render("▇▃") + lipgloss.NewStyle().Foreground(th.Success).Render("▆▂") +
+				"  " + lipgloss.NewStyle().Foreground(th.Fg).Bold(true).Render("music") + accent.Render("TUI")
+
+			searchPrompt := "Search tracks, artists, albums"
+			if isNativeStreamView(a.view) {
+				searchPrompt = "Search " + studioViewTitle(a.view)
+			} else if a.view == model.ViewSearch || (a.plex.client == nil && a.client != nil) {
+				searchPrompt = "Search Spotify"
+			}
+			searchBox := lipgloss.NewStyle().Foreground(th.FgDim).Background(th.SurfaceBright).
+				Render(" ⌕ " + ansi.Truncate(searchPrompt, 28, "…") + "  / ")
+
+			dot := muted.Render("○ ")
+			if online {
+				dot = lipgloss.NewStyle().Foreground(th.Success).Render("● ")
+			}
+			pill := func(lbl string, active bool) string {
+				if active {
+					return lipgloss.NewStyle().Foreground(th.Accent).Background(th.SurfaceBright).Bold(true).Render(" " + lbl + " ")
+				}
+				return muted.Render(" " + lbl + " ")
+			}
+			right := dot + dim.Render(ansi.Truncate(connLabel, 24, "…")) + "  " +
+				lipgloss.NewStyle().Foreground(th.Accent).Background(th.SurfaceBright).Render(" ◆ "+ansi.Truncate(themeLabel, 14, "…")+" ") + " " +
+				pill("T", a.config.TelemetryEnabled()) +
+				pill("E", a.config.ShowEQ) +
+				pill("W", !a.config.HideSidePanel) + "   "
+
+			left := logo + "     " + searchBox
+			return components.StatusBar(left, right, a.width, th)
+		})
+	}
+
+	// Compact/Medium top tab bar (< 112 cols)
 	label := "P  Plex    Ctrl+L  Spotify"
 	if a.home.Username != "" {
 		label = "Spotify  ·  " + a.home.Username
@@ -63,7 +139,19 @@ func (a App) titleBar() string {
 	if a.plex.profile.Library.Title != "" && (a.view == model.ViewPlex || a.home.Username == "") {
 		label = "Plex  ·  " + a.plex.profile.Library.Title
 	}
-	if a.playback.Track != nil {
+	if a.isStreaming() {
+		label = studioViewTitle(a.view)
+		if label == "" {
+			label = strings.ToUpper(a.studio.live.item.Kind)
+		}
+		if a.studio.live.buffering {
+			label += "   ◌  Loading"
+		} else if a.studio.live.playing {
+			label += "   ▶  Live"
+		} else {
+			label += "   Ⅱ  Paused"
+		}
+	} else if a.playback.Track != nil {
 		label = "Spotify"
 		if a.playback.Track.PlexPart != "" {
 			label = "Plex"
@@ -82,16 +170,13 @@ func (a App) titleBar() string {
 	if a.view == model.ViewPlex && a.focus == model.FocusContent && a.plex.stage != plexBrowse {
 		label = "Plex setup"
 	}
-	key := fmt.Sprintf("%s/%d/%s/%d/%d/%d", th.Name, a.width, label, a.sidebar.Selected, a.view, a.focus)
+	key := fmt.Sprintf("%s/%d/%s/%d/%d/%d/%d", th.Name, a.width, label, a.sidebar.Selected, a.view, a.focus, len(a.sidebar.Items))
 	return a.cache.title.get(key, func() string {
 		accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
 		dim := lipgloss.NewStyle().Foreground(th.FgDim)
 		logo := " " + lipgloss.NewStyle().Foreground(th.AccentDim).Render("▂▅") + accent.Render("▇▃") + lipgloss.NewStyle().Foreground(th.Success).Render("▆▂")
 		if a.width >= 58 {
 			logo += "  " + lipgloss.NewStyle().Foreground(th.Fg).Bold(true).Render("musicTUI")
-		}
-		if a.width >= 110 {
-			logo = "  " + logo
 		}
 		logo += "   "
 		tabs := make([]string, len(a.sidebar.Items))
@@ -101,6 +186,9 @@ func (a App) titleBar() string {
 				selected = i
 			}
 			tabs[i] = dim.Render(" " + it.Name + " ")
+		}
+		if selected < 0 || selected >= len(tabs) {
+			selected = 0
 		}
 		style := accent.Background(th.SurfaceBright)
 		if a.focus == model.FocusSidebar {
@@ -138,7 +226,7 @@ func (a App) sceneHeader(pb model.PlaybackState, rows int) string {
 	dim := lipgloss.NewStyle().Foreground(th.FgDim)
 	coverW := 0
 	var cover []string
-	if w >= 70 && rows >= 4 {
+	if w >= 70 && rows >= 4 && !a.isStreaming() {
 		width := rows*2 + 2
 		if art := a.sleeve(2, 2, width, rows, true); art != "" {
 			coverW = width
@@ -156,19 +244,22 @@ func (a App) sceneHeader(pb model.PlaybackState, rows int) string {
 	if !pb.IsPlaying {
 		icon = "Ⅱ"
 	}
-	if a.status == "Loading track..." {
+	if a.status == "Loading track..." || (a.isStreaming() && a.studio.live.buffering) {
 		icon = "◌"
 	}
 	meter := "○"
 	if a.viz.Pulse() > .5 && pb.IsPlaying {
 		meter = "●"
 	}
-	name := a.viz.Style()
-	if n := a.viz.LastBPM(); n > 0 && pb.IsPlaying && w >= 74 {
+	name := a.viz.Style() + " · " + a.viz.ResponseLabel()
+	if n := a.viz.LastBPM(); n > 0 && pb.IsPlaying && w >= 86 {
 		name += fmt.Sprintf("   %3d BPM", n)
 	}
 	elapsed := int(pb.Position.Seconds())
 	timing := fmt.Sprintf("%d:%02d  /  %s", elapsed/60, elapsed%60, pb.Track.FormatDuration())
+	if a.isStreaming() && a.studio.live.item.Live {
+		timing = "LIVE"
+	}
 	right := []string{accent.Render(meter + "  " + name), a.repeatIndicator() + dim.Render(timing)}
 	left := []string{accent.Render(icon+"  ") + title.Render(pb.Track.Name), dim.Render(credit)}
 	if rows >= 3 {
@@ -180,9 +271,9 @@ func (a App) sceneHeader(pb model.PlaybackState, rows int) string {
 		left = append(left, th.GradientProgress(fill, width))
 		hint := "m / M  Cycle"
 		if w > 80 {
-			hint += "    1–0  Scenes"
+			hint += "    Shift+V  Mode    1–0  Scenes"
 		}
-		if w >= 100 && a.viz.Style() != "Mariposa" {
+		if w >= 112 && a.viz.Style() != "Mariposa" {
 			hint += "    b  Mariposa"
 		}
 		right = append(right, dim.Render(hint))
@@ -210,7 +301,7 @@ func (a App) sceneHeader(pb model.PlaybackState, rows int) string {
 
 func (a App) spectrumView() string {
 	w, h, th := a.width, a.height, a.theme
-	pb := a.livePlayback()
+	pb := a.activePlayback()
 	dim := lipgloss.NewStyle().Foreground(th.FgDim)
 	if pb.Track == nil {
 		msg := components.SpectrumMark(th) + "\n\n" + dim.Render("Play a track to start listening") + "\n\n" + dim.Render("Esc  Back     P  Plex")
@@ -229,11 +320,11 @@ func (a App) spectrumView() string {
 	padding := 0
 	if h >= 25 {
 		padding = 1
-		if w >= 70 && a.artwork.NativeGraphics() {
+		if w >= 70 && a.artwork.NativeGraphics() && !a.isStreaming() {
 			headerH = min(8, h/7+1)
 		}
 	}
-	sceneH := h - headerH - lyricsH - 1 - padding*2
+	sceneH := max(3, h-headerH-lyricsH-1-padding*2)
 	scene := a.viz.View(th, w, sceneH)
 	lines := []string{strings.Repeat("\n", padding) + a.sceneHeader(pb, headerH), scene}
 	if lyricsH > 0 {
@@ -241,14 +332,14 @@ func (a App) spectrumView() string {
 		block := lipgloss.NewStyle().MaxWidth(w - 2).MaxHeight(lyricsH).Render(text)
 		lines = append(lines, lipgloss.Place(w, lyricsH, lipgloss.Center, lipgloss.Center, block))
 	}
-	hint := "Esc  Back    f  Scene only    l  Lyrics"
-	if w >= 60 {
+	hint := "Esc  Back    f  Scene only    l  Lyrics    Shift+V  Mode"
+	if w >= 72 {
 		hint += "    [ ]  Sync"
 	}
-	if w >= 84 {
+	if w >= 96 {
 		hint += "    Space  Play / pause"
 	}
-	if a.lyrics.Synced && (a.config.LyricLines != 0 || a.config.LyricOffset != 0) && w >= 110 {
+	if a.activeLyrics().Synced && (a.config.LyricLines != 0 || a.config.LyricOffset != 0) && w >= 120 {
 		hint += "    " + a.lyricTitle()
 	}
 	if headerH == 2 {

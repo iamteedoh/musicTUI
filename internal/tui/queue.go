@@ -229,9 +229,36 @@ func (a *App) clearQueue(keep bool) {
 }
 
 func (a App) handleRightKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	// Streaming queue navigation when a YouTube/SoundCloud streaming queue is active.
+	if a.isStreaming() && a.studio.live.list.music() {
+		b := a.studio.live
+		n := len(b.list.tracks)
+		i := min(max(0, a.queueCursor), max(0, n-1))
+		switch key {
+		case "esc", "h", "left":
+			a.toggleQueue()
+			return a, nil
+		case "x":
+			a.studio.stopBroadcast(&a)
+			a.notice("Returned to saved music queue")
+			return a, nil
+		case "j", "down":
+			if n > 0 {
+				a.queueCursor = min(n-1, i+1)
+			}
+		case "k", "up":
+			a.queueCursor = max(0, i-1)
+		case "enter":
+			return a, a.streamSelect(i)
+		case "d", "delete":
+			a.streamDrop(i)
+			a.queueCursor = min(max(0, a.queueCursor), max(0, len(b.list.tracks)-1))
+		}
+		return a, nil
+	}
 	q := &a.queue
 	i := a.queueCursor
-	key := msg.String()
 	if a.edit.clear {
 		switch key {
 		case "y", "Y":

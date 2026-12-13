@@ -478,7 +478,8 @@ func TestLegendsHaveBreathingRoom(t *testing.T) {
 				break
 			}
 		}
-		if legend < 1 || strings.TrimSpace(frame[legend-1]) != "" {
+		above := strings.TrimSpace(strings.NewReplacer("│", "", "┃", "").Replace(frame[legend-1]))
+		if legend < 1 || above != "" {
 			t.Fatalf("%v: last song touches shortcut strip", size)
 		}
 	}

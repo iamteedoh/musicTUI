@@ -144,12 +144,84 @@ func (a App) actionView(w, h int) string {
 	return strings.Join(lines, "\n")
 }
 
+func (a App) focusBadgeLabel() string {
+	if a.actions != nil {
+		return "ACTIONS"
+	}
+	if a.edit.clear {
+		return "CLEAR QUEUE"
+	}
+	if a.focus == model.FocusSidebar {
+		return "SIDEBAR"
+	}
+	if a.focus == model.FocusRight {
+		if a.isStreaming() && a.studio.live.list.music() {
+			return "STREAM QUEUE"
+		}
+		return "QUEUE"
+	}
+	if a.eqFocused {
+		return "EQUALIZER"
+	}
+	switch a.view {
+	case model.ViewHome:
+		return "NOW PLAYING"
+	case model.ViewPlex:
+		return "PLEX"
+	case model.ViewLibrary:
+		return "LIKED"
+	case model.ViewPlaylists:
+		return "PLAYLISTS"
+	case model.ViewSearch:
+		return "SEARCH"
+	case model.ViewLyrics:
+		return "LYRICS"
+	case model.ViewQueue:
+		return "QUEUE"
+	case model.ViewMix:
+		return "DJ AUTOMIX"
+	case model.ViewEqualizer:
+		return "EQUALIZER"
+	case model.ViewRadio:
+		return "RADIO"
+	case model.ViewPodcasts:
+		return "PODCASTS"
+	case model.ViewYouTube:
+		return "YOUTUBE"
+	case model.ViewSoundCloud:
+		return "SOUNDCLOUD"
+	case model.ViewIHeart:
+		return "IHEART"
+	case model.ViewPandora:
+		return "PANDORA"
+	case model.ViewTidal:
+		return "TIDAL"
+	case model.ViewImport:
+		return "IMPORT"
+	case model.ViewSettings:
+		return "SETTINGS"
+	case model.ViewHelp:
+		return "SHORTCUTS"
+	default:
+		return "MUSIC"
+	}
+}
+
 func (a App) footer(w int, pb model.PlaybackState, setup bool) string {
 	th := a.theme
 	dim := lipgloss.NewStyle().Foreground(th.FgDim)
 	var hints []components.Hint
 	add := func(key, desc string) { hints = append(hints, components.Hint{Key: key, Desc: desc}) }
-	general := false
+	addPlay := func() {
+		if pb.IsPlaying {
+			add("Space", "pause")
+		} else if pb.Track != nil {
+			add("Space", "resume")
+		} else if !a.queue.IsEmpty() {
+			add("Space", "start")
+		}
+	}
+
 	switch {
 	case a.modal.Active:
 		return ""
@@ -167,29 +239,37 @@ func (a App) footer(w int, pb model.PlaybackState, setup bool) string {
 		add("↑↓", "scroll")
 		add("Esc", "close")
 	case a.focus == model.FocusRight:
-		add("Esc", "back")
-		add(".", "actions")
+		add("←/Esc", "back")
+		add("↑↓", "select")
+		add("Enter", "play")
+		add("J/K", "move")
+		add("d", "remove")
+		add("c", "clear")
 		if a.edit.undo != nil {
 			add("u", "undo")
 		}
-		if !a.queue.IsEmpty() {
-			add("c", "clear")
-			add("Enter", "play")
-			add("Home/End", "jump")
-			add("S", "save")
-		}
+		addPlay()
 	case a.isSearchInputFocused():
 		add("Enter", "search")
-		add("Esc", "back")
-		add("Ctrl+U", "clear")
-		if a.search.Results != nil {
-			add("Tab", "results")
+		add("Esc", "done")
+		if a.view == model.ViewSearch {
+			add("Ctrl+U", "clear")
+			if a.search.Results != nil {
+				add("Tab", "results")
+			}
 		}
 	case a.focus == model.FocusSidebar:
-		add("←→", "tabs")
-		add("Enter", "open")
-		add("F3", "queue")
-		add("?", "help")
+		if a.width >= 112 {
+			add("↑↓", "browse menu")
+			add("Enter/→", "open")
+		} else {
+			add("←→", "tabs")
+			add("Enter/↓", "open")
+		}
+		add("Tab", "next pane")
+		addPlay()
+		add("Ctrl+T", "themes")
+		add("?", "all keys")
 	case setup || (a.view == model.ViewPlex && a.plex.filtering):
 		add("Esc", "back")
 		if a.plex.stage == plexManual || a.plex.filtering {
@@ -198,47 +278,109 @@ func (a App) footer(w int, pb model.PlaybackState, setup bool) string {
 		if a.plex.stage == plexPicker || a.plex.stage == plexServers {
 			add("c", "change account")
 		}
+	case a.eqFocused || a.view == model.ViewEqualizer:
+		add("←→", "band")
+		add("↑↓", "±1 dB")
+		add("p", "preset")
+		add("b", "bypass")
+		add("R", "flat")
+		add("Esc", "sidebar")
+		addPlay()
+	case a.view == model.ViewHome:
+		if pb.Track != nil {
+			add("b/B", "scene")
+			add("V", "mode")
+			add("v", "fullscreen")
+			add("E", "EQ")
+			add("T", "meters")
+			add("l", "lyrics")
+			addPlay()
+		} else {
+			add("/", "search")
+		}
+		add("←", "sidebar")
+		add("→", "queue")
+		add("Ctrl+T", "themes")
+		add("?", "help")
+	case a.view == model.ViewSettings:
+		add("↑↓", "option")
+		add("←→/Enter", "change")
+		add("Esc", "sidebar")
+		add("Tab", "pane")
+		add("?", "help")
+	case a.view == model.ViewMix:
+		add("↑↓", "field")
+		add("←→", "change")
+		add("Enter", "start mix")
+		add("Esc", "sidebar")
+		addPlay()
+	case a.view == model.ViewLyrics:
+		add("↑↓", "browse")
+		add("Enter", "seek line")
+		add("[ ]", "±100ms")
+		add("Ctrl+R", "reload")
+		add("←", "sidebar")
+		add("→", "queue")
+		addPlay()
+	case a.view == model.ViewPodcasts:
+		if a.studio != nil && a.studio.episodeView != nil {
+			add("Enter", "play")
+			add("d", "download")
+			add("↑↓", "scroll notes")
+			add("Esc", "episodes")
+		} else {
+			add("1/2/3", "tabs")
+			add("/", "search")
+			add("Enter", "open")
+			add("d", "download")
+			add("←", "sidebar")
+			addPlay()
+		}
+	case a.view == model.ViewYouTube:
+		if a.studio != nil && a.studio.ytGuide.active {
+			add("1/2/3", "mode")
+			add("Enter", "import")
+			add("Esc", "close")
+		} else {
+			add("/", "search")
+			add("Enter", "play")
+			add("i", "import")
+			add("←", "sidebar")
+			add("→", "queue")
+			addPlay()
+		}
+	case isStudioView(a.view):
+		add("/", "search")
+		add("Enter", "play/open")
+		add("←", "sidebar")
+		add("→", "queue")
+		addPlay()
+		add("?", "help")
 	default:
-		general = true
-		add("F3", fmt.Sprintf("queue %d", a.queue.Len()))
+		add("Enter", "play")
+		add("a", "queue")
 		add(".", "actions")
 		if a.view == model.ViewPlex {
 			add("/", "filter")
 		}
-		if a.view == model.ViewPlaylists {
-			add("Esc", "back")
-		} else {
-			add("F2", "playlists")
-		}
+		add("←", "sidebar")
+		add("→", "queue")
+		addPlay()
+		add("Ctrl+T", "themes")
 		add("?", "help")
 	}
-	if general || (a.focus == model.FocusRight && !a.edit.clear && a.view != model.ViewHelp && a.actions == nil) {
-		if pb.IsPlaying {
-			add("Space", "pause")
-		} else if pb.Track != nil {
-			add("Space", "resume")
-		} else if !a.queue.IsEmpty() {
-			add("Space", "start")
-		}
-	}
-	if general {
-		if pb.Track != nil {
-			add("v", "visualizer")
-			if a.showLyrics {
-				add("l", "hide lyrics")
-			} else {
-				add("l", "show lyrics")
-			}
-			add("n/p", "skip")
-		}
-		add("Tab", "focus")
-		add("q", "quit")
-	}
+
+	badge := lipgloss.NewStyle().Foreground(th.Bg).Background(th.Accent).Bold(true).Render(" " + a.focusBadgeLabel() + " ")
 	right := ""
 	if w >= 70 {
-		right = dim.Render(fmt.Sprintf("Vol %d%% ", pb.Volume))
+		volText := fmt.Sprintf("Vol %d%% ", pb.Volume)
+		if pb.Volume == 0 {
+			volText = "Muted "
+		}
+		right = dim.Render(volText)
 	}
-	line := " " + components.ShortcutStrip(th, w-lipgloss.Width(right)-2, hints)
+	avail := max(10, w-lipgloss.Width(badge)-lipgloss.Width(right)-3)
+	line := " " + badge + " " + components.ShortcutStrip(th, avail, hints)
 	return components.StatusBar(line, right, w, th)
 }
 

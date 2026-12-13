@@ -262,16 +262,6 @@ func keyMsg(key string) tea.KeyMsg {
 	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)}
 }
 
-func (a *App) navigate(view model.View) {
-	a.view = view
-	a.focus = model.FocusContent
-	for i, item := range a.sidebar.Items {
-		if item.View == view {
-			a.sidebar.Selected = i
-		}
-	}
-}
-
 func (a App) act(x Action) (tea.Model, tea.Cmd) {
 	key := keyMsg(x.Key)
 	i := x.Index

@@ -10,40 +10,11 @@ package tui
 
 import (
 	"context"
-	"math/rand/v2"
-	"slices"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/iamteedoh/musicTUI/internal/model"
-	"github.com/iamteedoh/musicTUI/internal/plex"
 )
-
-type mixIndex struct {
-	client     *plex.Client
-	generation int
-	tracks     []model.Track
-	partial    bool
-}
-
-func (m mixIndex) matches(b plexBrowser) bool {
-	return m.client != nil && m.client == b.client && m.generation == b.generation
-}
-func selectMix(tracks []model.Track, genre string, year int, decade bool) []model.Track {
-	var pool []model.Track
-	for _, t := range tracks {
-		if genre != "" && !slices.Contains(t.Genres, genre) {
-			continue
-		}
-		if year != 0 && !(t.Year == year || decade && t.Year >= year && t.Year < year+10) {
-			continue
-		}
-		pool = append(pool, t)
-	}
-	rand.Shuffle(len(pool), func(i, j int) { pool[i], pool[j] = pool[j], pool[i] })
-	return pool[:min(50, len(pool))]
-}
 
 func (d *Desktop) handleMix(msg tea.Msg) (bool, tea.Cmd) {
 	b := d.a.plex
@@ -120,23 +91,4 @@ func (d *Desktop) handleMix(msg tea.Msg) (bool, tea.Cmd) {
 		return true, cmd
 	}
 	return true, nil
-}
-
-// Only automatic advances overlap. A manual skip, repeat-one or a queue edit
-// keeps the normal transport semantics. Short interludes get a shorter fade.
-func (a App) transition() uint32 {
-	if a.mixFade == 0 || !a.playback.IsPlaying || a.playback.Track == nil || a.playback.Track.PlexPart == "" || a.queue.Repeat == model.RepeatTrack {
-		return 0
-	}
-	q := a.queue
-	next := q.Next()
-	if next == nil || next.PlexPart == "" || q.Index == a.queue.Index {
-		return 0
-	}
-	remaining := (a.playback.Track.Duration - a.playback.Position).Milliseconds()
-	limit := min(int64(a.mixFade), a.playback.Track.Duration.Milliseconds()/3, next.Duration.Milliseconds()/3)
-	if remaining < 300 || remaining > limit {
-		return 0
-	}
-	return uint32(remaining)
 }

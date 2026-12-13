@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 )
@@ -47,18 +48,77 @@ func (c Config) SpotifyImportClientID() string {
 const Version = 1
 
 type Config struct {
-	Equalizer       Gains         `toml:"equalizer"`
-	Bypass          bool          `toml:"equalizer_bypass"`
-	Version         int           `toml:"config_version"`
-	Theme           string        `toml:"theme"`
-	TickRateMs      int           `toml:"tick_rate_ms"`
-	FrameRate       int           `toml:"frame_rate"`
-	Volume          int           `toml:"volume"`
-	LyricLines      int64         `toml:"lyrics_line_offset"`
-	LyricOffset     int64         `toml:"lyrics_offset_ms"`
-	CheckDuplicates bool          `toml:"check_duplicates"`
-	Spotify         SpotifyConfig `toml:"spotify"`
-	Import          ImportConfig  `toml:"import"`
+	Equalizer          Gains         `toml:"equalizer"`
+	Bypass             bool          `toml:"equalizer_bypass"`
+	Version            int           `toml:"config_version"`
+	Theme              string        `toml:"theme"`
+	VisualizerScene    string        `toml:"visualizer_scene,omitempty"`
+	VisualizerResponse string        `toml:"visualizer_response,omitempty"`
+	NoVolumeReactive   bool          `toml:"no_volume_reactive,omitempty"`
+	VisualIntensity    int           `toml:"visual_intensity"`
+	HideTelemetry      bool          `toml:"hide_telemetry,omitempty"`
+	ShowEQ             bool          `toml:"show_eq,omitempty"`
+	HideSidePanel      bool          `toml:"hide_side_panel,omitempty"`
+	HiddenSources      string        `toml:"hidden_sources,omitempty"`
+	TickRateMs         int           `toml:"tick_rate_ms"`
+	FrameRate          int           `toml:"frame_rate"`
+	Volume             int           `toml:"volume"`
+	LyricLines         int64         `toml:"lyrics_line_offset"`
+	LyricOffset        int64         `toml:"lyrics_offset_ms"`
+	CheckDuplicates    bool          `toml:"check_duplicates"`
+	Spotify            SpotifyConfig `toml:"spotify"`
+	Import             ImportConfig  `toml:"import"`
+}
+
+func (c Config) VolumeReactiveEnabled() bool { return !c.NoVolumeReactive }
+
+func (c Config) VisualIntensityPct() int {
+	if c.Version == 0 && c.VisualIntensity == 0 {
+		return 100
+	}
+	return min(200, max(0, c.VisualIntensity))
+}
+
+func (c Config) TelemetryEnabled() bool { return !c.HideTelemetry }
+
+func (c Config) HiddenSourceList() []string {
+	if strings.TrimSpace(c.HiddenSources) == "" {
+		return nil
+	}
+	var out []string
+	for _, s := range strings.Split(c.HiddenSources, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (c Config) IsSourceHidden(id string) bool {
+	for _, s := range c.HiddenSourceList() {
+		if s == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Config) ToggleSource(id string) bool {
+	list := c.HiddenSourceList()
+	for i, s := range list {
+		if s == id {
+			list = append(list[:i], list[i+1:]...)
+			c.HiddenSources = strings.Join(list, ",")
+			return true // now visible
+		}
+	}
+	list = append(list, id)
+	c.HiddenSources = strings.Join(list, ",")
+	return false // now hidden
+}
+
+func (c *Config) ShowAllSources() {
+	c.HiddenSources = ""
 }
 
 func Default() Config {
@@ -67,10 +127,11 @@ func Default() Config {
 		// "auto" matches the palette to the terminal's own background —
 		// dark-only theming made the app illegible on light terminals
 		// (MUS-32). An explicit theme name in config.toml still wins.
-		Theme:      "auto",
-		TickRateMs: 33,
-		FrameRate:  60,
-		Volume:     75,
+		Theme:           "auto",
+		VisualIntensity: 100,
+		TickRateMs:      33,
+		FrameRate:       60,
+		Volume:          75,
 		// Off by default. The "cleanup" it offers unfollows playlists
 		// (Spotify's only "delete" operation), which for playlists the
 		// user owns results in them disappearing from /me/playlists
@@ -139,6 +200,7 @@ func Load() Config {
 	// Read the version the FILE declares, not the default's — an absent
 	// config_version means the file predates versioning and needs migrating.
 	cfg.Version = 0
+	cfg.VisualIntensity = -1
 	_ = toml.Unmarshal(data, &cfg)
 	cfg = migrate(cfg)
 	for i, v := range cfg.Equalizer {
@@ -160,6 +222,9 @@ func Load() Config {
 	}
 	if cfg.Volume < 0 || cfg.Volume > 100 {
 		cfg.Volume = 75
+	}
+	if cfg.VisualIntensity < 0 || cfg.VisualIntensity > 200 {
+		cfg.VisualIntensity = 100
 	}
 	return cfg
 }

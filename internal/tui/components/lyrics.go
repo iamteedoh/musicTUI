@@ -1,9 +1,11 @@
 package components
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -29,8 +31,10 @@ type Lyrics struct {
 	Synced       bool
 	Loading      bool
 	Error        string
-	LineInterval int64 // typical spacing in milliseconds, calculated once per song
-	ScrollPos    int   // for manual scrolling of plain lyrics
+	LineInterval int64     // typical spacing in milliseconds, calculated once per song
+	ScrollPos    int       // for manual scrolling of plain lyrics
+	Cursor       int       // selected line index when manually browsing synced lyrics
+	ManualUntil  time.Time // pause auto-centering while user scrolls (3s, matches musicGUI)
 }
 
 func NewLyrics() Lyrics {
@@ -44,6 +48,8 @@ func (l *Lyrics) SetLyrics(result *lyrics.Result, trackID string) {
 	l.Loading = false
 	l.Error = ""
 	l.ScrollPos = 0
+	l.Cursor = 0
+	l.ManualUntil = time.Time{}
 	l.LineInterval = 0
 	if result == nil || (!result.Synced && result.Plain == "") {
 		l.Lines = nil
@@ -105,6 +111,105 @@ func (l *Lyrics) ScrollDown() {
 	if l.ScrollPos < strings.Count(l.PlainText, "\n") {
 		l.ScrollPos++
 	}
+}
+
+// ActiveLineIndex returns the index of the currently active synced lyric line,
+// or -1 before the first cue.
+func (l Lyrics) ActiveLineIndex(positionMs int64) int {
+	if !l.Synced || len(l.Lines) == 0 {
+		return -1
+	}
+	return sort.Search(len(l.Lines), func(i int) bool { return l.Lines[i].TimeMs > positionMs }) - 1
+}
+
+// MoveCursor browses synced lyric lines (holding auto-scroll for 3s, like musicGUI)
+// or scrolls plain lyrics when unsynced.
+func (l *Lyrics) MoveCursor(delta int, positionMs int64) {
+	if !l.Synced || len(l.Lines) == 0 {
+		if delta < 0 {
+			l.ScrollUp()
+		} else if delta > 0 {
+			l.ScrollDown()
+		}
+		return
+	}
+	now := time.Now()
+	if now.After(l.ManualUntil) {
+		l.Cursor = max(0, l.ActiveLineIndex(positionMs))
+	}
+	l.Cursor = min(len(l.Lines)-1, max(0, l.Cursor+delta))
+	l.ManualUntil = now.Add(3 * time.Second)
+}
+
+// SelectedLineTimeMs returns the timestamp of the currently focused lyric line
+// when the user is browsing synced lyrics (for click/Enter-to-seek parity).
+func (l Lyrics) SelectedLineTimeMs() (int64, bool) {
+	if !l.Synced || len(l.Lines) == 0 || l.Cursor < 0 || l.Cursor >= len(l.Lines) {
+		return 0, false
+	}
+	return l.Lines[l.Cursor].TimeMs, true
+}
+
+// ResetManualScroll immediately resumes auto-centering (e.g. after seeking).
+func (l *Lyrics) ResetManualScroll() {
+	l.ManualUntil = time.Time{}
+}
+
+// SyncToolbar renders musicGUI's compact timing strip above synced lyrics.
+func (l Lyrics) SyncToolbar(th theme.Theme, width int, offsetMs, lineOffset int64) string {
+	dim := lipgloss.NewStyle().Foreground(th.FgDim)
+	accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
+	if !l.Synced {
+		return lipgloss.PlaceHorizontal(width, lipgloss.Center, dim.Render("Ctrl+R Reload lyrics"))
+	}
+	shifted := offsetMs != 0 || lineOffset != 0
+	label := fmt.Sprintf("%+d ms", offsetMs)
+	if offsetMs == 0 {
+		label = "0 ms"
+	}
+	if lineOffset != 0 {
+		label += fmt.Sprintf(" · %+d lines", lineOffset)
+	}
+	if shifted {
+		label += " · \\ Reset"
+	}
+	mid := dim.Render(label)
+	if shifted {
+		mid = accent.Render(label)
+	}
+	strip := dim.Render("[ -100ms  ") + mid + dim.Render("  +100ms ]   Ctrl+R Reload")
+	return lipgloss.PlaceHorizontal(width, lipgloss.Center, ansi.Truncate(strip, max(4, width-2), "…"))
+}
+
+// CaptionView renders musicGUI's sleek two-line visualizer overlay: active lyric
+// line with live word highlighting plus a dimmed preview of the upcoming line.
+func (l Lyrics) CaptionView(th theme.Theme, width int, positionMs, motionMs int64) string {
+	if width < 8 || !l.Synced || len(l.Lines) == 0 {
+		return ""
+	}
+	i := l.ActiveLineIndex(positionMs)
+	if i < 0 {
+		return ""
+	}
+	cur := l.Lines[i]
+	text := cur.Text
+	if text == "" {
+		text = "♪  ·  ♪"
+	}
+	maxW := max(8, width-4)
+	main := ansi.Truncate(text, maxW, "…")
+	var rendered string
+	if len(cur.Words) > 0 && main == text {
+		rendered = wordColors(th, cur, text, 0, positionMs, motionMs)
+	} else {
+		rendered = lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Render(main)
+	}
+	out := lipgloss.PlaceHorizontal(width, lipgloss.Center, rendered)
+	if i+1 < len(l.Lines) && l.Lines[i+1].Text != "" {
+		next := lipgloss.NewStyle().Foreground(th.FgDim).Render(ansi.Truncate(l.Lines[i+1].Text, maxW, "…"))
+		out += "\n" + lipgloss.PlaceHorizontal(width, lipgloss.Center, next)
+	}
+	return out
 }
 
 // View renders lyrics. For synced lyrics, highlights the current line
@@ -322,7 +427,11 @@ func (l Lyrics) layout(width, height int) *lyricPages {
 func (l Lyrics) viewSynced(th theme.Theme, width, height int, positionMs, motionMs int64) string {
 	current := sort.Search(len(l.Lines), func(i int) bool { return l.Lines[i].TimeMs > positionMs }) - 1
 	anchor := max(0, current)
-	age := motionMs - l.Lines[anchor].TimeMs
+	manualBrowse := !l.ManualUntil.IsZero() && time.Now().Before(l.ManualUntil)
+	if manualBrowse && l.Cursor >= 0 && l.Cursor < len(l.Lines) {
+		anchor = l.Cursor
+	}
+	age := motionMs - l.Lines[max(0, current)].TimeMs
 	// The marker lives in a reserved gutter. A line has exactly the same
 	// breaks and horizontal position before, during and after its cue.
 	gutter := 2
@@ -369,6 +478,18 @@ func (l Lyrics) viewSynced(th theme.Theme, width, height int, positionMs, motion
 				}
 				if j == len(lines)-1 {
 					body += style.Render(" ‹")
+				} else {
+					body += "  "
+				}
+			} else if manualBrowse && i == l.Cursor && gutter != 0 {
+				cursorStyle := lipgloss.NewStyle().Foreground(th.AccentDim).Bold(true)
+				if j == 0 {
+					body = cursorStyle.Render("▸ ") + body
+				} else {
+					body = "  " + body
+				}
+				if j == len(lines)-1 {
+					body += cursorStyle.Render(" ↵")
 				} else {
 					body += "  "
 				}

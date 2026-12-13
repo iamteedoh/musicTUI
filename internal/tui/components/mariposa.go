@@ -79,7 +79,10 @@ func wing(u float64) (x, y float64) {
 func (c canvas) mariposa() {
 	c.stars(c.cy * 2)
 	span := min(c.cx, c.cy*1.94)
-	flex := .83 + .075*math.Sin(2.2*c.travel) + .06*c.bass + .07*c.pulse
+	vocal := clamp01(c.amplify(c.voice))
+	snare := clamp01(c.amplify(c.snareHit))
+	flex := .83 + .075*math.Sin(2.2*c.travel) + .06*c.bass + .07*c.pulse + .12*vocal + .04*snare
+	lift := 1.0 + vocal*(.12+.09*c.pitch)
 	mid := c.cy * (1 + .038*math.Sin(1.3*c.t))
 	veins := 12 + int(c.trackSeed*8)
 	n := max(128, int(span*2))
@@ -90,7 +93,7 @@ func (c canvas) mariposa() {
 		fold := math.Sin(math.Pi * u * float64(veins))
 		d := .89 + .035*fold*fold + .135*e
 		x *= span * d * flex
-		y *= c.cy * d
+		y *= c.cy * d * lift
 		hue := .1 + .8*u
 		for side := -1.; side <= 1; side += 2 {
 			plot := func(r, h, l float64) {
