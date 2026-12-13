@@ -3,6 +3,8 @@ package tui
 import (
 	"context"
 	"fmt"
+	"os"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -11,6 +13,7 @@ import (
 	"github.com/iamteedoh/musicTUI/internal/importcore/importer"
 	"github.com/iamteedoh/musicTUI/internal/lyrics"
 	"github.com/iamteedoh/musicTUI/internal/model"
+	"github.com/iamteedoh/musicTUI/internal/plex"
 	sp "github.com/iamteedoh/musicTUI/internal/spotify"
 	"github.com/iamteedoh/musicTUI/internal/tui/components"
 	"github.com/iamteedoh/musicTUI/internal/update"
@@ -237,25 +240,65 @@ func SearchMoreCmd(client *sp.Client, query string, offset int) tea.Cmd {
 
 // Lyrics messages
 type LyricsLoadedMsg struct {
-	Result  *lyrics.Result
-	TrackID string
+	source     *plex.Client
+	Result     *lyrics.Result
+	TrackID    string
+	syncLookup tea.Cmd // optional upgrade after displaying untimed Plex text
 }
 
 // LyricsErrorMsg reports a failed lyrics fetch. Message is the short
 // user-facing text (already mapped by lyrics.UserMessage) — never the raw
 // error, which must not reach the panel or the status line (MUS-33).
 type LyricsErrorMsg struct {
+	source  *plex.Client
 	TrackID string
 	Message string
 }
 
-func FetchLyricsCmd(trackName, artistName string, durationSec int, trackID string) tea.Cmd {
+func (a App) lyricSource(id string) *plex.Client {
+	if strings.HasPrefix(id, "plex:") {
+		return a.queuePlex
+	}
+	return nil
+}
+
+func (a App) fetchLyricsCmd(track model.Track) tea.Cmd {
+	return lookupLyrics(track, a.lyricSource(track.ID), lyrics.FetchAlbum)
+}
+
+func lookupLyrics(track model.Track, c *plex.Client, fetch func(string, string, string, int) (*lyrics.Result, error)) tea.Cmd {
 	return func() tea.Msg {
-		result, err := lyrics.Fetch(trackName, artistName, durationSec)
-		if err != nil {
-			return LyricsErrorMsg{TrackID: trackID, Message: lyrics.UserMessage(err)}
+		local := &lyrics.Result{}
+		if track.PlexPart != "" || strings.HasPrefix(track.ID, "plex:") {
+			if c != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				raw := c.Lyrics(ctx, track.ID)
+				cancel()
+				local = lyrics.Parse(raw)
+			}
+			if local.Synced || os.Getenv("MUSICTUI_PLEX_LYRICS") == "local" {
+				return LyricsLoadedMsg{Result: local, source: c, TrackID: track.ID}
+			}
 		}
-		return LyricsLoadedMsg{Result: result, TrackID: trackID}
+		remote := func() tea.Msg {
+			album := ""
+			if track.Album != nil {
+				album = track.Album.Name
+			}
+			result, err := fetch(track.Name, track.ArtistNames(), album, int(track.Duration.Seconds()))
+			if local.Plain != "" && (err != nil || result == nil || !result.Synced) {
+				// A miss or an outage must not erase the readable local copy.
+				return nil
+			}
+			if err != nil {
+				return LyricsErrorMsg{source: c, TrackID: track.ID, Message: lyrics.UserMessage(err)}
+			}
+			return LyricsLoadedMsg{Result: result, source: c, TrackID: track.ID}
+		}
+		if local.Plain != "" {
+			return LyricsLoadedMsg{Result: local, source: c, TrackID: track.ID, syncLookup: remote}
+		}
+		return remote()
 	}
 }
 
@@ -441,10 +484,6 @@ func ListenImportEventCmd(events <-chan importer.Event) tea.Cmd {
 // Playback messages
 type PlayTrackMsg struct {
 	Track model.Track
-}
-type PlayQueueMsg struct {
-	Tracks   []model.Track
-	StartIdx int
 }
 type AudioEventMsg struct {
 	Event audio.Event

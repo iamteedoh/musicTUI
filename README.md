@@ -14,9 +14,9 @@
 >
 > Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening an issue or pull request.
 
-A terminal-based music player for Spotify. Browse your library, search for music, manage playlists, and stream audio — all from your terminal.
+Play Plex and Spotify from the terminal with **musicTUI** or from the [Linux desktop with **musicGUI**](#musicgui-on-linux). Both players share your library connections, queue, listening position and equalizer.
 
-![musicTUI — terminal Spotify player with a real-time, beat-synced audio visualizer](docs/musicTUI_gh.png)
+![musicTUI — Mariposa visualizer in Ghostty with a demo track](docs/musicTUI_gh.png)
 
 ---
 
@@ -27,6 +27,8 @@ A terminal-based music player for Spotify. Browse your library, search for music
 - [Installation](#installation)
   - [Download (Recommended)](#download-recommended)
   - [Build from Source](#build-from-source)
+- [musicGUI on Linux](#musicgui-on-linux)
+- [Setting Up Plex](#setting-up-plex)
 - [Setting Up Spotify](#setting-up-spotify)
   - [Step 1: Create a Spotify Developer App](#step-1-create-a-spotify-developer-app)
   - [Step 2: Add Your Account to the App](#step-2-add-your-account-to-the-app)
@@ -34,10 +36,10 @@ A terminal-based music player for Spotify. Browse your library, search for music
 - [Getting Around the App](#getting-around-the-app)
   - [The Screen Layout](#the-screen-layout)
   - [Moving Between Panels](#moving-between-panels)
-  - [The Sidebar (Left Panel)](#the-sidebar-left-panel)
+  - [Resume listening](#resume-listening)
 - [Playing Music](#playing-music)
   - [Playback Controls](#playback-controls)
-  - [The Queue (Right Panel)](#the-queue-right-panel)
+  - [The Queue](#the-queue)
   - [Volume](#volume)
   - [Shuffle and Repeat](#shuffle-and-repeat)
 - [Liked Songs (Your Library)](#liked-songs-your-library)
@@ -72,20 +74,22 @@ A terminal-based music player for Spotify. Browse your library, search for music
 
 ## Features
 
+- **Plex playback** — connect directly to your server, choose a music library or folder, and filter by track, artist or album. No Spotify account required.
 - **Spotify playback** — stream your library, search the Spotify catalog, and control playback entirely from the terminal (Premium required for audio).
-- **Real-time audio visualizer** — a CAVA-style spectrum analyzer (the engine behind the popular "Kurve" desktop widget) that's tightly synced to the **beat and tempo**, with a horizontal rainbow gradient, falling peak-hold caps, and a live BPM readout. Tunable at runtime — see [Audio Visualizer](#audio-visualizer).
-- **Synced lyrics** — line-synced lyrics that scroll with the music, inline or full-screen.
+- **Resume listening** — return to your selected track and playlist, then press **Space** to continue from your last playback position.
+- **Listening view** — press **v** for a borderless player, **m** to cycle through 14 visualizers and **f** to fill the terminal with the scene.
+- **Live lyrics** — follow centered lines, timed words when supplied, and adjust the saved timing in 100 ms steps.
 - **Album artwork** — the current cover rendered right in your terminal. **Pixel-perfect** in [kitty](https://sw.kovidgoyal.net/kitty/), [Ghostty](https://ghostty.org), **iTerm2**, and sixel terminals (Windows Terminal, Konsole, WezTerm, …); high-detail character art everywhere else. See [Album Artwork](#album-artwork).
 - **Full library & playlist management** — browse, search, and create / edit / delete / reorder playlists, move tracks between them, and clean up duplicate or empty playlists.
 - **Library import** — bring your playlists and liked songs over from **YouTube Music** and **Apple Music**.
 - **Media-key support** (Linux / D-Bus) plus a fast, fully keyboard-driven UI.
-- **Single self-contained binary** — the audio engine is embedded; nothing else to install. Light on resources (~25% of one CPU core at 60fps, ~40 MB RAM).
+- **Single self-contained binary** — the audio engine is embedded; nothing else to install.
 
 ---
 
 ## What You Need Before Starting
 
-1. **A Spotify account** — Free or Premium. Premium is required for audio streaming.
+1. **A music source** — a Plex server with a music library, Spotify Premium for Spotify streaming, or both.
 2. **A computer** running Linux, macOS, or Windows.
 3. **A terminal** — The built-in terminal app on your computer works fine.
 
@@ -134,9 +138,98 @@ If you prefer to build the app yourself, see [Building from Source (Detailed)](#
 
 ---
 
+## musicGUI on Linux
+
+The desktop player is a separate source build. The default build still produces
+musicTUI and requires no desktop libraries. For musicGUI, install a current Go
+toolchain (see `go.mod`), stable Rust with Cargo, Make, a C compiler, pkg-config,
+ALSA, OpenSSL, GTK 3 and WebKitGTK 4.1 development files. On Arch or Omarchy the
+native packages are `base-devel alsa-lib openssl gtk3 webkit2gtk-4.1`. On Debian
+or Ubuntu use `build-essential pkg-config libasound2-dev libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev`.
+
+```bash
+make gui             # or go run ./tools/build gui
+./dist/musicGUI
+make install-gui     # optional per-user binary, launcher and icon
+make build           # matching terminal player in dist/musicTUI
+make test-gui        # desktop and shared Go tests
+```
+
+After installation, put `~/.local/bin` on your desktop session's PATH and launch
+**musicGUI** from the app menu. Both players use the same profile by default.
+They load playlists from your connected accounts and restore the queue,
+current song and listening position paused. If you were browsing a playlist,
+the desktop reopens it at the selected track.
+
+On Linux with a session D-Bus, opening the second player asks the first to save
+its current queue and playlist selection. Use matching builds for this feature.
+Otherwise quit the first player normally to save before switching. Changes
+made after both windows open are independent. Edit the queue in one window at
+a time. Both players accept `--config-dir` for separate profiles. Rebuild the
+GUI to update it. The built-in release updater is for the terminal player.
+
+### Desktop listening tools
+
+- The palette button shows the current theme and cycles through all 14 options. Right-click it or press Down while it has focus to choose directly. The hero, visualizer and equalizer use the same palette. Under **Settings → Sidebar sources**, hide unused services or choose **Show all**. Your connections, playlists and downloads stay in place. The activity button toggles local audio meters, energy history and listening time. Fullscreen adds more readings when there is room. The meters send no analytics.
+- In **Lyrics**, the controls stay above the scrolling words. Use the arrows to delay or advance by 100 ms. Click the readout to reset. The displayed timing includes a 250 ms desktop lead over the offset shared with musicTUI.
+- **DJ Automix** draws up to 50 Plex tracks. Filter by genre, release year, decade or a combination. Set an overlap of 2–12 seconds. Starting a mix replaces the shared queue after confirmation. Fades are active for the current desktop mix.
+- **Radio** searches [Radio Browser](https://www.radio-browser.info/) by station or genre and accepts direct public stream URLs. **Podcasts** accepts public RSS feeds and searches the Apple podcast directory. Select a station or show to see its artwork, description and available details. Preview recent episodes before subscribing. The directory and RSS feed can report different totals. My shows lists up to 250 episodes per feed, with live items first. Download individual episodes or enable **Auto** per show to save its latest episode on launch and every 30 minutes while running. Downloads are limited to 512 MiB each. They remain in the profile's private `listening` directory until removed. Keep this directory private because it contains feed URLs.
+- **Library** keeps Plex Music, Liked songs, Playlists, Podcasts and Import together. **Streaming** contains Spotify, Radio, YouTube Music, Pandora, SoundCloud, TIDAL and iHeartRadio. Use Spotify to search its catalog.
+- Install **FFmpeg** for native radio, podcasts, iHeartRadio and public music streams. For YouTube and SoundCloud, install a current [yt-dlp](https://github.com/yt-dlp/yt-dlp#dependencies) with its JavaScript components and Node.js or Deno. For song and album metadata, install [ytmusicapi](https://ytmusicapi.readthedocs.io/) from your distribution or run `make install-ytmusic` with Python 3 and venv. This optional helper runs in its own environment. Regular YouTube search is the fallback.
+- Under **YouTube Music**, search by song or artist, paste a track link, or choose **Import music**. The guide also opens from **Library → Import → Import to musicGUI**. An existing read-only YouTube import connection can list playlists you own.
+  - **Already in musicGUI** lists pinned and connected playlists. Open a saved playlist directly or select it in the guide. If access fails, choose **Open playlist**. For a private playlist you own, use **Edit playlist → Privacy → Unlisted → Save** in YouTube Music. Return to musicGUI and choose **Retry**. The existing link still works. [Anyone with the link can view an unlisted playlist](https://support.google.com/youtube/answer/3127309?hl=en).
+  - **New playlist** opens your [YouTube Music playlists](https://music.youtube.com/library/playlists) with **Open playlists**. Select the playlist, paste its browser address into musicGUI and choose **Import playlist**. **Share → Copy** is another way to get a public or unlisted link. If you already searched by playlist link, choose **Save playlist** in the results without pasting it again.
+  - **Songs** accepts one track link per line. **Takeout CSV** reads a playlist’s `-videos.csv` from [Google Takeout](https://takeout.google.com/) so the original playlist can stay private. Both require `make install-ytmusic` or the equivalent system package and save a local track list without downloading audio or syncing future changes. Import up to 250 songs at once, with a 512 KiB limit on the file.
+- **Lyrics** in Now playing automatically looks up YouTube Music and SoundCloud songs on [LRCLIB](https://lrclib.net/) by title, artist, duration and album when available. Matched lyrics follow playback when timestamps exist. Plain text appears if that’s the only match.
+- **SoundCloud** accepts searches, public tracks and set links. **iHeartRadio** searches live stations. Select a result to play through **Now playing**, the EQ, visualizers and meters. **End stream** returns to your saved music queue. Press Play to resume.
+- These are unofficial public integrations. Only use streams you have permission to play. Review the [YouTube terms on automated access](https://www.youtube.com/static?template=terms) before use. Availability depends on the service, region and installed tools. Music streaming uses no sign-in, browser cookies or subscription access. Private playlists and protected tracks cannot be streamed. Starting or seeking can take several seconds.
+- **Pandora and TIDAL** use their own players inside the Linux window. Their audio stays outside the native EQ, visualizer and Automix. Click **← musicGUI** or press **Ctrl+W** to close the player. Install `gst-plugins-good gst-libav` on Arch or `gstreamer1.0-plugins-good gstreamer1.0-libav` on Debian or Ubuntu. Sign-in, region and playback restrictions vary. [TIDAL lists Linux as unsupported](https://support.tidal.com/hc/en-us/articles/115005872445-System-Requirements). The service players have separate site data in the private `listening/players` directory.
+
+### Desktop shortcuts and visualizers
+
+- Press **/** to search, **j** or **k** to move, **Enter** to play and **.** for track actions.
+- Press **Space** to pause, **q** for the queue and **l** for lyrics. Click a timed line to seek.
+- Press **v** to expand the visualizer. Choose among 14 scenes by name, press **b** for Mariposa, **l** for synced captions or **f** to hide the controls. **F11** toggles fullscreen and **Esc** goes back.
+- Click the response button beside the scene name or press **Shift+V** to cycle through five modes. The GUI remembers your choice across all 14 scenes.
+  - **Blend** keeps the full mix moving and adds a warm vocal trace over all 14 scenes.
+  - **Vocal focus** makes the vocal trace larger and dims the backing animation. Between phrases the trace fades away while the beat and spectrum keep moving.
+  - **Rhythm only** follows low drum hits, snares and cymbals. Liquid and Oscilloscope trace recent drum hits. Sharp consonants can sometimes register as percussion.
+  - **Beats only** pulses with the kick drum and ignores the snare and cymbal signals. Strong bass notes can also trigger a pulse. Liquid and Oscilloscope mirror the kick on both traces.
+  - **Original** keeps the full-mix animation without vocal highlights. This was previously called **Vocals off**.
+
+  The player estimates vocals and percussion from the mixed track. The warm trace follows short spoken or rapped syllables as well as sustained singing. Soft or off-center vocals can be missed, and some instruments can still resemble a voice. These settings only change the visualizer. Playback and EQ stay the same.
+- **Settings → Volume-reactive visualizers** is on by default. Quieter volume softens motion and brightness across all five modes. Mute stops animation until you unmute. Turn the switch off to restore the original response. The GUI remembers your choice.
+
+  Drag **Visual intensity** to preview your current scene at the same listening volume. **0%** holds a still frame, **100%** is the default and **200%** gives the strongest response. Use the reset arrow to return to 100%. The slider changes only the visuals. Turning the switch off keeps your saved intensity for next time.
+
+  On Linux, the GUI follows the player slider and the default output's volume and mute through `pactl` (PulseAudio or PipeWire's PulseAudio service). With only `wpctl` available it checks the WirePlumber output once a second during playback. Without either tool it follows the player slider alone. This feature never adjusts your system volume.
+- Choose one of ten EQ presets or Flat, drag any of the ten bands by up to 12 dB, or double-click a band to reset it. Bypass keeps the curve. The terminal's **Settings → Equalizer** cycles presets.
+- Press **?** for more shortcuts and **Ctrl+Q** to quit.
+
+The Linux build has been exercised on Omarchy with Hyprland and in an X11
+virtual display. Other desktop environments and desktop ports remain unverified.
+
+## Setting Up Plex
+
+1. Press **P** to open Plex. If a library is already open, press **c** to start setup again.
+2. Press **Enter** to open Plex sign-in. Approve the four-character code in your browser. You can also visit [plex.tv/link](https://plex.tv/link) on your phone and enter the code from musicTUI. Press **o** to reopen the browser or **Esc** to cancel.
+3. When your servers appear, select one with **↑** or **↓** and press **Enter**. The app tries direct HTTPS connections on your local network first.
+4. Choose the whole music library or an indexed folder beneath it. Press **Enter** to open it. If Plex hides folder paths, choose the library.
+5. Press **/** to filter by title, artist or album. Press **Enter** to finish typing, then **Enter** to play one song or **L** to play the filtered list from that song. **Esc** clears the filter. Press **b** to choose another library.
+
+If the code expires, press **Enter** for a new one. If no libraries appear, check that your server is online, supports secure connections and shares a Music library with your account.
+
+### Manual connection
+
+Press **m** on the Plex sign-in screen. Enter your server's HTTPS base URL without the web app path or query parameters. HTTP sends your token in cleartext, so use it only on a trusted network. Press **Enter**. In Plex Web, open a song's **⋯ → Get Info → View XML** and copy the value after `X-Plex-Token=` from the address bar. Paste the token into the masked field and press **Enter**. **Ctrl+O** opens [Plex's token instructions](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/).
+
+The app saves the connection and selection in `plex.json` beside `config.toml` after loading a playable library. The selected server token is stored in plaintext with owner-only permissions on Unix. Browser sign-in uses the Plex account token only for server discovery. To keep a manual token out of a new profile, set `MUSICTUI_PLEX_TOKEN` through your environment or secret manager and leave the field blank. A saved token takes priority. To forget the connection, quit the app and remove that profile's `plex.json`. Keep the file private.
+
+Plex playback streams original files through the embedded decoder. FLAC, MP3, AAC/ALAC in M4A, Ogg Vorbis and PCM WAV are supported. There is no server-side transcoding. Plex browsing is read-only. Playlist editing and imports apply to Spotify.
+
 ## Setting Up Spotify
 
-Before using musicTUI, you need to create a free Spotify Developer App. This tells Spotify that musicTUI is allowed to access your music. This only takes a few minutes.
+For Spotify playback, create a Spotify Developer App to authorize access to your music.
 
 ### Step 1: Create a Spotify Developer App
 
@@ -172,7 +265,7 @@ You don't actually need to read the steps above in detail — on first launch, m
 musicTUI
 ```
 
-The wizard hands you the exact field values to paste, opens the Spotify dashboard in your browser when you press **O**, and saves everything for you at the end. After logging in, your playlists appear in the sidebar. That's it.
+The wizard hands you the exact field values to paste, opens the Spotify dashboard in your browser when you press **O**, and saves everything for you at the end. After logging in, your playlists appear in the navigation tabs. That's it.
 
 The steps in Section 1 and Section 2 are there for reference if you want to understand what's happening, or to set up the app manually.
 
@@ -192,7 +285,7 @@ The steps in Section 1 and Section 2 are there for reference if you want to unde
 
 ## First Launch
 
-Just run `musicTUI`. If no Client ID is configured, the onboarding wizard starts automatically. Subsequent launches skip the wizard and go straight to the main app.
+Run `musicTUI` for the installed release or `./dist/musicTUI` for a local build from the repository root. With a fresh profile, press **P** for Plex or **Enter** for Spotify. A saved Plex-only profile reopens its music library.
 
 - Press **Esc** to skip the wizard — you can re-open it later by pressing **Ctrl+L** on the Home screen.
 - Press **Ctrl+L** after setup to re-authenticate if your session expires.
@@ -203,49 +296,23 @@ Just run `musicTUI`. If no Client ID is configured, the onboarding wizard starts
 
 ### The Screen Layout
 
-The app has three main areas on screen:
-
-```
-+-------------+-------------------------+-----------------+
-| NAVIGATION  |     CONTENT AREA        |    TRACKLIST    |
-|             |                         |    (Queue)      |
-| Home        |  (changes based on      |                 |
-| Liked Songs |   what you select       |  Shows upcoming |
-| Search      |   in the sidebar)       |  tracks         |
-| Playlists   |                         |                 |
-| Lyrics      |                         +-----------------+
-| Settings    |                         |    ARTWORK      |
-|-------------|                         +-----------------+
-| PLAYLISTS   |                         |   VISUALIZER    |
-| My Playlist |                         |                 |
-| Another One |                         |                 |
-+-------------+-------------------------+-----------------+
-| Status Bar: Now Playing info, controls, volume          |
-+---------------------------------------------------------+
-```
-
-- **Left panel**: Navigation menu and your playlists
-- **Center panel**: The main content for whatever screen you're on
-- **Right panel**: The queue of upcoming tracks, album artwork, and audio visualizer
-- **Bottom bar**: Shows what's currently playing, playback controls, and volume
+The top row holds the navigation tabs. Your library, playlists or search results fill the main area. Wide terminals show the cover, artist, spectrum and live lyrics alongside the list. Playback time, volume and shortcuts stay at the bottom.
 
 ### Moving Between Panels
 
-| Key | What It Does |
-|-----|-------------|
-| **Tab** | Move focus to the next panel (Left → Center → Right → Left) |
-| **Shift+Tab** | Move focus to the previous panel |
-| **Left Arrow** | Move focus one panel to the left |
-| **Right Arrow** | Move focus one panel to the right |
+Use **↑** and **↓** to move the highlight. Libraries and playlists show one song per row. The songs stay in place until you cross the first or last visible row. The next page starts with the next song in order. A blank line separates the last song from the shortcut legend. The selected row and shortcut keys use soft tints based on your theme and terminal background.
 
-The panel that is currently focused has a brighter border.
+- Press **←** from a song list to focus the tabs. Use **←** / **→** or **j** / **k** to choose a tab and **Enter** to open it.
+- Press **→** from a song list to browse the queue. **←** takes you back. On a narrow screen the queue uses the full width.
+- **Tab** and **Shift+Tab** cycle focus. Search uses **Tab** to switch between its input and results. Settings uses the arrows to adjust values.
 
-### The Sidebar (Left Panel)
+### Resume listening
 
-The sidebar has two sections:
+Quit with **q** outside a text field or **Ctrl+C**. Open the same profile and press **Space** to continue from the saved time. The player waits for you to start playback. **Enter** plays the selected song, which can be different from the one you were listening to.
 
-1. **Navigation** — Use **j** (down) and **k** (up) to highlight a screen, then press **Enter** to open it.
-2. **Playlists** — Keep pressing **j** past the last navigation item to scroll into your playlist list. Press **Enter** on a playlist to open it in the center panel.
+musicTUI remembers your Plex filter and selected track, your open Plex or Spotify playlist, your Liked Songs selection, and the playback queue. It matches songs by ID so a reordered library can still open on the right song. A missing Plex song is skipped when rebuilding the queue. If the playing song is gone, choose another.
+
+The local `session.json` file in the configuration directory contains listening history, including the filter text and Spotify queue metadata. It excludes service tokens and Plex media paths. To forget the saved position, close musicTUI and remove that file. Each `--config-dir` has its own history.
 
 ---
 
@@ -260,14 +327,32 @@ The sidebar has two sections:
 | **p** | Go back to the previous track |
 | **Enter** | Play the selected track (in Liked Songs, Search results, Playlist, or Queue) |
 
-When you press **Enter** on a track, all visible tracks in that list become your queue. For example, pressing Enter on the 5th track in a playlist queues the entire playlist starting from track 5.
+### The Queue
 
-### The Queue (Right Panel)
+Press **.** on a song to see its actions. Choose one with **↑** / **↓** and **Enter**, or use the shortcut shown. Hold **Shift** for uppercase shortcuts. Press **?** or **F1** for help.
 
-The right panel shows your upcoming tracks. When focused:
+- **Enter** plays the selected song now. If the song is already coming up, **Enter** and **N** move that entry forward so you hear it once.
+- **a** adds one song to the end. **N** puts it next. **A** adds the loaded list. If its first song is already playing at the end of the queue, musicTUI starts adding from the second song.
+- **L** plays the list from the selected song. If the queue has songs in it, confirm before replacing them.
+- **Space** starts a queue you built, pauses playback or resumes it. **s** shuffles upcoming songs once. The queue shows the new order.
 
-- **j** / **k** — Scroll through the queue
-- **Enter** — Jump to and play the selected track
+Press **F3** or **Shift+Q** to open the queue. The preview and full queue align track numbers, titles, artists and times in columns. The full queue also shows the source (Plex or Spotify) when there’s room. Narrow previews keep the track number, title and time. Editing the queue leaves your saved playlists intact.
+
+The queue highlight follows the playing song until you move it to browse. The **▶** still marks the song you hear. To return to it, close and reopen the queue.
+
+Press **r** to cycle through **Repeat all**, **Repeat one** and **Off**. When repeat is active, look beside the playback time. Selecting a song with **Enter**, starting a list with **L** or skipping to a different song turns off **Repeat one**. To loop the song you just selected, press **r** until **Repeat one** appears.
+
+| Key | Action |
+|-----|--------|
+| **↑** / **↓** | Browse without changing playback |
+| **Home** / **End** | Jump to the first or last song |
+| **Enter** | Play the selected entry |
+| **K** / **J** | Move the entry up or down |
+| **d** or **Delete** | Remove the entry. Removing the playing song advances to the next song if available |
+| **u** | Undo the last removal before making another edit |
+| **c** then **y** | Stop and clear the entire queue |
+| **c** then **k** | Keep the current song and clear everything else |
+| **Esc** | Cancel a prompt or return to browsing |
 
 ### Volume
 
@@ -282,20 +367,20 @@ The current volume is shown in the bottom status bar.
 
 | Key | What It Does |
 |-----|-------------|
-| **s** | Toggle shuffle on/off |
+| **s** | Shuffle upcoming songs once |
 | **r** | Cycle repeat mode: Off → Repeat All → Repeat One → Off |
 
 ---
 
 ## Liked Songs (Your Library)
 
-Select **♥ Liked Songs** from the sidebar to browse your Liked Songs (what the Spotify API calls "saved tracks").
+Select **Liked Songs** from the navigation tabs to browse your Liked Songs (what the Spotify API calls "saved tracks").
 
-> **Where is the "Liked Songs" playlist?** On spotify.com, Liked Songs is presented as if it were a playlist — but in Spotify's API it isn't one, so it can never appear in the playlists list. It lives here, as its own sidebar entry.
+> **Where is the "Liked Songs" playlist?** On spotify.com, Liked Songs is presented as if it were a playlist — but in Spotify's API it isn't one, so it can never appear in the playlists list. Open it from the Liked Songs tab.
 
 - **j** / **k** — Scroll through your tracks
-- **Enter** — Play the selected track (queues your entire library)
-- **a** — Add the selected track to a playlist
+- **Enter** — Play the selected track and keep upcoming songs
+- **a** — Add to the queue. **S** saves to a playlist.
 - More tracks load automatically as you scroll down
 
 ---
@@ -304,7 +389,7 @@ Select **♥ Liked Songs** from the sidebar to browse your Liked Songs (what the
 
 ### How to Search
 
-1. Press **/** from anywhere to jump to the Search screen, or select **Search** from the sidebar.
+1. Press **/** outside the Plex browser to jump to the Spotify Search screen, or select **Search** from the navigation tabs.
 2. Type your search query (artist name, song title, album name, etc.).
 3. Press **Enter** to search.
 4. Results appear below, organized by type: Tracks, Artists, Albums, Playlists.
@@ -318,10 +403,11 @@ When browsing results:
 | Key | What It Does |
 |-----|-------------|
 | **j** / **k** | Scroll through results |
-| **Enter** on a track | Play it (queues all tracks in results) |
+| **Enter** on a track | Play it and keep upcoming songs |
 | **Enter** on an artist | Shows that artist's albums |
 | **Enter** on an album | Shows that album's tracks |
-| **a** on a track | Add it to a playlist |
+| **a** on a track | Add to the queue |
+| **S** on a track | Save to a playlist |
 | **Esc** | Go back one level (or exit search) |
 
 You can drill down multiple levels (Search → Artist → Album → Tracks) and press **Esc** to go back through each level.
@@ -332,17 +418,19 @@ You can drill down multiple levels (Search → Artist → Album → Tracks) and 
 
 ### Viewing Playlists
 
-Your playlists appear in two places:
-1. The **PLAYLISTS** section at the bottom of the sidebar (always visible)
-2. The **Playlists** screen in the center panel
+Press **F2** for Playlists and **t** to switch between Plex and Spotify. Choose a playlist with **↑** / **↓** and **Enter**. Press **Esc** to return to the list.
 
-From either location, press **Enter** on a playlist to see its tracks.
+Plex audio playlists appear automatically after you connect. Press **f** to refresh the list or its songs. Songs outside the selected library or folder are skipped. Smart playlists are read-only. To queue a playlist, open it and press **A**. To start a fresh queue from it, select the first song and press **L**.
 
-> **Why do I see fewer playlists than on spotify.com?** Spotify's API does not expose **Spotify-created playlists** — Discover Weekly, Release Radar, Daily Mixes, Blends, and editorial lists like Today's Top Hits — to third-party apps (removed for development-mode apps in November 2024). musicTUI shows every playlist the API provides: the ones you own or follow from other users. **Liked Songs** isn't a playlist in the API either — it has its own **♥ Liked Songs** entry in the sidebar.
+Press **S** on a song to save it to a playlist on the same service. For Plex, pick an existing regular playlist or choose **New Plex playlist**, type a name and press **Enter**. This saves the song on your Plex server.
+
+The management instructions below cover Spotify playlists.
+
+> **Why do I see fewer playlists than on spotify.com?** Spotify's API does not expose **Spotify-created playlists** — Discover Weekly, Release Radar, Daily Mixes, Blends, and editorial lists like Today's Top Hits — to third-party apps (removed for development-mode apps in November 2024). musicTUI shows every playlist the API provides: the ones you own or follow from other users. **Liked Songs** isn't a playlist in the API either — it has its own **Liked Songs** entry in the navigation tabs.
 
 ### Creating a Playlist
 
-1. Navigate to any playlist in the sidebar's playlist section.
+1. Navigate to any playlist in the **Playlists** tab.
 2. Press **c**.
 3. A popup appears with two fields:
    - **Name** — Type the playlist name (required)
@@ -352,14 +440,14 @@ From either location, press **Enter** on a playlist to see its tracks.
 
 ### Editing a Playlist
 
-1. Highlight a playlist in the sidebar's playlist section.
+1. Highlight a playlist in the **Playlists** tab.
 2. Press **e**.
 3. The popup shows the current name and description. Edit them.
 4. Press **Enter** to save changes.
 
 ### Deleting a Playlist
 
-1. Highlight a playlist in the sidebar's playlist section.
+1. Highlight a playlist in the **Playlists** tab.
 2. Press **d**.
 3. A popup asks you to confirm: press **y** to remove it from your library or **n** to cancel.
 4. Spotify's API does not truly delete playlists; it unfollows/removes them from your library.
@@ -369,7 +457,7 @@ From either location, press **Enter** on a playlist to see its tracks.
 You can add tracks from Liked Songs, Search results, or another playlist.
 
 1. Highlight a track.
-2. Press **a**.
+2. Press **S**.
 3. A popup shows all your playlists. Use **j** / **k** to find the one you want.
 4. Press **Enter** to add the track to that playlist.
 
@@ -406,24 +494,27 @@ After checking for duplicates, musicTUI also checks for empty playlists (0 track
 
 ## Lyrics
 
-musicTUI displays lyrics for the currently playing track.
+Synced lyrics stay on a fixed page as the highlight moves down. The final line stays in place until the next line’s timestamp. When there is room, a few finished lines remain above the new highlight so you can pick it up near the middle of the panel. The word highlight follows embedded timestamps when available. For line-only lyrics, musicTUI estimates the timing from word length and the time between lines.
 
-**Inline lyrics** appear below the track list in the center panel while music is playing:
-- Press **l** to toggle lyrics on or off.
-- **Synced lyrics** scroll automatically to follow the music.
-- **Plain text lyrics** can be scrolled manually with **j** / **k**.
+Press **l** to toggle inline lyrics or choose **Lyrics** in the navigation tabs. Timed lyrics follow the confirmed playback position, including individual words when the file contains word timestamps. If the highlight is late, press **]** to advance it by 100 ms. If it is early, press **[** to delay it by 100 ms. **Backslash** resets both timing controls. Check a few lines before adjusting again.
 
-You can also select **Lyrics** from the sidebar for a full-screen lyrics view.
+Use **{** and **}** only for large changes. They delay or advance the highlight by the median spacing between sung lines, which can be several seconds and changes with each song. Tracks without usable intervals take only the millisecond adjustment. The player saves both settings across songs and restarts as `lyrics_line_offset` and `lyrics_offset_ms` in `config.toml`. New profiles start at zero. In the Lyrics panel, use **j** and **k** to scroll plain text.
+
+When Plex has timed lyrics, musicTUI uses them first. If Plex has only plain text, you can read it while the player looks for timestamps. For missing or untimed lyrics, musicTUI sends the title, artist, album and duration to LRCLIB. If the album lookup has no timing, the player also checks other releases with the same title and artist and a duration within two seconds. Set `MUSICTUI_PLEX_LYRICS=local` to keep Plex metadata local and use only lyrics supplied by Plex.
+
+**Plain lyrics** means the available text has no timing. Open the **Lyrics** tab and use **↑** and **↓** to read it. Press **Ctrl+R** to retry a missing or untimed result while the lyrics are visible. See [adding local lyrics to Plex](https://support.plex.tv/articles/215916117-adding-local-lyrics/).
 
 ---
 
 ## Album Artwork
 
-The right panel shows the current track's album cover. How sharp it looks depends on your terminal:
+The listening view uses native album artwork on supported Kitty, Sixel and iTerm2 terminals when there is room. Text-only terminals use a clean song header. The library can still show a larger character rendering of the cover.
+
+The library previews the selected cover while playback is idle. Once a song is loaded, the cover follows the playing song.
 
 - **Pixel-perfect (the real cover image)** — in terminals that support the kitty graphics protocol's Unicode placeholders: [kitty](https://sw.kovidgoyal.net/kitty/) and [Ghostty](https://ghostty.org). Detected automatically. Here's what to expect in Ghostty:
 
-  ![Full-resolution album artwork in Ghostty](docs/artwork_ghostty.png)
+  ![Full-resolution demo artwork in Ghostty](docs/artwork_ghostty.png)
 
 - **Pixel-perfect via sixel** — in terminals that speak sixel graphics: **Windows Terminal 1.22+**, WezTerm, xterm (`-ti vt340`), mintty, foot and **Konsole**. Also detected automatically, so Windows gets the real cover rather than character art.
 
@@ -463,17 +554,35 @@ The two compose: run the app with `MUSICTUI_ARTWORK_DEBUG=1`, play the track who
 
 ## Audio Visualizer
 
-The right panel shows a real-time audio visualizer — a spectrum analyzer modeled on [CAVA](https://github.com/karlstav/cava) (the engine behind the popular "Kurve" desktop widget). It's tightly synced to the **beat and tempo** of whatever's playing, with a horizontal rainbow gradient, falling **peak-hold caps** on every bar, and a live **BPM** readout in the panel title.
+Press **v** during playback for a borderless listening view with the cover, track details and live lyrics. Press **f** for the animation alone, then **f** again to bring the text back. **m** moves forward through the scenes and **M** moves back. **Esc** returns to the browser. The browser keeps your selected scene until you quit.
 
-It looks great out of the box, but you can fine-tune it with environment variables when you launch musicTUI — no rebuild needed:
+**Mariposa** opens first. The song determines the veins in a pair of luminous wings. Bass opens the wings, high frequencies lift the scales and each band shapes a different point along the edge. The colors come from the album cover, with a teal and violet palette for monochrome or missing covers. Press **b** inside the listening view to return to Mariposa.
+
+| Key in listening view | Scene | What to look for |
+| --- | --- | --- |
+| **1** | Nebula | Drifting clouds that open around the loudest bands |
+| **2** | Loom | Three strands of light weave together as the music changes their width and brightness |
+| **3** | Pulsar | An expanding core surrounded by ripples |
+| **4** | Hyperdrive | A star tunnel that accelerates with the rhythm |
+| **5** | Prism | Nested wireframes with frequency-driven vertices |
+| **6** | Liquid | Flowing ribbons that cross and separate |
+| **7** | Northern Lights | Three layers of colored curtains |
+| **8** | Singularity | A tilted disk of particles orbiting a dark core |
+| **9** | Oscilloscope | Left and right waveforms with fading trails |
+| **0** | Digital Rain | Streams driven by bass, mids and treble |
+
+Use **m** and **M** to reach **Aurora** for a mirrored spectrum, **Orbit** for a clockwise spectrum or **Prism Columns** for the original solid bars. True-color terminals show a soft glow around the brightest dots.
+
+The analyzer measures 128 logarithmic bands from 20 Hz to 20 kHz using stereo audio from the output device. Longer windows resolve bass while shorter windows catch fast changes in the mids and highs. The oscilloscope draws 512 stereo samples using a shared trigger so differences between channels remain visible. The pulse responds to measured attacks. The BPM estimate waits for several consistent readings and may disappear in irregular passages.
+
+Adjust the visualizer with environment variables when launching musicTUI.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `MUSICTUI_VIZ_SMOOTHING` | `18` | Motion smoothing (0–100). Lower = snappier/twitchier, higher = smoother/floatier. |
+| `MUSICTUI_VIZ_SMOOTHING` | `32` | Motion smoothing (0–100). Lower = snappier/twitchier, higher = smoother/floatier. |
 | `MUSICTUI_VIZ_GAIN` | `2.0` | Peak height. Higher = taller bars. |
 | `MUSICTUI_VIZ_DYNRANGE_DB` | `60` | Contrast. Higher = spikier (low floor); lower = fuller/more body. |
-| `MUSICTUI_VIZ_DELAY_MS` | `260` | Sync offset (ms) between the visuals and the audio you hear. **Increase** if the visualizer runs ahead of the beat; **decrease** if it lags behind. |
-| `MUSICTUI_VIZ_CAPS` | `1` | Peak-hold caps (the bright falling dots above the bars). Set to `0` to turn them off. |
+| `MUSICTUI_VIZ_DELAY_MS` | `0` | Sync offset (ms) between the visuals and the audio you hear. **Increase** if the visualizer runs ahead of the beat; **decrease** if it lags behind. |
 
 Example — a taller, snappier visualizer:
 
@@ -481,15 +590,13 @@ Example — a taller, snappier visualizer:
 MUSICTUI_VIZ_GAIN=2.5 MUSICTUI_VIZ_SMOOTHING=12 musicTUI
 ```
 
-> The defaults are tuned to match a desktop CAVA/Kurve setup. The sync offset compensates for your system's audio-output buffer; if the visuals and beat ever drift, `MUSICTUI_VIZ_DELAY_MS` is the knob to adjust.
-
-> **Heads up:** the visualizer isn't 100% accurate yet. Beat/tempo sync and the audio-output delay depend on your hardware and audio stack, so it may run slightly ahead of or behind the music on some systems. It's already quite close, and tuning will keep improving over time. In the meantime, the env vars above (especially `MUSICTUI_VIZ_DELAY_MS`) let you dial it in for your setup.
+The old 260 ms default compensated for decoder buffering. If you previously set an override, start again at zero. Bluetooth and audio device buffers can still delay what you hear. Increase the delay in small steps up to 2,000 ms if the display leads the sound.
 
 ---
 
 ## Settings
 
-Select **Settings** from the sidebar.
+Select **Settings** from the navigation tabs.
 
 | Setting | What It Does |
 |---------|-------------|
@@ -564,25 +671,40 @@ client_id = "your_client_id_here"
 
 ## Keyboard Shortcuts Reference
 
-### Global (Work Everywhere)
+### Common shortcuts
+
+Hold **Shift** for uppercase letters. While typing, letters go into the text field.
 
 | Key | Action |
 |-----|--------|
+| **.** | Show actions for the current selection |
+| **?** or **F1** | Keyboard help |
+| **F2** | Playlists |
+| **F3** or **Shift+Q** | Open or close the [queue](#the-queue) |
 | **Ctrl+C** | Quit |
-| **q** | Quit (except while typing in search) |
+| **q** | Quit outside text fields |
+| **P** or **Ctrl+P** | Open Plex |
+| **v** | Open or close the listening view |
+| **m** / **M** | Next or previous visualizer in listening view |
+| **1–9**, **0**, **b** | Jump to a numbered scene or Mariposa in listening view |
+| **f** | Hide or restore all text and artwork in listening view |
+| **[** / **]** | Delay or advance lyrics by 100 ms |
+| **{** / **}** | Delay or advance lyrics by about one line |
+| **Backslash** | Reset lyric timing |
 | **Ctrl+L** | Log in to Spotify / re-open setup wizard |
-| **Ctrl+U** | Install an available update (when prompted on the Home screen) |
-| **Tab** | Next panel |
-| **Shift+Tab** | Previous panel |
-| **/** | Quick search |
-| **Space** | Play / Pause |
+| **Ctrl+U** | Clear search or Plex input, or install an available update outside text fields |
+| **Tab** | Move focus forward |
+| **Shift+Tab** | Move focus back |
+| **/** | Filter Plex Music or open Spotify Search |
+| **Space** | Start queue, pause or resume |
 | **n** | Next track |
 | **p** | Previous track |
 | **+** / **=** | Volume up |
 | **-** | Volume down |
-| **s** | Toggle shuffle |
+| **s** | Shuffle upcoming songs once |
 | **r** | Cycle repeat mode |
 | **l** | Toggle inline lyrics |
+| **Ctrl+R** | Retry missing or untimed lyrics |
 
 ### Navigation
 
@@ -592,24 +714,27 @@ client_id = "your_client_id_here"
 | **k** / **Up** | Move up |
 | **Enter** | Select / Play |
 | **Esc** / **h** | Go back |
-| **Left** / **Right** | Switch panels |
+| **Left** / **Right** | Switch tabs or move between the list and the queue |
 
-### Playlist Management (Sidebar)
+### Playlist Management
 
 | Key | Action |
 |-----|--------|
-| **c** | Create playlist |
-| **e** | Edit playlist |
-| **d** | Delete playlist |
+| **t** | Switch between Plex and Spotify |
+| **f** | Refresh Plex playlists or songs |
+| **c** / **e** | Create or edit a Spotify playlist |
+| **d** | Remove a Spotify playlist from your library |
 
 ### Track Actions
 
 | Key | Action |
 |-----|--------|
 | **Enter** | Play track |
-| **a** | Add to playlist |
-| **d** | Remove from playlist |
-| **m** | Move to another playlist |
+| **a** / **N** | Add to the queue or play next |
+| **A** / **L** | Append all loaded tracks or replace the queue and play from here |
+| **S** | Save to a playlist on the same service |
+| **d** | Remove from a Spotify playlist |
+| **m** | Move to another Spotify playlist |
 
 ### Popups
 
@@ -753,7 +878,7 @@ For manual verification, use the checklist in
 musicTUI can import your YouTube Music playlists into your Spotify library
 as new playlists. Existing Spotify playlists are not touched.
 
-Open the **Import** screen from the left sidebar.
+Open the **Import** screen from the navigation tabs.
 
 ### One-time setup
 

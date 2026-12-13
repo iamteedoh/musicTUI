@@ -323,7 +323,7 @@ func (w ImportSetup) View(th theme.Theme, width, height int) string {
 	footer := w.footer(th)
 
 	content := title + "\n" +
-		lipgloss.NewStyle().Foreground(th.Border).Render(strings.Repeat("─", 64)) + "\n\n" +
+		"\n" +
 		body + "\n\n" +
 		dots + "\n" +
 		footer
@@ -333,8 +333,6 @@ func (w ImportSetup) View(th theme.Theme, width, height int) string {
 	}
 
 	boxed := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(th.Accent).
 		Padding(1, 2).
 		Width(70).
 		Render(content)

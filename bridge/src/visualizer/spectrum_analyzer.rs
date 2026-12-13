@@ -12,6 +12,12 @@ pub struct SpectrumAnalyzer {
     magnitudes: Vec<f32>,
 }
 
+impl Default for SpectrumAnalyzer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SpectrumAnalyzer {
     pub fn new() -> Self {
         Self {
@@ -72,8 +78,7 @@ impl Visualizer for SpectrumAnalyzer {
             .x_bounds([0.0, bins as f64])
             .y_bounds([0.0, 1.0])
             .paint(|ctx| {
-                for i in 0..bins {
-                    let mag = self.magnitudes[i];
+                for (i, &mag) in self.magnitudes.iter().enumerate() {
                     if mag > 0.01 { // Only draw if visible
                         let color = column_color(i as f32 / bins as f32);
                         // Draw a vertical bar using Line for sub-pixel precision

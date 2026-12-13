@@ -6,9 +6,17 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/iamteedoh/musicTUI/internal/model"
 	"github.com/iamteedoh/musicTUI/internal/theme"
 )
+
+type searchPage struct {
+	results       model.SearchResults
+	title         string
+	selected      int
+	total, offset uint32
+}
 
 type Search struct {
 	Query          string
@@ -20,9 +28,8 @@ type Search struct {
 	ResultsFocused bool
 
 	// Navigation history for drill-down (artist → albums → tracks)
-	history      []model.SearchResults
-	historyTitle []string
-	StatusTitle  string // current breadcrumb title (e.g., "Albums by Queen")
+	history     []searchPage
+	StatusTitle string // current breadcrumb title (e.g., "Albums by Queen")
 
 	// Pagination
 	Total  uint32 // total results available on server
@@ -53,6 +60,8 @@ func (s *Search) Backspace() {
 }
 
 func (s *Search) Clear() {
+	s.history = nil
+	s.StatusTitle = ""
 	s.Query = ""
 	s.CursorPos = 0
 	s.Results = nil
@@ -64,6 +73,8 @@ func (s *Search) Clear() {
 
 func (s *Search) Submit() bool {
 	if strings.TrimSpace(s.Query) != "" {
+		s.history = nil
+		s.StatusTitle = ""
 		s.Loading = true
 		s.Error = ""
 		s.SelectedResult = 0
@@ -113,11 +124,12 @@ func (s *Search) NextOffset() int {
 // PushResults saves current results to history stack before showing new results.
 func (s *Search) PushResults(newResults model.SearchResults, title string) {
 	if s.Results != nil {
-		s.history = append(s.history, *s.Results)
-		s.historyTitle = append(s.historyTitle, s.StatusTitle)
+		s.history = append(s.history, searchPage{*s.Results, s.StatusTitle, s.SelectedResult, s.Total, s.Offset})
 	}
 	s.StatusTitle = title
 	s.SetResults(newResults)
+	s.Total = uint32(s.TotalItems())
+	s.Offset = s.Total
 }
 
 // PopResults restores the previous results from the history stack.
@@ -127,11 +139,12 @@ func (s *Search) PopResults() bool {
 		return false
 	}
 	last := len(s.history) - 1
-	s.Results = &s.history[last]
-	s.StatusTitle = s.historyTitle[last]
+	page := s.history[last]
+	s.Results = &page.results
+	s.StatusTitle = page.title
+	s.SelectedResult = page.selected
+	s.Total, s.Offset = page.total, page.offset
 	s.history = s.history[:last]
-	s.historyTitle = s.historyTitle[:last]
-	s.SelectedResult = 0
 	s.ResultsFocused = true
 	return true
 }
@@ -161,10 +174,21 @@ func (s *Search) Down() {
 }
 
 func (s *Search) SelectedItem() (kind string, item interface{}) {
-	if s.Results == nil {
+	return s.itemAt(s.SelectedResult)
+}
+
+// TrackIndex converts the mixed result cursor to an index in the play queue.
+func (s Search) TrackIndex() int {
+	if s.Results != nil && (s.Results.PrimaryType == "artist" || s.Results.PrimaryType == "album") {
+		return s.SelectedResult - len(s.Results.Artists) - len(s.Results.Albums)
+	}
+	return s.SelectedResult
+}
+
+func (s Search) itemAt(idx int) (string, any) {
+	if s.Results == nil || idx < 0 {
 		return "", nil
 	}
-	idx := s.SelectedResult
 
 	// Order: Primary → Others
 	switch s.Results.PrimaryType {
@@ -228,13 +252,7 @@ func (s Search) View(th theme.Theme, width, height int) string {
 	searchIcon := lipgloss.NewStyle().Foreground(th.FgMuted).Render("  ")
 
 	if s.Query == "" && !s.ResultsFocused {
-		ms := time.Now().UnixMilli()
-		if (ms/530)%2 == 0 {
-			cursor := lipgloss.NewStyle().Foreground(th.Bg).Background(th.Fg).Render(" ")
-			inputContent = searchIcon + cursor
-		} else {
-			inputContent = searchIcon + lipgloss.NewStyle().Foreground(th.FgMuted).Italic(true).Render("Search tracks, artists, albums...")
-		}
+		inputContent = searchIcon + lipgloss.NewStyle().Foreground(th.FgMuted).Italic(true).Render("Search tracks, artists, albums…")
 	} else if s.ResultsFocused {
 		inputContent = searchIcon + lipgloss.NewStyle().Foreground(th.FgMuted).Render(s.Query)
 	} else {
@@ -258,373 +276,100 @@ func (s Search) View(th theme.Theme, width, height int) string {
 			lipgloss.NewStyle().Foreground(th.Fg).Render(remaining)
 	}
 
-	inputBox := lipgloss.NewStyle().
-		Width(width - 4).
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(inputBorderColor).
-		Render(inputContent)
-
+	inputBox := "\n " + lipgloss.NewStyle().Foreground(inputBorderColor).Bold(true).Render("› ") + ansi.Truncate(inputContent, width-4, "…") + "\n"
 	sections = append(sections, inputBox)
 
-	// ── Status ──
+	// Reserve one breadcrumb row and render only the visible results.
+	// The same cursor drives both the label here and the action on Enter.
+	dim := lipgloss.NewStyle().Foreground(th.FgDim)
+	accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
+	n := s.TotalItems()
+	label := "Results"
+	if s.StatusTitle != "" {
+		label = "← " + s.StatusTitle
+	}
 	if s.Loading {
-		sections = append(sections, " "+lipgloss.NewStyle().Foreground(th.Accent).Render("◌ ")+
-			lipgloss.NewStyle().Foreground(th.FgDim).Italic(true).Render(fmt.Sprintf("Searching for \"%s\"...", s.Query)))
-		return strings.Join(sections, "\n")
+		label = "Searching…"
 	}
 	if s.Error != "" {
-		sections = append(sections, " "+lipgloss.NewStyle().Foreground(th.Error).Render("✗ "+s.Error))
-		return strings.Join(sections, "\n")
+		label = s.Error
+		n = 0
 	}
-	if s.Results == nil {
-		sections = append(sections, " "+lipgloss.NewStyle().Foreground(th.FgMuted).Italic(true).Render("Type a query and press Enter"))
-		return strings.Join(sections, "\n")
-	}
-	if s.TotalItems() == 0 {
-		sections = append(sections, " "+lipgloss.NewStyle().Foreground(th.FgMuted).Render(fmt.Sprintf("No results for \"%s\"", s.Query)))
-		return strings.Join(sections, "\n")
-	}
-
-	// Show breadcrumb/title when in a drill-down (e.g. "Tracks from Album Name")
-	if s.StatusTitle != "" && len(s.history) > 0 {
-		breadcrumb := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Render(" ← " + s.StatusTitle)
-		sections = append(sections, breadcrumb)
-	}
-
-	// ── Result cards ──
-	cardWidth := width - 4
-	itemIdx := 0
-
-	// Order cards based on PrimaryType
-	renderTracks := func() {
-		if len(s.Results.Tracks) > 0 {
-			sections = append(sections, renderTrackCard(th, s.Results.Tracks, &itemIdx, s.SelectedResult, cardWidth))
+	if n == 0 {
+		if !s.Loading && s.Error == "" {
+			label = "Type a query and press Enter"
+			if s.Results != nil {
+				label = "No matches"
+			}
 		}
+		return inputBox + "\n " + dim.Render(ansi.Truncate(label, width-2, "…"))
 	}
-	renderArtists := func() {
-		if len(s.Results.Artists) > 0 {
-			sections = append(sections, renderArtistCard(th, s.Results.Artists, &itemIdx, s.SelectedResult, cardWidth))
+	count := fmt.Sprintf("%d / %d ", s.SelectedResult+1, n)
+	sections = append(sections, StatusBar(" "+accent.Render(ansi.Truncate(label, width-len(count)-3, "…")), dim.Render(count), width, th))
+	hints := height >= 8
+	rows := height - 4
+	if hints {
+		rows -= 2 // gap and shortcuts
+	}
+	rows = max(1, rows)
+	start := PageStart(s.SelectedResult, rows)
+	for i := start; i < min(n, start+rows); i++ {
+		kind, item := s.itemAt(i)
+		var name, detail string
+		switch t := item.(type) {
+		case model.Track:
+			name, detail = t.Name, t.ArtistNames()+"  ·  "+t.FormatDuration()
+		case model.Artist:
+			name = t.Name
+		case model.Album:
+			name = t.Name
+			var names []string
+			for _, artist := range t.Artists {
+				names = append(names, artist.Name)
+			}
+			detail = strings.Join(names, ", ")
+			if len(t.ReleaseDate) >= 4 {
+				detail += "  ·  " + t.ReleaseDate[:4]
+			}
+		case model.Playlist:
+			name, detail = t.Name, fmt.Sprintf("%s  ·  %d tracks", t.Owner, t.TrackCount)
 		}
-	}
-	renderAlbums := func() {
-		if len(s.Results.Albums) > 0 {
-			sections = append(sections, renderAlbumCard(th, s.Results.Albums, &itemIdx, s.SelectedResult, cardWidth))
+		prefix := "   "
+		style := lipgloss.NewStyle().Foreground(th.Fg)
+		if i == s.SelectedResult && s.ResultsFocused {
+			prefix = " › "
+			colors := th.Controls()
+			style = accent.Foreground(colors.RowFg).Background(colors.RowBg)
 		}
-	}
-
-	switch s.Results.PrimaryType {
-	case "artist":
-		renderArtists()
-		renderAlbums()
-		renderTracks()
-	case "album":
-		renderAlbums()
-		renderArtists()
-		renderTracks()
-	default: // track
-		renderTracks()
-		renderArtists()
-		renderAlbums()
-	}
-
-	if len(s.Results.Playlists) > 0 {
-		sections = append(sections, renderPlaylistCard(th, s.Results.Playlists, &itemIdx, s.SelectedResult, cardWidth))
-	}
-
-	// ── Inline key hints. Two hint sets: one when focused on the input
-	// (Tab to reach results), another when the results list is focused.
-	if s.ResultsFocused {
-		hints := []Hint{
-			{"j/k · ↑↓", "move"},
-			{"Enter", "play / drill in"},
-			{"a", "add to playlist"},
-			{"Tab", "back to input"},
-			{"Esc", "back"},
+		kindW := 9
+		if width < 28 {
+			kindW = 3
+			kind = kind[:1]
 		}
-		sections = append(sections, " "+RenderHints(th, hints))
-	} else {
-		sections = append(sections, " "+RenderHints(th, []Hint{
-			{"Type", "query"},
-			{"Enter", "search"},
-			{"Tab", "focus results"},
-		}))
+		detailW := 0
+		if width >= 44 && detail != "" {
+			detailW = width * 39 / 100
+		}
+		nameW := width - kindW - 4 - detailW
+		row := prefix + fmt.Sprintf("%-*s", kindW, kind) + lipgloss.PlaceHorizontal(nameW, lipgloss.Left, ansi.Truncate(name, nameW-1, "…"))
+		if detailW > 0 {
+			row += lipgloss.PlaceHorizontal(detailW, lipgloss.Right, ansi.Truncate(detail, detailW, "…"))
+		}
+		sections = append(sections, style.Render(row+" "))
 	}
-
+	if hints {
+		for len(sections) < height-3 {
+			sections = append(sections, "")
+		}
+		var hint string
+		if !s.ResultsFocused {
+			hint = ShortcutStrip(th, width-2, []Hint{{"Enter", "search"}, {"Tab", "results"}})
+		} else if kind, _ := s.SelectedItem(); kind == "track" {
+			hint = TrackHints(th, width)
+		} else {
+			hint = ShortcutStrip(th, width-2, []Hint{{"Enter", "open"}, {"Tab", "search"}, {"Esc", "back"}})
+		}
+		sections = append(sections, " "+hint)
+	}
 	return strings.Join(sections, "\n")
-}
-
-func renderTrackCard(th theme.Theme, tracks []model.Track, itemIdx *int, selected int, cardWidth int) string {
-	innerWidth := cardWidth - 2
-
-	// Column widths
-	titleW := innerWidth * 45 / 100
-	artistW := innerWidth * 38 / 100
-	timeW := innerWidth - titleW - artistW
-
-	// Header
-	titleStr := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Render("  Tracks")
-	countStr := lipgloss.NewStyle().Foreground(th.FgMuted).Render(fmt.Sprintf("%d results ", len(tracks)))
-	headerGap := innerWidth - lipgloss.Width(titleStr) - lipgloss.Width(countStr)
-	if headerGap < 1 {
-		headerGap = 1
-	}
-	header := titleStr + strings.Repeat(" ", headerGap) + countStr
-
-	// Column headers
-	colHeader := lipgloss.NewStyle().Foreground(th.FgMuted).Bold(true)
-	colLine := " " +
-		colHeader.Width(titleW).Render("TITLE") +
-		colHeader.Width(artistW).Render("ARTIST") +
-		colHeader.Width(timeW).Render("TIME")
-	divider := " " + lipgloss.NewStyle().Foreground(th.Border).Render(strings.Repeat("─", innerWidth-2))
-
-	// Rows
-	var rows []string
-	for _, t := range tracks {
-		isSelected := *itemIdx == selected
-
-		name := truncate(t.Name, titleW-2)
-		artist := truncate(t.ArtistNames(), artistW-2)
-		dur := t.FormatDuration()
-
-		if isSelected {
-			indicator := lipgloss.NewStyle().Foreground(th.Accent).Render("▸")
-			nameStr := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Width(titleW).Render(name)
-			artistStr := lipgloss.NewStyle().Foreground(th.AccentDim).Width(artistW).Render(artist)
-			durStr := lipgloss.NewStyle().Foreground(th.Accent).Width(timeW).Render(dur)
-			row := lipgloss.NewStyle().
-				Width(innerWidth).
-				Background(th.SurfaceBright).
-				Render(indicator + nameStr + artistStr + durStr)
-			rows = append(rows, row)
-		} else {
-			nameStr := lipgloss.NewStyle().Foreground(th.Fg).Width(titleW).Render(name)
-			artistStr := lipgloss.NewStyle().Foreground(th.FgDim).Width(artistW).Render(artist)
-			durStr := lipgloss.NewStyle().Foreground(th.FgMuted).Width(timeW).Render(dur)
-			rows = append(rows, " "+nameStr+artistStr+durStr)
-		}
-		*itemIdx++
-	}
-
-	content := strings.Join(rows, "\n")
-
-	return lipgloss.NewStyle().
-		Width(cardWidth).
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(th.Border).
-		PaddingLeft(1).PaddingRight(1).
-		Render(header + "\n" + colLine + "\n" + divider + "\n" + content)
-}
-
-func renderAlbumCard(th theme.Theme, albums []model.Album, itemIdx *int, selected int, cardWidth int) string {
-	innerWidth := cardWidth - 2
-
-	albumW := innerWidth * 55 / 100
-	artistW := innerWidth * 30 / 100
-	yearW := innerWidth - albumW - artistW
-
-	titleStr := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Render("  Albums")
-	countStr := lipgloss.NewStyle().Foreground(th.FgMuted).Render(fmt.Sprintf("%d results ", len(albums)))
-	headerGap := innerWidth - lipgloss.Width(titleStr) - lipgloss.Width(countStr)
-	if headerGap < 1 {
-		headerGap = 1
-	}
-	header := titleStr + strings.Repeat(" ", headerGap) + countStr
-
-	colHeader := lipgloss.NewStyle().Foreground(th.FgMuted).Bold(true)
-	colLine := " " +
-		colHeader.Width(albumW).Render("ALBUM") +
-		colHeader.Width(artistW).Render("ARTIST") +
-		colHeader.Width(yearW).Render("YEAR")
-	divider := " " + lipgloss.NewStyle().Foreground(th.Border).Render(strings.Repeat("─", innerWidth-2))
-
-	var rows []string
-	for _, a := range albums {
-		isSelected := *itemIdx == selected
-		name := truncate(a.Name, albumW-2)
-		artists := ""
-		for i, art := range a.Artists {
-			if i > 0 {
-				artists += ", "
-			}
-			artists += art.Name
-		}
-		artists = truncate(artists, artistW-2)
-		year := ""
-		if len(a.ReleaseDate) >= 4 {
-			year = a.ReleaseDate[:4]
-		}
-
-		if isSelected {
-			indicator := lipgloss.NewStyle().Foreground(th.Accent).Render("▸")
-			nameStr := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Width(albumW).Render(name)
-			artistStr := lipgloss.NewStyle().Foreground(th.AccentDim).Width(artistW).Render(artists)
-			yearStr := lipgloss.NewStyle().Foreground(th.Accent).Width(yearW).Render(year)
-			row := lipgloss.NewStyle().Width(innerWidth).Background(th.SurfaceBright).
-				Render(indicator + nameStr + artistStr + yearStr)
-			rows = append(rows, row)
-		} else {
-			nameStr := lipgloss.NewStyle().Foreground(th.Fg).Width(albumW).Render(name)
-			artistStr := lipgloss.NewStyle().Foreground(th.FgDim).Width(artistW).Render(artists)
-			yearStr := lipgloss.NewStyle().Foreground(th.FgMuted).Width(yearW).Render(year)
-			rows = append(rows, " "+nameStr+artistStr+yearStr)
-		}
-		*itemIdx++
-	}
-
-	content := strings.Join(rows, "\n")
-	return lipgloss.NewStyle().Width(cardWidth).
-		Border(lipgloss.RoundedBorder()).BorderForeground(th.Border).
-		PaddingLeft(1).PaddingRight(1).
-		Render(header + "\n" + colLine + "\n" + divider + "\n" + content)
-}
-
-func renderArtistCard(th theme.Theme, artists []model.Artist, itemIdx *int, selected int, cardWidth int) string {
-	innerWidth := cardWidth - 2
-
-	titleStr := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Render("  Artists")
-	countStr := lipgloss.NewStyle().Foreground(th.FgMuted).Render(fmt.Sprintf("%d results ", len(artists)))
-	headerGap := innerWidth - lipgloss.Width(titleStr) - lipgloss.Width(countStr)
-	if headerGap < 1 {
-		headerGap = 1
-	}
-	header := titleStr + strings.Repeat(" ", headerGap) + countStr
-
-	colHeader := lipgloss.NewStyle().Foreground(th.FgMuted).Bold(true)
-	colLine := " " + colHeader.Width(innerWidth-2).Render("ARTIST")
-	divider := " " + lipgloss.NewStyle().Foreground(th.Border).Render(strings.Repeat("─", innerWidth-2))
-
-	var rows []string
-	for _, a := range artists {
-		isSelected := *itemIdx == selected
-		name := truncate(a.Name, innerWidth-4)
-
-		if isSelected {
-			indicator := lipgloss.NewStyle().Foreground(th.Accent).Render("▸")
-			nameStr := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Width(innerWidth - 1).Render(name)
-			row := lipgloss.NewStyle().Width(innerWidth).Background(th.SurfaceBright).
-				Render(indicator + nameStr)
-			rows = append(rows, row)
-		} else {
-			nameStr := lipgloss.NewStyle().Foreground(th.Fg).Width(innerWidth - 2).Render(name)
-			rows = append(rows, " "+nameStr)
-		}
-		*itemIdx++
-	}
-
-	content := strings.Join(rows, "\n")
-	return lipgloss.NewStyle().Width(cardWidth).
-		Border(lipgloss.RoundedBorder()).BorderForeground(th.Border).
-		PaddingLeft(1).PaddingRight(1).
-		Render(header + "\n" + colLine + "\n" + divider + "\n" + content)
-}
-
-func renderPlaylistCard(th theme.Theme, playlists []model.Playlist, itemIdx *int, selected int, cardWidth int) string {
-	innerWidth := cardWidth - 2
-
-	nameW := innerWidth * 55 / 100
-	ownerW := innerWidth * 25 / 100
-	countW := innerWidth - nameW - ownerW
-
-	titleStr := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Render(" 󰲸 Playlists")
-	countStr := lipgloss.NewStyle().Foreground(th.FgMuted).Render(fmt.Sprintf("%d results ", len(playlists)))
-	headerGap := innerWidth - lipgloss.Width(titleStr) - lipgloss.Width(countStr)
-	if headerGap < 1 {
-		headerGap = 1
-	}
-	header := titleStr + strings.Repeat(" ", headerGap) + countStr
-
-	colHeader := lipgloss.NewStyle().Foreground(th.FgMuted).Bold(true)
-	colLine := " " +
-		colHeader.Width(nameW).Render("NAME") +
-		colHeader.Width(ownerW).Render("OWNER") +
-		colHeader.Width(countW).Render("TRACKS")
-	divider := " " + lipgloss.NewStyle().Foreground(th.Border).Render(strings.Repeat("─", innerWidth-2))
-
-	var rows []string
-	for _, p := range playlists {
-		isSelected := *itemIdx == selected
-		name := truncate(p.Name, nameW-2)
-		owner := truncate(p.Owner, ownerW-2)
-		tracks := fmt.Sprintf("%d", p.TrackCount)
-
-		if isSelected {
-			indicator := lipgloss.NewStyle().Foreground(th.Accent).Render("▸")
-			nameStr := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Width(nameW).Render(name)
-			ownerStr := lipgloss.NewStyle().Foreground(th.AccentDim).Width(ownerW).Render(owner)
-			countStr := lipgloss.NewStyle().Foreground(th.Accent).Width(countW).Render(tracks)
-			row := lipgloss.NewStyle().Width(innerWidth).Background(th.SurfaceBright).
-				Render(indicator + nameStr + ownerStr + countStr)
-			rows = append(rows, row)
-		} else {
-			nameStr := lipgloss.NewStyle().Foreground(th.Fg).Width(nameW).Render(name)
-			ownerStr := lipgloss.NewStyle().Foreground(th.FgDim).Width(ownerW).Render(owner)
-			countStr := lipgloss.NewStyle().Foreground(th.FgMuted).Width(countW).Render(tracks)
-			rows = append(rows, " "+nameStr+ownerStr+countStr)
-		}
-		*itemIdx++
-	}
-
-	content := strings.Join(rows, "\n")
-	return lipgloss.NewStyle().Width(cardWidth).
-		Border(lipgloss.RoundedBorder()).BorderForeground(th.Border).
-		PaddingLeft(1).PaddingRight(1).
-		Render(header + "\n" + colLine + "\n" + divider + "\n" + content)
-}
-
-func renderResultCard[T any](th theme.Theme, title string, items []T, itemIdx *int, selected int, cardWidth int, format func(T) (string, string)) string {
-	innerWidth := cardWidth - 2 // padding only (borders are added outside Width)
-
-	// Card header: icon+title on left, count on right
-	titleStr := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Render(" " + title)
-	countStr := lipgloss.NewStyle().Foreground(th.FgMuted).Render(fmt.Sprintf("%d results ", len(items)))
-
-	// Build rows
-	var rows []string
-	for _, item := range items {
-		primary, secondary := format(item)
-		isSelected := *itemIdx == selected
-
-		if isSelected {
-			indicator := lipgloss.NewStyle().Foreground(th.Accent).Render("▸ ")
-			name := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).
-				Render(truncate(primary, innerWidth/2))
-			detail := ""
-			if secondary != "" {
-				detail = "  " + lipgloss.NewStyle().Foreground(th.AccentDim).
-					Render(truncate(secondary, innerWidth/3))
-			}
-			row := lipgloss.NewStyle().
-				Width(innerWidth).
-				Background(th.SurfaceBright).
-				Render(indicator + name + detail)
-			rows = append(rows, row)
-		} else {
-			name := lipgloss.NewStyle().Foreground(th.Fg).
-				Render(truncate(primary, innerWidth/2))
-			detail := ""
-			if secondary != "" {
-				detail = "  " + lipgloss.NewStyle().Foreground(th.FgMuted).
-					Render(truncate(secondary, innerWidth/3))
-			}
-			rows = append(rows, "  "+name+detail)
-		}
-		*itemIdx++
-	}
-
-	content := strings.Join(rows, "\n")
-
-	// Header line with title and count
-	headerGap := innerWidth - lipgloss.Width(titleStr) - lipgloss.Width(countStr)
-	if headerGap < 1 {
-		headerGap = 1
-	}
-	header := titleStr + strings.Repeat(" ", headerGap) + countStr
-
-	return lipgloss.NewStyle().
-		Width(cardWidth).
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(th.Border).
-		PaddingLeft(1).PaddingRight(1).
-		Render(header + "\n" + content)
 }

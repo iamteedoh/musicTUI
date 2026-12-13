@@ -1,85 +1,264 @@
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::Arc;
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// ## Author: iamteedoh
+// ## Name of Program: musicTUI audio output
+// ## Date Created: 2026-12-12
+// ## Description: Tap stereo frames as the output device consumes them.
 
-use librespot::playback::audio_backend::{Sink, SinkResult};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use librespot::playback::audio_backend::{Sink, SinkError, SinkResult};
 use librespot::playback::convert::Converter;
 use librespot::playback::decoder::AudioPacket;
-use ringbuf::traits::Producer;
-use ringbuf::HeapProd;
-use tracing::{debug, info};
+use ringbuf::{traits::*, HeapCons, HeapProd, HeapRb};
+use rodio::{OutputStream, OutputStreamBuilder, Source};
+
+use crate::{fft, SpectrumData};
+
+pub type Frame = [f32; 2];
+pub const RATE: u32 = 44100;
+
+#[derive(Default)]
+pub struct Clock {
+    pub paused: AtomicBool,
+    pub frames: AtomicU64,
+    pub volume: AtomicU32,
+    pub fade_frames: u64,
+    // The outgoing deck follows the incoming frame counter, so a paused
+    // or buffering decoder cannot burn through the transition in silence.
+    pub successor: std::sync::OnceLock<Arc<Clock>>,
+}
+
+fn envelope(frame: u64, length: u64) -> (f32, f32) {
+    if frame >= length {
+        return (0., 1.);
+    }
+    let theta = frame as f32 / length as f32 * std::f32::consts::FRAC_PI_2;
+    (theta.cos(), theta.sin())
+}
+
+// Both decoders can be hundreds of milliseconds ahead of the speakers.
+// Only the device callback knows which frames have actually been requested.
+// Never block, allocate or perform network I/O on this thread.
+struct Monitor {
+    eq: crate::equalizer::Equalizer,
+    pcm: HeapCons<Frame>,
+    analysis: HeapProd<Frame>,
+    clock: Arc<Clock>,
+    right: Option<f32>,
+}
+
+impl Iterator for Monitor {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        if let Some(r) = self.right.take() {
+            return Some(r);
+        }
+        let mut mix = 1.;
+        let master = if let Some(next) = self.clock.successor.get() {
+            mix = envelope(next.frames.load(Relaxed), next.fade_frames).0;
+            if mix == 0. || next.successor.get().is_some() {
+                return None;
+            }
+            next.as_ref()
+        } else {
+            if self.clock.fade_frames != 0 {
+                mix = envelope(self.clock.frames.load(Relaxed), self.clock.fade_frames).1;
+            }
+            self.clock.as_ref()
+        };
+        let frame = if master.paused.load(Relaxed) {
+            [0.; 2]
+        } else if let Some(pair) = self.pcm.try_pop() {
+            self.clock.frames.fetch_add(1, Relaxed);
+            pair
+        } else if self.pcm.write_is_held() {
+            [0.; 2]
+        } else {
+            return None;
+        };
+        let frame = self.eq.process(frame);
+        let _ = self.analysis.try_push(frame);
+        let gain = master.volume.load(Relaxed) as f32 / 100. * mix;
+        self.right = Some(frame[1] * gain);
+        Some(frame[0] * gain)
+    }
+}
+
+impl Source for Monitor {
+    fn channels(&self) -> u16 {
+        2
+    }
+    fn sample_rate(&self) -> u32 {
+        RATE
+    }
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
+pub fn output(
+    spectrum: Arc<RwLock<SpectrumData>>,
+    clock: Arc<Clock>,
+    capacity: usize,
+) -> SinkResult<(OutputStream, HeapProd<Frame>)> {
+    let mut stream = OutputStreamBuilder::open_default_stream()
+        .map_err(|e| SinkError::ConnectionRefused(e.to_string()))?;
+    stream.log_on_drop(false);
+    let tx = attach(&stream, spectrum, clock, capacity);
+    Ok((stream, tx))
+}
+
+pub fn attach(
+    stream: &OutputStream,
+    spectrum: Arc<RwLock<SpectrumData>>,
+    clock: Arc<Clock>,
+    capacity: usize,
+) -> HeapProd<Frame> {
+    let (tx, pcm) = HeapRb::new(capacity).split();
+    let (analysis, rx) = HeapRb::new(16384).split();
+    fft::spawn_fft_thread(rx, spectrum);
+    stream.mixer().add(Monitor {
+        eq: Default::default(),
+        pcm,
+        analysis,
+        clock,
+        right: None,
+    });
+    tx
+}
 
 pub struct AnalyzerSink {
-    inner: Box<dyn Sink>,
-    producer: HeapProd<f32>,
-    left_energy: Arc<AtomicU32>,
-    right_energy: Arc<AtomicU32>,
-    write_count: Arc<AtomicUsize>,
+    spectrum: Arc<RwLock<SpectrumData>>,
+    device: Option<(OutputStream, HeapProd<Frame>)>,
 }
 
 impl AnalyzerSink {
-    pub fn new(
-        inner: Box<dyn Sink>,
-        producer: HeapProd<f32>,
-        left_energy: Arc<AtomicU32>,
-        right_energy: Arc<AtomicU32>,
-    ) -> Self {
-        info!("AnalyzerSink created");
+    pub fn new(spectrum: Arc<RwLock<SpectrumData>>) -> Self {
         Self {
-            inner,
-            producer,
-            left_energy,
-            right_energy,
-            write_count: Arc::new(AtomicUsize::new(0)),
+            spectrum,
+            device: None,
         }
     }
 }
 
 impl Sink for AnalyzerSink {
     fn start(&mut self) -> SinkResult<()> {
-        self.inner.start()
+        if self.device.is_none() {
+            let clock = Arc::new(Clock::default());
+            clock.volume.store(100, Relaxed); // librespot already applied the mixer
+            self.device = Some(output(self.spectrum.clone(), clock, 4096)?);
+        }
+        Ok(())
     }
 
     fn stop(&mut self) -> SinkResult<()> {
-        self.inner.stop()
+        if let Some((_, tx)) = &self.device {
+            let until = Instant::now() + Duration::from_millis(200);
+            while !tx.is_empty() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        Ok(())
     }
 
     fn write(&mut self, packet: AudioPacket, converter: &mut Converter) -> SinkResult<()> {
-        let count = self.write_count.fetch_add(1, Ordering::Relaxed);
-        if count == 0 {
-            info!("AnalyzerSink::write first call, packet variant: {}", match &packet {
-                AudioPacket::Samples(s) => format!("Samples(len={})", s.len()),
-                _ => "Raw".to_string(),
-            });
-        } else if count % 1000 == 0 {
-            debug!("AnalyzerSink::write call #{}", count);
-        }
-        if let AudioPacket::Samples(ref samples) = packet {
-            // Compute real L/R RMS energy from stereo samples
-            let frame_count = samples.len() / 2;
-            if frame_count > 0 {
-                let mut left_sum = 0.0f64;
-                let mut right_sum = 0.0f64;
-                for chunk in samples.chunks_exact(2) {
-                    left_sum += chunk[0] * chunk[0];
-                    right_sum += chunk[1] * chunk[1];
+        let samples = packet
+            .samples()
+            .map_err(|e| SinkError::OnWrite(e.to_string()))?;
+        let pcm = converter.f64_to_f32(samples);
+        let (_, tx) = self
+            .device
+            .as_mut()
+            .ok_or_else(|| SinkError::NotConnected("Audio device closed".into()))?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let (mut frames, _) = pcm.as_chunks::<2>();
+        while !frames.is_empty() {
+            frames = &frames[tx.push_slice(frames)..];
+            if !frames.is_empty() {
+                if Instant::now() > deadline {
+                    return Err(SinkError::OnWrite("Audio device stalled".into()));
                 }
-                let left_rms = (left_sum / frame_count as f64).sqrt() as f32;
-                let right_rms = (right_sum / frame_count as f64).sqrt() as f32;
-                self.left_energy.store(left_rms.to_bits(), Ordering::Relaxed);
-                self.right_energy.store(right_rms.to_bits(), Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(2));
             }
-
-            // Downmix interleaved f64 stereo to mono f32 for FFT
-            let mono: Vec<f32> = samples
-                .chunks_exact(2)
-                .map(|lr| ((lr[0] + lr[1]) * 0.5) as f32)
-                .collect();
-
-            // Push to ring buffer; overflow is silently dropped (best-effort)
-            self.producer.push_slice(&mono);
         }
-
-        // Always forward the original packet to the real audio backend
-        self.inner.write(packet, converter)
+        Ok(())
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn analysis_and_clock_follow_output_not_decoder_or_pause() {
+        let (mut tx, pcm) = HeapRb::new(4).split();
+        let (analysis, mut rx) = HeapRb::new(4).split();
+        let clock = Arc::new(Clock::default());
+        clock.volume.store(50, Relaxed);
+        let mut src = Monitor {
+            eq: Default::default(),
+            pcm,
+            analysis,
+            clock: clock.clone(),
+            right: None,
+        };
+        tx.try_push([0.5, -0.5]).unwrap();
+        assert!(rx.is_empty());
+        clock.paused.store(true, Relaxed);
+        assert_eq!((src.next(), src.next()), (Some(0.), Some(0.)));
+        assert_eq!(rx.try_pop(), Some([0., 0.]));
+        assert_eq!(clock.frames.load(Relaxed), 0);
+        clock.paused.store(false, Relaxed);
+        assert_eq!((src.next(), src.next()), (Some(0.25), Some(-0.25)));
+        assert_eq!(rx.try_pop(), Some([0.5, -0.5]));
+        assert_eq!(clock.frames.load(Relaxed), 1);
+        drop(tx);
+        assert_eq!(src.next(), None);
+    }
+}
+
+#[test]
+fn equal_power_overlap() {
+    assert_eq!(envelope(0, 44100), (1., 0.));
+    assert_eq!(envelope(44100, 44100), (0., 1.));
+    for i in 1..44100 {
+        let (a, b) = envelope(i, 44100);
+        assert!(a > 0. && b > 0. && (a * a + b * b - 1.).abs() < 0.00001);
+    }
+}
+
+#[test]
+fn outgoing_deck_uses_incoming_frames_and_pause() {
+    let (mut tx, pcm) = HeapRb::new(8).split();
+    let (analysis, _rx) = HeapRb::new(8).split();
+    let clock = Arc::new(Clock::default());
+    let next = Arc::new(Clock {
+        fade_frames: 100,
+        ..Default::default()
+    });
+    next.volume.store(100, Relaxed);
+    assert!(clock.successor.set(next.clone()).is_ok());
+    let mut src = Monitor {
+        eq: Default::default(),
+        pcm,
+        analysis,
+        clock: clock.clone(),
+        right: None,
+    };
+    tx.push_slice(&[[0.5, 0.5]; 8]);
+    assert_eq!((src.next(), src.next()), (Some(0.5), Some(0.5)));
+    next.frames.store(50, Relaxed);
+    next.paused.store(true, Relaxed);
+    assert_eq!((src.next(), src.next()), (Some(0.), Some(0.)));
+    assert_eq!(clock.frames.load(Relaxed), 1);
+    next.paused.store(false, Relaxed);
+    assert!((src.next().unwrap() - 0.5_f32.sqrt() * 0.5).abs() < 0.0001);
+    let _ = src.next();
+    next.frames.store(100, Relaxed);
+    assert_eq!(src.next(), None);
 }

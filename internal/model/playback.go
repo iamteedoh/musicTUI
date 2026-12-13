@@ -13,9 +13,9 @@ const (
 func (r RepeatMode) String() string {
 	switch r {
 	case RepeatContext:
-		return "Context"
+		return "All"
 	case RepeatTrack:
-		return "Track"
+		return "One"
 	default:
 		return "Off"
 	}

@@ -29,6 +29,8 @@ const (
 	ActionConsolidateDuplicates
 	ActionDeleteEmptyPlaylists
 	ActionRestorePlaylists
+	ActionReplaceQueue
+	ActionSavePlex
 )
 
 type Modal struct {
@@ -135,6 +137,9 @@ func (m *Modal) Backspace() {
 }
 
 func (m *Modal) TabField() {
+	if m.Input2Label == "" {
+		return
+	}
 	if m.FocusField == 0 {
 		m.FocusField = 1
 	} else {
@@ -309,7 +314,11 @@ func (m Modal) viewInput(th theme.Theme, width int) string {
 	}
 
 	hint := lipgloss.NewStyle().Foreground(th.FgMuted).Italic(true)
-	b.WriteString(hint.Render("Enter:submit  Tab:switch  Esc:cancel"))
+	if m.Input2Label == "" {
+		b.WriteString(hint.Render("Enter  Save    Esc  Cancel"))
+	} else {
+		b.WriteString(hint.Render("Enter  Save   Tab  Switch   Esc  Cancel"))
+	}
 
 	return b.String()
 }
@@ -369,10 +378,7 @@ func (m Modal) viewPicker(th theme.Theme, width, maxRows int) string {
 	if visibleRows > len(m.PickerItems) {
 		visibleRows = len(m.PickerItems)
 	}
-	startIdx := 0
-	if m.PickerSelected >= visibleRows {
-		startIdx = m.PickerSelected - visibleRows + 1
-	}
+	startIdx := PageStart(m.PickerSelected, visibleRows)
 	endIdx := startIdx + visibleRows
 	if endIdx > len(m.PickerItems) {
 		endIdx = len(m.PickerItems)
@@ -392,6 +398,8 @@ func (m Modal) viewPicker(th theme.Theme, width, maxRows int) string {
 	}
 
 	if len(m.PickerItems) > visibleRows {
+		// Keep the centered picker in place on a short final page.
+		b.WriteString(strings.Repeat("\n", visibleRows-(endIdx-startIdx)))
 		pos := fmt.Sprintf("%d / %d", m.PickerSelected+1, len(m.PickerItems))
 		b.WriteString(lipgloss.NewStyle().Foreground(th.FgMuted).Italic(true).Render(pos) + "\n")
 	}

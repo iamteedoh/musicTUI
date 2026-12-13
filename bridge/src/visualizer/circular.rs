@@ -13,6 +13,12 @@ pub struct Circular {
     rotation: f64,
 }
 
+impl Default for Circular {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Circular {
     pub fn new() -> Self {
         Self {

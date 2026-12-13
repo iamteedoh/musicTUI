@@ -4,20 +4,22 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
+
+// PageStart keeps rows stationary while the highlight travels through a
+// screenful. Derive the page from the cursor so resizing and restoring a
+// selection do not need a separate scroll position.
+func PageStart(selected, rows int) int {
+	rows = max(1, rows)
+	return max(0, selected) / rows * rows
+}
 
 func truncate(s string, maxLen int) string {
 	if maxLen <= 0 {
 		return ""
 	}
-	runes := []rune(s)
-	if len(runes) <= maxLen {
-		return s
-	}
-	if maxLen <= 3 {
-		return string(runes[:maxLen])
-	}
-	return string(runes[:maxLen-1]) + "…"
+	return ansi.Truncate(s, maxLen, "…")
 }
 
 func centerLn(text string, width int) string {

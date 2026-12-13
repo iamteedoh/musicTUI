@@ -38,6 +38,12 @@ pub struct Particles {
     band_spawn_acc: [f64; NUM_FREQ_BANDS],
 }
 
+impl Default for Particles {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Particles {
     pub fn new() -> Self {
         Self {
@@ -73,7 +79,7 @@ impl Visualizer for Particles {
         let attack = (dt * 55.0).min(1.0) as f32;
         let release = (dt * 15.0).min(1.0) as f32;
 
-        for band in 0..NUM_FREQ_BANDS {
+        for (band, level) in self.band_levels.iter_mut().enumerate() {
             let start = band * num_bins / NUM_FREQ_BANDS;
             let end = ((band + 1) * num_bins / NUM_FREQ_BANDS).min(num_bins);
             let target = if end > start {
@@ -81,8 +87,8 @@ impl Visualizer for Particles {
             } else {
                 0.0
             };
-            let rate = if target > self.band_levels[band] { attack } else { release };
-            self.band_levels[band] += (target - self.band_levels[band]) * rate;
+            let rate = if target > *level { attack } else { release };
+            *level += (target - *level) * rate;
         }
 
         // Spawn particles per frequency band

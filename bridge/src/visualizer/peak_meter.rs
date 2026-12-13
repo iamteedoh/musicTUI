@@ -39,6 +39,12 @@ pub struct PeakMeter {
     bands: [f32; NUM_BANDS],
 }
 
+impl Default for PeakMeter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PeakMeter {
     pub fn new() -> Self {
         Self {

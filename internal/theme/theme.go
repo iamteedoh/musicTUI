@@ -25,6 +25,7 @@ const (
 )
 
 type Theme struct {
+	controls      *ControlColors
 	Name          string
 	Tier          Tier
 	BaseBg        lipgloss.Color // Darkest background — outer frame and panel gaps
@@ -48,6 +49,59 @@ type Theme struct {
 	ProgressBg    lipgloss.Color
 }
 
+// ControlColors separates the quiet fills behind shortcuts and song rows
+// from the stronger surfaces used for tabs and dialogs.
+type ControlColors struct {
+	KeyBg, KeyFg, Label              lipgloss.Color
+	RowBg, RowFg, RowDetail, RowMark lipgloss.Color
+}
+
+// ForTerminal computes these colors once when the terminal or theme changes.
+func ForTerminal(name, termBg string) Theme {
+	t := Resolve(name, termBg)
+	c := t.controlColors(termBg)
+	t.controls = &c
+	return t
+}
+
+func (t Theme) Controls() ControlColors {
+	if t.controls != nil {
+		return *t.controls
+	}
+	return t.controlColors("")
+}
+
+func (t Theme) controlColors(termBg string) ControlColors {
+	bg, err := colorful.Hex(termBg)
+	if err != nil {
+		// With no terminal probe, use a quiet backdrop from the palette.
+		base := t.Bg
+		if t.Tier == TierDark {
+			base = t.SidebarBg
+		}
+		bg, _ = colorful.Hex(string(base))
+	}
+	fg, _ := colorful.Hex(string(t.Fg))
+	dim, _ := colorful.Hex(string(t.FgDim))
+	accent, _ := colorful.Hex(string(t.Accent))
+	ink := accent.BlendRgb(fg, .24)
+	// Mix in sRGB like a translucent overlay. Keep the marker and title
+	// legible independently of the subtle difference between the two fills.
+	fill := func(amount float64) colorful.Color {
+		c, _ := colorful.Hex(bg.BlendRgb(ink, amount).Hex())
+		return c
+	}
+	key, row := fill(.095), fill(.135)
+	text := func(c, surface colorful.Color) lipgloss.Color {
+		return lipgloss.Color(raiseContrast(c, surface, fgFloor).Hex())
+	}
+	return ControlColors{
+		KeyBg: lipgloss.Color(key.Hex()), KeyFg: text(ink, key), Label: text(dim, bg),
+		RowBg: lipgloss.Color(row.Hex()), RowFg: text(fg, row),
+		RowDetail: text(dim.BlendRgb(fg, .38), row), RowMark: text(ink, row),
+	}
+}
+
 // ── Dark tier ──────────────────────────────────────────────────────────────
 
 func Nord() Theme {
@@ -58,7 +112,7 @@ func Nord() Theme {
 		Bg:            lipgloss.Color("#2E3440"),
 		Fg:            lipgloss.Color("#D8DEE9"),
 		FgDim:         lipgloss.Color("#B2B2BE"),
-		FgMuted:       lipgloss.Color("#4C566A"),
+		FgMuted:       lipgloss.Color("#8294AC"),
 		Surface:       lipgloss.Color("#2E3440"),
 		SurfaceBright: lipgloss.Color("#3B4252"),
 		Accent:        lipgloss.Color("#88C0D0"),
@@ -69,8 +123,8 @@ func Nord() Theme {
 		SidebarBg:     lipgloss.Color("#0C0E13"),
 		SidebarSel:    lipgloss.Color("#2E3440"),
 		NowPlayingBg:  lipgloss.Color("#2E3440"),
-		Border:        lipgloss.Color("#88C0D0"),
-		BorderFocused: lipgloss.Color("#ECEFF4"),
+		Border:        lipgloss.Color("#49576E"),
+		BorderFocused: lipgloss.Color("#8BDACA"),
 		ProgressBar:   lipgloss.Color("#88C0D0"),
 		ProgressBg:    lipgloss.Color("#2E3440"),
 	}

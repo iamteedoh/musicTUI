@@ -17,6 +17,7 @@ const (
 )
 
 type Playlists struct {
+	Plex          bool
 	Items         []model.Playlist
 	Total         uint32
 	Selected      int
@@ -143,8 +144,7 @@ func (p Playlists) emptyStateHint(th theme.Theme, width, height int) string {
 	}
 
 	box := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(th.Warning).
+		Background(th.Surface).
 		Padding(1, 2).
 		Width(boxW).
 		Render(strings.Join(lines, "\n"))
@@ -171,81 +171,50 @@ func (p Playlists) viewList(th theme.Theme, width, height int) string {
 		return p.emptyStateHint(th, width, height)
 	}
 
-	var b strings.Builder
-
-	// ── Header ──
-	title := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Render("󰲸  Your Playlists")
-	count := lipgloss.NewStyle().Foreground(th.FgMuted).Render(fmt.Sprintf("%d playlists", p.Total))
-	titleWidth := lipgloss.Width(title)
-	countWidth := lipgloss.Width(count)
-	titleGap := width - titleWidth - countWidth - 2
-	if titleGap < 1 {
-		titleGap = 1
+	dim := lipgloss.NewStyle().Foreground(th.FgDim)
+	accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
+	count := fmt.Sprintf("%d / %d ", p.Selected+1, len(p.Items))
+	lines := []string{StatusBar(accent.Render(" Playlists"), dim.Render(count), width, th), ""}
+	rows := max(1, height-4)
+	if height >= 27 {
+		rows = (rows + 1) / 2
 	}
-	b.WriteString(" " + title + strings.Repeat(" ", titleGap) + count + "\n")
-
-	// ── Divider ──
-	b.WriteString(" " + lipgloss.NewStyle().Foreground(th.Border).Render(strings.Repeat("─", width-2)) + "\n")
-
-	// ── Scrollable playlists ──
-	visibleRows := height - 3
-	if visibleRows < 1 {
-		visibleRows = 1
-	}
-	startIdx := 0
-	if p.Selected >= visibleRows {
-		startIdx = p.Selected - visibleRows + 1
-	}
-	endIdx := startIdx + visibleRows
-	if endIdx > len(p.Items) {
-		endIdx = len(p.Items)
-	}
-
-	nameW := width * 50 / 100
-	for i := startIdx; i < endIdx; i++ {
-		pl := p.Items[i]
-		isSelected := i == p.Selected
-
-		name := truncate(pl.Name, nameW)
-		info := fmt.Sprintf("%d tracks  ·  %s", pl.TrackCount, pl.Owner)
-
-		if isSelected {
-			indicator := lipgloss.NewStyle().Foreground(th.Accent).Render("▸ ")
-			nameStr := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Render(name)
-			infoStr := lipgloss.NewStyle().Foreground(th.AccentDim).Render("  " + info)
-			line := lipgloss.NewStyle().
-				Width(width).
-				Background(th.SurfaceBright).
-				Render(indicator + nameStr + infoStr)
-			b.WriteString(line + "\n")
-		} else {
-			nameStr := lipgloss.NewStyle().Foreground(th.Fg).Render(name)
-			infoStr := lipgloss.NewStyle().Foreground(th.FgMuted).Render("  " + info)
-			b.WriteString("  " + nameStr + infoStr + "\n")
+	start := PageStart(p.Selected, rows)
+	for i := start; i < min(len(p.Items), start+rows); i++ {
+		if height >= 27 && i > start {
+			lines = append(lines, "")
 		}
+		pl := p.Items[i]
+		marker := "   "
+		text := lipgloss.NewStyle().Foreground(th.Fg)
+		info := dim
+		if i == p.Selected {
+			marker = " › "
+			colors := th.Controls()
+			text = accent.Foreground(colors.RowFg).Background(colors.RowBg)
+			info = dim.Foreground(colors.RowDetail).Background(colors.RowBg)
+		}
+		tracks := fmt.Sprintf("%d tracks ", pl.TrackCount)
+		middle := ""
+		if width >= 54 {
+			middle = truncate(pl.Owner, width/4)
+			middle += strings.Repeat(" ", width/4+2-lipgloss.Width(middle))
+		}
+		room := max(1, width-3-lipgloss.Width(middle)-len(tracks))
+		name := truncate(pl.Name, room-1)
+		lines = append(lines, text.Render(marker+name+strings.Repeat(" ", room-lipgloss.Width(name)))+info.Render(middle+tracks))
 	}
-
-	// ── Position indicator ──
-	if len(p.Items) > visibleRows {
-		pos := fmt.Sprintf("%d / %d", p.Selected+1, len(p.Items))
-		b.WriteString("\n " + lipgloss.NewStyle().Foreground(th.FgMuted).Italic(true).Render(pos))
+	for len(lines) < height-1 {
+		lines = append(lines, "")
 	}
-
-	// ── Key hints ──
-	hints := []Hint{
-		{"j/k · ↑↓", "move"},
-		{"Enter", "open"},
-		{"c", "create"},
-		{"e", "edit"},
-		{"d", "remove"},
+	hints := []Hint{{"Enter", "open"}, {"c", "create"}, {"e", "edit"}, {"d", "remove"}}
+	if p.Plex {
+		hints = []Hint{{"Enter", "open"}, {"f", "refresh"}, {"Esc", "back"}}
 	}
-	// Only advertise restore when there's actually a backup to restore from.
 	if p.RestoreAvailable {
 		hints = append(hints, Hint{"Shift+R", "restore"})
 	}
-	b.WriteString("\n " + RenderHints(th, hints))
-
-	return b.String()
+	return strings.Join(append(lines, " "+ShortcutStrip(th, width-2, hints)), "\n")
 }
 
 func (p Playlists) viewTracks(th theme.Theme, width, height int) string {
@@ -259,7 +228,7 @@ func (p Playlists) viewTracks(th theme.Theme, width, height int) string {
 	b.WriteString(" " + back + name + count + hint + "\n")
 
 	// ── Divider ──
-	b.WriteString(" " + lipgloss.NewStyle().Foreground(th.Border).Render(strings.Repeat("─", width-2)) + "\n")
+	b.WriteString("\n")
 
 	if p.Error != "" {
 		errStyle := lipgloss.NewStyle().Foreground(th.FgMuted).Italic(true)
@@ -272,89 +241,9 @@ func (p Playlists) viewTracks(th theme.Theme, width, height int) string {
 		return b.String()
 	}
 
-	// ── Column headers ──
-	numW := 5
-	nameW := (width - numW - 2) * 40 / 100
-	artistW := (width - numW - 2) * 35 / 100
-
-	colHeader := lipgloss.NewStyle().Foreground(th.FgMuted).Bold(true)
-	headerRow := " " +
-		colHeader.Width(numW).Render("#") +
-		colHeader.Width(nameW).Render("TITLE") +
-		colHeader.Width(artistW).Render("ARTIST") +
-		colHeader.Render("TIME")
-	b.WriteString(headerRow + "\n")
-	b.WriteString(" " + lipgloss.NewStyle().Foreground(th.Border).Render(strings.Repeat("─", width-2)) + "\n")
-
-	// ── Scrollable tracks ──
-	visibleRows := height - 5
-	if visibleRows < 1 {
-		visibleRows = 1
+	if len(p.Tracks) == 0 {
+		return b.String() + " No tracks in this playlist"
 	}
-	startIdx := 0
-	if p.TrackSelected >= visibleRows {
-		startIdx = p.TrackSelected - visibleRows + 1
-	}
-	endIdx := startIdx + visibleRows
-	if endIdx > len(p.Tracks) {
-		endIdx = len(p.Tracks)
-	}
-
-	for i := startIdx; i < endIdx; i++ {
-		t := p.Tracks[i]
-		isSelected := i == p.TrackSelected
-		isPlaying := p.PlayingTrackID != "" && t.ID == p.PlayingTrackID
-
-		tName := truncate(t.Name, nameW-2)
-		artist := truncate(t.ArtistNames(), artistW-2)
-		dur := t.FormatDuration()
-		num := fmt.Sprintf("%d", i+1)
-
-		if isSelected {
-			indicator := lipgloss.NewStyle().Foreground(th.Accent).Render("▸")
-			numStr := lipgloss.NewStyle().Foreground(th.Accent).Width(numW - 1).Render(num)
-			nameStr := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Width(nameW).Render(tName)
-			artistStr := lipgloss.NewStyle().Foreground(th.AccentDim).Width(artistW).Render(artist)
-			durStr := lipgloss.NewStyle().Foreground(th.Accent).Render(dur)
-			line := lipgloss.NewStyle().
-				Width(width).
-				Background(th.SurfaceBright).
-				Render(indicator + numStr + nameStr + artistStr + durStr)
-			b.WriteString(line + "\n")
-		} else if isPlaying {
-			indicator := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Render("♫")
-			numStr := lipgloss.NewStyle().Foreground(th.Accent).Width(numW - 1).Render(num)
-			nameStr := lipgloss.NewStyle().Foreground(th.Accent).Width(nameW).Render(tName)
-			artistStr := lipgloss.NewStyle().Foreground(th.FgDim).Width(artistW).Render(artist)
-			durStr := lipgloss.NewStyle().Foreground(th.FgMuted).Render(dur)
-			b.WriteString(indicator + numStr + nameStr + artistStr + durStr + "\n")
-		} else {
-			numStr := lipgloss.NewStyle().Foreground(th.FgMuted).Width(numW).Render(num)
-			nameStr := lipgloss.NewStyle().Foreground(th.Fg).Width(nameW).Render(tName)
-			artistStr := lipgloss.NewStyle().Foreground(th.FgDim).Width(artistW).Render(artist)
-			durStr := lipgloss.NewStyle().Foreground(th.FgMuted).Render(dur)
-			b.WriteString(" " + numStr + nameStr + artistStr + durStr + "\n")
-		}
-	}
-
-	// ── Position indicator ──
-	if len(p.Tracks) > visibleRows {
-		pos := fmt.Sprintf("%d / %d", p.TrackSelected+1, len(p.Tracks))
-		b.WriteString("\n " + lipgloss.NewStyle().Foreground(th.FgMuted).Italic(true).Render(pos))
-	}
-
-	// ── Key hints ──
-	trackHints := []Hint{
-		{"j/k · ↑↓", "move"},
-		{"Enter", "play"},
-		{"d", "remove"},
-		{"m", "move to playlist"},
-		{"Esc", "back"},
-	}
-	if p.RestoreAvailable {
-		trackHints = append(trackHints, Hint{"Shift+R", "restore"})
-	}
-	b.WriteString("\n " + RenderHints(th, trackHints))
-
-	return b.String()
+	l := Library{Tracks: p.Tracks, Total: p.TracksTotal, Selected: p.TrackSelected, Loading: p.TracksLoading, PlayingTrackID: p.PlayingTrackID}
+	return l.TrackTable(th, width, height, p.CurrentName, TrackHints(th, width))
 }

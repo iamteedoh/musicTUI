@@ -47,11 +47,15 @@ func (c Config) SpotifyImportClientID() string {
 const Version = 1
 
 type Config struct {
+	Equalizer       Gains         `toml:"equalizer"`
+	Bypass          bool          `toml:"equalizer_bypass"`
 	Version         int           `toml:"config_version"`
 	Theme           string        `toml:"theme"`
 	TickRateMs      int           `toml:"tick_rate_ms"`
 	FrameRate       int           `toml:"frame_rate"`
 	Volume          int           `toml:"volume"`
+	LyricLines      int64         `toml:"lyrics_line_offset"`
+	LyricOffset     int64         `toml:"lyrics_offset_ms"`
 	CheckDuplicates bool          `toml:"check_duplicates"`
 	Spotify         SpotifyConfig `toml:"spotify"`
 	Import          ImportConfig  `toml:"import"`
@@ -137,6 +141,11 @@ func Load() Config {
 	cfg.Version = 0
 	_ = toml.Unmarshal(data, &cfg)
 	cfg = migrate(cfg)
+	for i, v := range cfg.Equalizer {
+		cfg.Equalizer[i] = min(12, max(-12, v))
+	}
+	cfg.LyricLines = max(-3, min(3, cfg.LyricLines))
+	cfg.LyricOffset = max(-30000, min(30000, cfg.LyricOffset))
 
 	// A config written before the theme key existed (or with it blanked)
 	// gets auto-detection, same as a fresh install.
@@ -184,10 +193,19 @@ func Save(cfg Config) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	f, err := os.Create(path)
+	// This file may contain import credentials. A second frontend must
+	// never read a truncated file in the middle of a settings change.
+	f, err := os.CreateTemp(filepath.Dir(path), ".config-*")
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	return toml.NewEncoder(f).Encode(cfg)
+	defer os.Remove(f.Name())
+	if err = toml.NewEncoder(f).Encode(cfg); err != nil {
+		f.Close()
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=musicGUI
+Comment=Play music from Plex and Spotify
+Type=Application
+Exec=musicGUI
+Icon=musicGUI
+StartupWMClass=musicGUI
+Terminal=false
+Categories=AudioVideo;Audio;Player;

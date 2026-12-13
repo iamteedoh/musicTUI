@@ -8,9 +8,9 @@ import (
 )
 
 type Home struct {
+	Plex            string
 	Username        string
 	AuthURL         string // shown when waiting for browser auth
-	NeedsConfig     bool   // true when no Spotify client_id is configured
 	Version         string // current build version ("dev" for local builds)
 	UpdateAvailable string // latest release tag if newer than Version; empty otherwise
 
@@ -58,9 +58,7 @@ func (h Home) View(th theme.Theme, width, height int) string {
 		)
 	} else if h.Username != "" {
 		lines = append(lines,
-			accent.Bold(true).Render("Welcome, "+h.Username),
-			lipgloss.NewStyle().Foreground(th.Success).Render("● Connected to Spotify"),
-			lipgloss.NewStyle().Foreground(th.Accent).Render("● Authenticated as "+h.Username),
+			accent.Bold(true).Render("Spotify  ·  "+h.Username),
 		)
 	} else if h.AuthURL != "" {
 		lines = append(lines,
@@ -74,65 +72,29 @@ func (h Home) View(th theme.Theme, width, height int) string {
 			muted.Render("ID is wrong — press Ctrl+O to re-enter it."),
 		)
 	} else {
-		prompt := "○ Not connected — press Ctrl+L to log in"
-		if h.NeedsConfig {
-			prompt = "○ Not set up — press Ctrl+L to enter your Spotify Client ID"
-		}
-		lines = append(lines,
-			accent.Bold(true).Render("musicTUI"),
-			lipgloss.NewStyle().Foreground(th.Warning).Render(prompt),
-		)
-		if h.NeedsConfig {
-			lines = append(lines,
-				"",
-				muted.Render("Get a free Client ID at:"),
-				dim.Render("https://developer.spotify.com/dashboard"),
-			)
+		if h.Plex == "" {
+			lines = append(lines, accent.Bold(true).Render("Choose a music source"))
 		}
 	}
-
-	lines = append(lines, "")
-	lines = append(lines, muted.Render("KEYBOARD SHORTCUTS"))
-	lines = append(lines, muted.Render(strings.Repeat("─", 52)))
-	lines = append(lines, "")
-
-	// Two-column keybindings
-	keyStyle := accent.Bold(true).Width(8).Align(lipgloss.Right)
-	descStyle := dim.PaddingLeft(1).Width(17)
-
-	type kb struct{ key, desc string }
-	left := []kb{
-		{"j / k", "Navigate"},
-		{"Enter", "Select / Play"},
-		{"/", "Quick search"},
-		{"Tab", "Switch focus"},
-		{"Esc", "Go back"},
+	if h.Plex != "" {
+		lines = append(lines, accent.Bold(true).Render("Plex  ·  "+h.Plex))
 	}
-	right := []kb{
-		{"Space", "Play / Pause"},
-		{"+ / -", "Volume"},
-		{"n / p", "Next / Prev"},
-		{"s", "Shuffle"},
-		{"l", "Lyrics"},
+	if !h.AppOwnerNotPremium && h.AuthURL == "" {
+		if height >= 14 && width >= 38 {
+			lines = append([]string{SpectrumMark(th), ""}, lines...)
+		}
+		lines = append(lines, "")
+		for _, hint := range []Hint{{"P", "Browse Plex"}, {"/", "Search Spotify"}, {"Ctrl+L", "Connect Spotify"}, {"v", "Open spectrum"}, {"?", "All shortcuts"}} {
+			if hint.Key == "Ctrl+L" && h.Username != "" {
+				continue
+			}
+			lines = append(lines, accent.Bold(true).Width(7).Align(lipgloss.Right).Render(hint.Key)+dim.Width(19).Render("  "+hint.Desc))
+		}
 	}
-
-	for i := 0; i < len(left); i++ {
-		l := keyStyle.Render(left[i].key) + descStyle.Render(left[i].desc)
-		r := keyStyle.Render(right[i].key) + descStyle.Render(right[i].desc)
-		lines = append(lines, l+"  "+r)
-	}
-
-	lines = append(lines, "")
-	lines = append(lines, muted.Italic(true).Render("q to quit"))
 
 	// Version + update banner
-	if h.Version != "" {
-		versionLine := muted.Render(h.Version)
-		if h.UpdateAvailable != "" {
-			updateStyle := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
-			versionLine = muted.Render(h.Version+"  •  ") +
-				updateStyle.Render("⬆ "+h.UpdateAvailable+" available — press Ctrl+U to update")
-		}
+	if h.Version != "" && h.UpdateAvailable != "" {
+		versionLine := muted.Render(h.Version+"  ·  ") + accent.Bold(true).Render("↑ "+h.UpdateAvailable+" available · Ctrl+U")
 		lines = append(lines, "")
 		lines = append(lines, versionLine)
 	}
@@ -141,7 +103,7 @@ func (h Home) View(th theme.Theme, width, height int) string {
 	content := strings.Join(lines, "\n")
 
 	// Center vertically
-	contentH := len(lines)
+	contentH := lipgloss.Height(content)
 	topPad := (height - contentH) / 2
 	if topPad < 0 {
 		topPad = 0

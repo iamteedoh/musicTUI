@@ -547,3 +547,25 @@ func TestFitSelectionSurface(t *testing.T) {
 		t.Errorf("accent on re-seated block %.2f, want >= 3.0", wcagContrast(accent, mustColor(got.Hex())))
 	}
 }
+
+func TestControlsUseSoftFillsAndLegibleText(t *testing.T) {
+	for _, bg := range []string{"#111b21", "#000000", "#fdf6e3", "#ffffff", "#808080"} {
+		for _, key := range AllThemes {
+			c := ForTerminal(key, bg).Controls()
+			for _, pair := range [][2]string{
+				{string(c.KeyFg), string(c.KeyBg)}, {string(c.Label), bg},
+				{string(c.RowFg), string(c.RowBg)}, {string(c.RowDetail), string(c.RowBg)}, {string(c.RowMark), string(c.RowBg)},
+			} {
+				if ratio := contrastRatio(pair[0], pair[1]); ratio < 4.5 {
+					t.Errorf("%s on %s: %v contrast %.2f", key, bg, pair, ratio)
+				}
+			}
+		}
+	}
+	c := ForTerminal(Auto, "#111b21").Controls()
+	key := contrastRatio(string(c.KeyBg), "#111b21")
+	row := contrastRatio(string(c.RowBg), "#111b21")
+	if key < 1.1 || key >= row || row >= 1.5 {
+		t.Fatalf("key or selected row overpowers the terminal: key %.2f, row %.2f", key, row)
+	}
+}

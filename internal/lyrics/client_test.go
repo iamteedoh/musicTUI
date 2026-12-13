@@ -1,6 +1,7 @@
 package lyrics
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -162,5 +163,85 @@ func TestUserMessageIsCleanPlainLanguage(t *testing.T) {
 				t.Errorf("UserMessage(%v) = %q leaks %q", tc.err, got, leak)
 			}
 		}
+	}
+}
+
+func TestEnhancedTimingAndRepeatedCues(t *testing.T) {
+	r := Parse("\ufeff[offset:+100]\r\n[00:08.050]last\n[00:01.2][00:04.20]<00:01.20>水 <00:01.700>falls\n[bad]no\n[00:60.00]bad\n[00:07]")
+	if !r.Synced || len(r.Lines) != 4 {
+		t.Fatal(r)
+	}
+	for i, want := range []int64{1100, 4100, 6900, 7950} {
+		if r.Lines[i].TimeMs != want {
+			t.Fatal(r.Lines)
+		}
+	}
+	for _, l := range r.Lines[:2] {
+		if l.Text != "水 falls" || len(l.Words) != 2 || l.Words[1].TimeMs != 500 || l.Text[l.Words[1].Start:] != "falls" {
+			t.Fatal(l)
+		}
+	}
+	if got := Parse("hello\x1b\nplain"); got.Synced || got.Plain != "hello\nplain" {
+		t.Fatal("plain lyrics unsafe")
+	}
+}
+
+func TestAlbumFallbackMatchesRecording(t *testing.T) {
+	requests := pointFetchAt(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/get":
+			w.Write([]byte(`{"plainLyrics":"fallback"}`))
+		case "/api/search":
+			if r.URL.Query().Has("album_name") || r.URL.Query().Get("artist_name") != "Artist" {
+				t.Error("expected artist and title search across releases")
+			}
+			w.Write([]byte(`[
+				{"trackName":"Song","artistName":"Other","duration":200,"syncedLyrics":"[00:00]wrong artist"},
+				{"trackName":"Song live","artistName":"Artist","duration":200,"syncedLyrics":"[00:00]live"},
+				{"trackName":"Song","artistName":"Artist","duration":201,"syncedLyrics":"[00:00]near"},
+				{"trackName":"SONG","artistName":"Artist","duration":200,"syncedLyrics":"[00:00]closest"}
+			]`))
+		}
+	})
+	r, err := FetchAlbum("Song", "Artist", "Album", 200)
+	if err != nil || !r.Synced || r.Lines[0].Text != "closest" || *requests != 2 {
+		t.Fatalf("expected closest timed recording, got %+v, %v", r, err)
+	}
+	r, err = FetchAlbum("Song", "Artist", "Album", 240)
+	if err != nil || r.Synced || r.Plain != "fallback" {
+		t.Fatal("wrong duration displaced plain lyrics")
+	}
+}
+
+func TestTimedAlbumDoesNotNeedSearch(t *testing.T) {
+	req := pointFetchAt(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"syncedLyrics":"[00:00]ready"}`))
+	})
+	r, err := FetchAlbum("Song", "Artist", "Album", 200)
+	if err != nil || !r.Synced || *req != 1 {
+		t.Fatal("unnecessary search")
+	}
+}
+
+func TestStreamMetadataAndCancellation(t *testing.T) {
+	n := pointFetchAt(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("track_name") != "The Song (Live)" || q.Get("artist_name") != "Artist" || q.Get("duration") != "211" || q.Get("album_name") != "Album" {
+			t.Errorf("incorrect stream metadata %v", q)
+		}
+		w.Write([]byte(`{"syncedLyrics":"[00:01.00]Test line"}`))
+	})
+	got, err := FetchStream(t.Context(), "Artist – The Song (Live) [Official Music Video]", "Artist - Topic", "Album", 211)
+	if err != nil || !got.Synced || *n != 1 {
+		t.Fatal(got, err)
+	}
+	got, err = FetchStream(t.Context(), "Unknown", "", "", 0)
+	if err != nil || got.Synced || *n != 1 {
+		t.Fatal("missing artist led to ambiguous match")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := FetchStream(ctx, "The Song", "Artist", "", 211); err == nil || *n != 1 {
+		t.Fatal("stale stream request was not cancelled")
 	}
 }

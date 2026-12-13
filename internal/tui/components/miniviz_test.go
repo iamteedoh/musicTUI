@@ -1,10 +1,16 @@
 package components
 
 import (
+	"image"
+	"image/color"
+	"math"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/iamteedoh/musicTUI/internal/audio"
 	"github.com/iamteedoh/musicTUI/internal/theme"
 )
 
@@ -33,81 +39,196 @@ func TestMiniVizRendersRequestedHeight(t *testing.T) {
 	}
 }
 
-// Peak-hold caps (MUS-16): when a bar drops, its cap must hold at the local
-// maximum briefly and then fall with gravity — not snap down with the bar,
-// and not linger for seconds (stale caps read as off-tempo).
-func TestMiniVizPeakCapsHoldThenFall(t *testing.T) {
-	th := theme.FromName("")
-	v := NewMiniVisualizer()
-	v.clock = fakeClock(16 * time.Millisecond) // steady 62.5fps
-
-	// First render sizes the internal per-bar state for this geometry.
-	_ = v.View(th, 40, 6)
-
-	// Spike one bar. Not playing → each following frame decays the bar by
-	// 0.85x, which is much faster than the cap comes down.
-	v.heights[4] = 0.4
-	_ = v.View(th, 40, 6)
-	capAfterSpike := v.capPos[4]
-	if capAfterSpike < 0.5 { // 0.4 decayed once then ×2 draw gain ≈ 0.68
-		t.Fatalf("cap did not rise with the bar: capPos = %v", capAfterSpike)
+// The decay at a fixed elapsed time must not depend on the refresh rate.
+func TestMiniVizReleaseTracksRealTime(t *testing.T) {
+	decay := func(step time.Duration, frames int) float64 {
+		v := NewMiniVisualizer()
+		v.clock = fakeClock(step)
+		s := audio.NewSharedSpectrum()
+		v.SetSpectrum(s)
+		v.Update(true)
+		data := audio.SpectrumData{}
+		data.Magnitudes[0] = 1
+		s.Write(data)
+		v.View(theme.Nord(), 40, 4)
+		s.Write(audio.SpectrumData{})
+		for range frames {
+			v.View(theme.Nord(), 40, 4)
+		}
+		return v.heights[0]
 	}
-
-	// ~80ms later (5 frames): inside the 120ms hold window, bar collapsed.
-	for i := 0; i < 5; i++ {
-		_ = v.View(th, 40, 6)
-	}
-	drawn := clamp01(v.heights[4] * v.peakGain)
-	if v.capPos[4] <= drawn {
-		t.Fatalf("cap fell with the bar instead of holding: cap = %v, bar = %v",
-			v.capPos[4], drawn)
-	}
-	if v.capPos[4] > capAfterSpike {
-		t.Fatalf("cap rose without a new peak: %v > %v", v.capPos[4], capAfterSpike)
-	}
-
-	// Within ~one beat at a typical tempo (0.12s hold + accelerating fall
-	// ≈ 0.6s total) the cap must have come back down — a full second of
-	// frames is comfortably past that.
-	for i := 0; i < 63; i++ {
-		_ = v.View(th, 40, 6)
-	}
-	if v.capPos[4] > 0.05 {
-		t.Fatalf("cap still hovering after ~1s: capPos = %v", v.capPos[4])
+	fast, slow := decay(16*time.Millisecond, 6), decay(32*time.Millisecond, 3)
+	if fast <= 0 || fast >= .5 || math.Abs(fast-slow) > 1e-8 {
+		t.Fatalf("decay after 96ms %v vs %v", fast, slow)
 	}
 }
 
-// The CAVA coefficients must follow the MEASURED frame time, not an assumed
-// 60fps: when frames arrive at half speed, framerate_mod must double, so the
-// filters cover the same real time per second of music (MUS-16 rework — the
-// motion drifting off-tempo when the render cadence varies).
-func TestMiniVizCoefficientsTrackRealFrameTime(t *testing.T) {
-	th := theme.FromName("")
-
-	v60 := NewMiniVisualizer()
-	v60.clock = fakeClock(16667 * time.Microsecond)
-	_ = v60.View(th, 40, 4) // first frame establishes the baseline
-	_ = v60.View(th, 40, 4)
-
-	v30 := NewMiniVisualizer()
-	v30.clock = fakeClock(33333 * time.Microsecond)
-	_ = v30.View(th, 40, 4)
-	_ = v30.View(th, 40, 4)
-
-	if v60.framerateMod <= 0 || v30.framerateMod <= 0 {
-		t.Fatalf("framerateMod not derived: 60fps=%v 30fps=%v", v60.framerateMod, v30.framerateMod)
+func TestStylesHaveNoFloatingPeakBars(t *testing.T) {
+	v := NewMiniVisualizer()
+	s := audio.NewSharedSpectrum()
+	v.SetSpectrum(s)
+	v.Update(true)
+	v.clock = fakeClock(16 * time.Millisecond)
+	for range styleCount {
+		for _, size := range [][2]int{{20, 4}, {42, 8}, {100, 25}, {60, 50}} {
+			var d audio.SpectrumData
+			for i := range d.Magnitudes {
+				d.Magnitudes[i] = 1
+			}
+			d.BeatIntensity = 1
+			s.Write(d)
+			v.View(theme.Nord(), size[0], size[1])
+			s.Write(audio.SpectrumData{})
+			for range 6 {
+				view := ansi.Strip(v.View(theme.Nord(), size[0], size[1]))
+				if strings.ContainsAny(view, "─━") {
+					t.Fatalf("detached cap in %s", v.Style())
+				}
+				for _, line := range strings.Split(view, "\n") {
+					if ansi.StringWidth(line) != size[0] {
+						t.Fatalf("%s width %d", v.Style(), ansi.StringWidth(line))
+					}
+				}
+			}
+		}
+		v.NextStyle()
 	}
-	ratio := v30.framerateMod / v60.framerateMod
-	if ratio < 1.9 || ratio > 2.1 {
-		t.Fatalf("framerate_mod must scale with real dt: 30fps/60fps ratio = %v, want ≈2", ratio)
+	if v.Style() != "Aurora" {
+		t.Fatal("style loop must return to default")
 	}
 }
 
-// MUSICTUI_VIZ_CAPS=0 must remove the cap dots from the render entirely.
-func TestMiniVizCapsEnvDisable(t *testing.T) {
-	t.Setenv("MUSICTUI_VIZ_CAPS", "0")
+func TestAllBandsSurviveResizingAndSilence(t *testing.T) {
+	for style := aurora; style < styleCount; style++ {
+		for _, width := range []int{19, 68, 143} {
+			v := NewMiniVisualizer()
+			v.style = style
+			s := audio.NewSharedSpectrum()
+			v.SetSpectrum(s)
+			v.Update(true)
+			v.clock = fakeClock(time.Second / 60)
+			for i := range audio.NumBins {
+				v.Reset()
+				data := audio.SpectrumData{BPM: 120, BeatIntensity: 1}
+				data.Magnitudes[i] = 1
+				s.Write(data)
+				frame := v.View(theme.Nord(), width, 9)
+				if strings.TrimSpace(ansi.Strip(frame)) == "" {
+					t.Fatalf("lost bin %d at width %d", i, width)
+				}
+				if i == 0 && v.heights[len(v.heights)-1] != 0 {
+					t.Fatal("bass leaked into treble")
+				}
+			}
+			s.Write(audio.SpectrumData{})
+			var frame string
+			for i := 0; i < 60; i++ {
+				frame = v.View(theme.Nord(), width, 9)
+			}
+			if v.LastBPM() != 0 || strings.TrimSpace(ansi.Strip(frame)) != "" {
+				t.Fatal("stale peaks or tempo")
+			}
+		}
+	}
+}
+
+func TestStereoScopePreservesPolarityAndTrails(t *testing.T) {
 	v := NewMiniVisualizer()
-	if !v.capsOff {
-		t.Fatal("MUSICTUI_VIZ_CAPS=0 did not disable caps")
+	v.style = oscilloscope
+	v.clock = fakeClock(time.Second / 30)
+	s := audio.NewSharedSpectrum()
+	v.SetSpectrum(s)
+	v.Update(true)
+	d := audio.SpectrumData{ScopeSize: audio.WaveformSize}
+	d.Magnitudes[40] = .8
+	for i := range d.Scope {
+		d.Scope[i] = [2]int16{24000, -24000}
+	}
+	s.Write(d)
+	rows := func() []string { return strings.Split(ansi.Strip(v.View(theme.Nord(), 64, 16)), "\n") }
+	occupied := func(rows []string, y int) bool { return strings.TrimSpace(rows[y]) != "" }
+	f := rows()
+	if !occupied(f, 1) || !occupied(f, 14) || occupied(f, 6) || occupied(f, 9) {
+		t.Fatal("scope lost the difference between left and right")
+	}
+	for i := range d.Scope {
+		d.Scope[i] = [2]int16{-24000, 24000}
+	}
+	s.Write(d)
+	f = rows()
+	if !occupied(f, 1) || !occupied(f, 6) || !occupied(f, 9) || !occupied(f, 14) {
+		t.Fatal("missing persistence")
+	}
+	for range 8 {
+		f = rows()
+	}
+	if occupied(f, 1) || occupied(f, 14) {
+		t.Fatal("phosphor trail didn't fade")
+	}
+}
+
+func TestMariposaUsesCoverAndTrack(t *testing.T) {
+	v := NewMiniVisualizer()
+	v.Mariposa()
+	v.SetTrack("track 1")
+	first := v.trackSeed
+	v.SetTrack("track 2")
+	if first == v.trackSeed {
+		t.Fatal("same wing pattern")
+	}
+	art := NewArtwork()
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	for y := range 8 {
+		for x := range 8 {
+			img.Set(x, y, color.RGBA{G: 255, A: 255})
+		}
+	}
+	if !art.LoadURL("cover") || art.LoadURL("cover") {
+		t.Fatal("duplicate cover request")
+	}
+	art.SetFullImage(img, "cover")
+	v.SetCover(&art)
+	if v.coverHue != 120 || art.LoadURL("cover") {
+		t.Fatalf("green cover hue %.1f", v.coverHue)
+	}
+	art.LoadURL("new")
+	art.SetFullImage(img, "cover")
+	v.SetCover(&art)
+	if v.coverHue >= 0 {
+		t.Fatal("stale cover changed new song")
+	}
+}
+
+func TestScenesAnimateAndFadeWhenPaused(t *testing.T) {
+	s := audio.NewSharedSpectrum()
+	d := audio.SpectrumData{}
+	for i := range d.Magnitudes {
+		d.Magnitudes[i] = .3 + .6*float32(i%10)/10
+	}
+	s.Write(d)
+	for style := mariposa; style <= digitalRain; style++ {
+		if style == oscilloscope {
+			continue
+		} // a steady signal should trace steadily
+		v := NewMiniVisualizer()
+		v.style = style
+		v.Update(true)
+		v.SetSpectrum(s)
+		v.clock = fakeClock(50 * time.Millisecond)
+		frame := func() string { return ansi.Strip(v.View(theme.Nord(), 96, 22)) }
+		first := frame()
+		for range 3 {
+			frame()
+		}
+		if first == frame() {
+			t.Fatalf("%s did not move", v.Style())
+		}
+		v.Update(false)
+		for range 15 {
+			frame()
+		}
+		if strings.TrimSpace(frame()) != "" {
+			t.Fatalf("%s stayed lit", v.Style())
+		}
 	}
 }

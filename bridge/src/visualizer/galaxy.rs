@@ -24,6 +24,12 @@ pub struct Galaxy {
     rng_state: u64,
 }
 
+impl Default for Galaxy {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Galaxy {
     pub fn new() -> Self {
         let mut g = Self {

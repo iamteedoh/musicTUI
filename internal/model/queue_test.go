@@ -110,3 +110,33 @@ func TestRepeatModeCyclesAndFormats(t *testing.T) {
 		t.Fatal("RepeatTrack.Next() did not return RepeatOff")
 	}
 }
+
+func TestQueueEditsFollowThePlayingOccurrence(t *testing.T) {
+	q := NewQueue()
+	q.Insert(0, testTrack("a"), testTrack("b"), testTrack("a"))
+	if q.Current() != nil || q.Len() != 3 {
+		t.Fatal("adding to an empty queue started playback")
+	}
+	q.Index = 2
+	q.Insert(1, testTrack("c"))
+	if q.Index != 3 {
+		t.Fatal("insert lost the second occurrence")
+	}
+	q.Move(3, 0)
+	q.Move(2, 0)
+	if q.Index != 1 || q.Current().ID != "a" {
+		t.Fatal("moving across playing row changed current song")
+	}
+	q.Remove(0)
+	if q.Index != 0 || q.Len() != 3 {
+		t.Fatal("removing earlier song skipped a row")
+	}
+	q.Repeat = RepeatTrack
+	if q.Skip() == nil || q.Index != 1 || q.Repeat != RepeatTrack {
+		t.Fatal("manual skip stuck in repeat")
+	}
+	q.Remove(1)
+	if q.Current() != nil {
+		t.Fatal("current track still selected after removal")
+	}
+}

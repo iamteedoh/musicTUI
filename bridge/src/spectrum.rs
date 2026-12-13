@@ -1,3 +1,18 @@
+/// Estimated voiced component of the music mix for desktop visuals.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct Vocal {
+    pub level: f32,
+    pub pitch: f32,
+}
+
+/// Independent attack envelopes for low drums, snares and cymbals.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct Percussion {
+    pub low: f32,
+    pub mid: f32,
+    pub high: f32,
+}
+
 /// Frequency band energy levels
 #[derive(Debug, Clone, Default)]
 pub struct BandEnergy {
@@ -11,11 +26,16 @@ pub struct BandEnergy {
 /// Updated by the FFT processor at ~60 Hz and read by visualizers during render.
 #[derive(Debug, Clone)]
 pub struct SpectrumData {
+    pub vocal: Option<Vocal>,
+    pub percussion: Option<Percussion>,
     /// Frequency magnitude bins (logarithmically scaled), typically 64-128 bins
     pub magnitudes: Vec<f32>,
 
     /// Raw waveform samples for the current window (for oscilloscope/waveform views)
     pub waveform: Vec<f32>,
+
+    /// A short PCM window with the original stereo phase for the scope.
+    pub scope: Vec<[i16; 2]>,
 
     /// Peak values per bin (with slow decay for "peak hold" effect)
     pub peaks: Vec<f32>,
@@ -50,8 +70,11 @@ impl Default for SpectrumData {
     fn default() -> Self {
         let num_bins = 128;
         Self {
+            vocal: None,
+            percussion: None,
             magnitudes: vec![0.0; num_bins],
             waveform: vec![0.0; 1024],
+            scope: vec![[0; 2]; 512],
             peaks: vec![0.0; num_bins],
             bands: BandEnergy::default(),
             energy: 0.0,

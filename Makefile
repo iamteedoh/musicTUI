@@ -27,3 +27,22 @@ install: build
 
 clean:
 	go run ./tools/build clean
+
+.PHONY: gui install-gui test-gui
+test-gui:
+	go test -tags musicgui,desktop,production,webkit2_41 ./...
+
+gui:
+	go run ./tools/build gui
+
+install-gui: gui
+	install -Dm755 dist/musicGUI $(HOME)/.local/bin/musicGUI
+	install -Dm644 desktop/musicGUI.desktop $(HOME)/.local/share/applications/musicGUI.desktop
+	install -Dm644 desktop/musicGUI.svg $(HOME)/.local/share/icons/hicolor/scalable/apps/musicGUI.svg
+
+# Optional, isolated song search for the native YouTube Music source.
+.PHONY: install-ytmusic
+YTMUSIC_ENV := $(HOME)/.local/lib/musicGUI/ytmusic
+install-ytmusic:
+	python3 -m venv "$(YTMUSIC_ENV)"
+	"$(YTMUSIC_ENV)/bin/python3" -m pip install --disable-pip-version-check 'ytmusicapi==1.12.4'

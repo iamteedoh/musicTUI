@@ -3,7 +3,9 @@
 package mpris
 
 import (
+	"context"
 	"sync"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/godbus/dbus/v5/introspect"
@@ -20,11 +22,12 @@ const (
 )
 
 const (
-	busName     = "org.mpris.MediaPlayer2.musicTUI"
-	objectPath  = "/org/mpris/MediaPlayer2"
-	playerIface = "org.mpris.MediaPlayer2.Player"
-	rootIface   = "org.mpris.MediaPlayer2"
-	propsIface  = "org.freedesktop.DBus.Properties"
+	busName      = "org.mpris.MediaPlayer2.musicTUI"
+	objectPath   = "/org/mpris/MediaPlayer2"
+	playerIface  = "org.mpris.MediaPlayer2.Player"
+	rootIface    = "org.mpris.MediaPlayer2"
+	propsIface   = "org.freedesktop.DBus.Properties"
+	sessionIface = "io.github.iamteedoh.musicTUI.Session"
 )
 
 // Server registers musicTUI as an MPRIS media player on the session D-Bus.
@@ -32,12 +35,14 @@ const (
 type Server struct {
 	conn     *dbus.Conn
 	commands chan MediaCommand
+	requests chan chan bool
+	profile  string
 	mu       sync.Mutex
 	closed   bool
 }
 
 // New creates and starts an MPRIS server. Returns nil if D-Bus is unavailable.
-func New() *Server {
+func New(profile string) *Server {
 	conn, err := dbus.ConnectSessionBus()
 	if err != nil {
 		return nil
@@ -46,6 +51,8 @@ func New() *Server {
 	s := &Server{
 		conn:     conn,
 		commands: make(chan MediaCommand, 16),
+		profile:  profile,
+		requests: make(chan chan bool),
 	}
 
 	// Export the MPRIS interfaces
@@ -96,12 +103,49 @@ func New() *Server {
 	// Request the bus name
 	reply, err := conn.RequestName(busName, dbus.NameFlagDoNotQueue)
 	if err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
+		// Ask the active player to flush its own private bookmark before
+		// this player reads it. Older versions simply lack this method.
+		if err == nil && reply == dbus.RequestNameReplyExists && profile != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+			defer cancel()
+			conn.Object(busName, objectPath).CallWithContext(ctx, sessionIface+".Checkpoint", dbus.FlagNoAutoStart, profile)
+		}
 		conn.Close()
 		return nil
 	}
 
 	return s
 }
+
+// A separate interface keeps this request out of the standard MPRIS API.
+// The only input is a profile fingerprint. No paths or tracks travel over D-Bus.
+type sessionService struct{ server *Server }
+
+func (s sessionService) Checkpoint(profile string) (bool, *dbus.Error) {
+	if profile == "" || profile != s.server.profile {
+		return false, nil
+	}
+	timer := time.NewTimer(500 * time.Millisecond)
+	defer timer.Stop()
+	reply := make(chan bool, 1)
+	select {
+	case s.server.requests <- reply:
+	case <-timer.C:
+		return false, nil
+	}
+	select {
+	case ok := <-reply:
+		return ok, nil
+	case <-timer.C:
+		return false, nil
+	}
+}
+
+func (s *Server) ShareSession() {
+	_ = s.conn.Export(sessionService{s}, objectPath, sessionIface)
+}
+
+func (s *Server) Requests() <-chan chan bool { return s.requests }
 
 // Commands returns the channel that receives media key commands.
 func (s *Server) Commands() <-chan MediaCommand {

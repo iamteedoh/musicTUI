@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"bytes"
 	"os"
 	"sync"
 	"time"
@@ -72,22 +73,23 @@ func NewTermWriter(f *os.File) *TermWriter { return &TermWriter{File: f} }
 // A payload staged by QueueAtomic additionally wraps the pair in a
 // synchronized update: the frame's erase and the image's repaint have to reach
 // the terminal as one indivisible unit, or the erase is visible on its own.
-// Everything else — a bare frame, or a kitty transmit that no frame can erase —
-// is passed through as the same bytes it always was.
+// Group multiline text redraws too, so a list and its selection are presented
+// together. Keep single control writes and large kitty transfers unwrapped.
 func (t *TermWriter) Write(p []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if len(t.pending) == 0 {
+	syncFrame := t.atomic || (len(t.pending) == 0 && bytes.Contains(p, []byte("\r\n")))
+	if !syncFrame && len(t.pending) == 0 {
 		return t.File.Write(p)
 	}
 
 	buf := make([]byte, 0, len(beginSyncUpdate)+len(p)+len(t.pending)+len(endSyncUpdate))
-	if t.atomic {
+	if syncFrame {
 		buf = append(buf, beginSyncUpdate...)
 	}
 	buf = append(buf, p...)
 	buf = append(buf, t.pending...)
-	if t.atomic {
+	if syncFrame {
 		buf = append(buf, endSyncUpdate...)
 	}
 	t.pending, t.atomic = nil, false

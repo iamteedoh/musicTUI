@@ -42,14 +42,14 @@ func main() {
 	}
 
 	switch task {
-	case "build":
-		err = build()
+	case "build", "gui":
+		err = build(task == "gui")
 	case "test":
 		err = test()
 	case "clean":
 		err = clean()
 	default:
-		err = fmt.Errorf("unknown task %q (want: build, test, clean)", task)
+		err = fmt.Errorf("unknown task %q (want: build, gui, test, clean)", task)
 	}
 	if err != nil {
 		fatal(err)
@@ -235,7 +235,7 @@ func buildBridge() error {
 	return nil
 }
 
-func build() error {
+func build(gui bool) error {
 	if err := requireTool("go", "compile musicTUI", "https://go.dev/dl/"); err != nil {
 		return err
 	}
@@ -246,13 +246,22 @@ func build() error {
 	if err := os.MkdirAll("dist", 0o755); err != nil {
 		return err
 	}
-	out := filepath.Join("dist", appName+exeSuffix())
+	name := appName
+	args := []string{"build"}
+	if gui {
+		name = "musicGUI"
+		args = append(args, "-tags", "musicgui,desktop,production,webkit2_41")
+	}
+	out := filepath.Join("dist", name+exeSuffix())
 	v := version()
 
-	fmt.Println("==> building musicTUI (Go, bridge embedded)")
-	if err := run(".", "go", "build",
-		"-ldflags", "-s -w -X main.Version="+v,
-		"-o", out, "."); err != nil {
+	fmt.Printf("==> building %s (Go, bridge embedded)\n", name)
+	flags := "-s -w -X main.Version=" + v
+	if gui && runtime.GOOS == "windows" {
+		flags += " -H windowsgui"
+	}
+	args = append(args, "-ldflags", flags, "-o", out, ".")
+	if err := run(".", "go", args...); err != nil {
 		return err
 	}
 
@@ -261,7 +270,9 @@ func build() error {
 		abs = out
 	}
 	fmt.Printf("\nBuilt: %s %s (audio engine embedded)\n", abs, v)
-	warnStaleRootBinary(out)
+	if !gui {
+		warnStaleRootBinary(out)
+	}
 	return nil
 }
 

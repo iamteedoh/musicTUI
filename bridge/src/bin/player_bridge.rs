@@ -1,8 +1,9 @@
 //! Minimal audio player bridge for the Go TUI.
-//! Reads JSON commands from stdin, plays audio via librespot, outputs events on stderr.
+//! Reads JSON commands from stdin, plays Spotify or Plex audio, outputs events on stderr.
 //!
 //! Commands (one JSON per line on stdin):
 //!   {"cmd":"play","token":"...","track_id":"..."}
+//!   {"cmd":"plex","url":"...","token":"...","value":75}
 //!   {"cmd":"pause"}
 //!   {"cmd":"resume"}
 //!   {"cmd":"stop"}
@@ -21,9 +22,10 @@
 use std::io::{self, BufRead};
 use std::sync::{Arc, RwLock};
 
-use audio_engine::{AudioPlayer, AudioEvent};
-use audio_engine::spectrum::SpectrumData;
+use audio_engine::spectrum::{Percussion, SpectrumData, Vocal};
+use audio_engine::{plex::PlexPlayer, AudioEvent, AudioPlayer};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::Ordering::Relaxed;
 use tokio::sync::mpsc;
 
 #[derive(Deserialize)]
@@ -32,14 +34,20 @@ struct Command {
     #[serde(default)]
     token: String,
     #[serde(default)]
+    url: String,
+    #[serde(default)]
     track_id: String,
+    #[serde(default)]
+    fade_ms: u32,
     #[serde(default)]
     position_ms: u32,
     #[serde(default)]
     value: u8,
+    #[serde(default)]
+    gains: Option<[i8; 10]>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 struct EventOut {
     event: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -50,6 +58,12 @@ struct EventOut {
     message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     magnitudes: Option<Vec<f32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vocal: Option<Vocal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    percussion: Option<Percussion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<Vec<[i16; 2]>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     bass: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -103,6 +117,7 @@ async fn main() {
         }
     });
 
+    let mut plex: Option<PlexPlayer> = None;
     let mut player: Option<AudioPlayer> = None;
     let mut event_rx: Option<mpsc::UnboundedReceiver<AudioEvent>> = None;
     let mut spectrum: Option<Arc<RwLock<SpectrumData>>> = None;
@@ -116,12 +131,31 @@ async fn main() {
     loop {
         tokio::select! {
             _ = spectrum_interval.tick() => {
+                if let Some(p) = &mut plex {
+                    match p.poll() {
+                        Ok(Some((event, position_ms))) => {
+                            if event == "end_of_track" {
+                                plex = None;
+                                spectrum = None;
+                            }
+                            emit(EventOut {event:event.into(),position_ms:Some(position_ms),..Default::default()});
+                        }
+                        Err(reason) => {
+                            plex = None;
+                            spectrum = None;
+                            emit(EventOut {event:"error".into(), message:Some(reason.into()),..Default::default()});
+                        }
+                        _ => {}
+                    }
+                }
                 if let Some(ref spec) = spectrum {
                     if let Ok(data) = spec.read() {
-                        let mags: Vec<f32> = data.magnitudes.clone();
-                        emit(EventOut {
+                        let frame = EventOut {
                             event: "spectrum".into(),
-                            magnitudes: Some(mags),
+                            magnitudes: Some(data.magnitudes.clone()),
+                            vocal: data.vocal,
+                            percussion: data.percussion,
+                            scope: Some(data.scope.clone()),
                             bass: Some(data.bands.bass),
                             mids: Some(data.bands.mids),
                             highs: Some(data.bands.highs),
@@ -130,11 +164,45 @@ async fn main() {
                             beat_intensity: Some(data.beat_intensity),
                             bpm: Some(data.bpm),
                             ..Default::default()
-                        });
+                        };
+                        // A slow terminal must never stall the analyzer.
+                        drop(data);
+                        emit(frame);
                     }
                 }
             }
-            Some(cmd) = cmd_rx.recv() => {
+            command = cmd_rx.recv() => {
+                let Some(cmd) = command else { break };
+                if let Some(gains) = cmd.gains { audio_engine::equalizer::set(gains); }
+                if cmd.cmd == "plex" || cmd.cmd == "pcm" {
+                    event_rx = None;
+                    if let Some(p) = player.take() { p.stop(); }
+                    let spec = Arc::new(RwLock::new(SpectrumData::default()));
+                    spectrum = None;
+                    use audio_engine::plex::Input;
+                    let input = if cmd.cmd=="plex" {Input::Plex(cmd.url,cmd.token)} else { Input::Pcm };
+                    match PlexPlayer::start(input, cmd.value, cmd.position_ms, spec.clone(),plex.take(),cmd.fade_ms) {
+                        Ok(p) => {
+                            plex = Some(p);
+                            spectrum = Some(spec);
+                        }
+                        Err(reason) => emit(EventOut {event:"error".into(), message:Some(reason.into()),..Default::default()}),
+                    }
+                    continue;
+                }
+                if let Some(p) = &plex {
+                    match cmd.cmd.as_str() {
+                        "pause" => p.clock.paused.store(true, Relaxed),
+                        "resume" => p.clock.paused.store(false, Relaxed),
+                        "volume" => p.clock.volume.store(cmd.value.min(100) as u32,Relaxed),
+                        "stop" | "play" => {
+                            plex = None;
+                            spectrum = None;
+                            if cmd.cmd == "stop" { emit(EventOut {event:"stopped".into(),..Default::default()}); }
+                        }
+                        _ => {}
+                    }
+                }
                 match cmd.cmd.as_str() {
                     "play" => {
                         // Create player if needed
@@ -158,7 +226,8 @@ async fn main() {
                         }
                         if let Some(ref p) = player {
                             emit(EventOut { event: "loading".into(), track_id: Some(cmd.track_id.clone()), ..Default::default() });
-                            if let Err(e) = p.load_track(&cmd.track_id, true, 0) {
+                            p.set_volume_percent(cmd.value);
+                            if let Err(e) = p.load_track(&cmd.track_id, true, cmd.position_ms) {
                                 emit(EventOut { event: "error".into(), message: Some(e.to_string()), ..Default::default() });
                             }
                         }
@@ -193,25 +262,6 @@ async fn main() {
                 }
             }
             else => break,
-        }
-    }
-}
-
-impl Default for EventOut {
-    fn default() -> Self {
-        Self {
-            event: String::new(),
-            track_id: None,
-            position_ms: None,
-            message: None,
-            magnitudes: None,
-            bass: None,
-            mids: None,
-            highs: None,
-            energy: None,
-            beat: None,
-            beat_intensity: None,
-            bpm: None,
         }
     }
 }
