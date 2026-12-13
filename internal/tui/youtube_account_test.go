@@ -65,18 +65,18 @@ func TestAnnotateAccountPlaylistsAndErrorFormatting(t *testing.T) {
 		{ID: "PLpub1", Title: "Public Mix", Kind: "playlist", Detail: "Pinned"},
 		{ID: "copy_yt_PLpriv2", Title: "Secret Mix", Kind: "localPlaylist", Detail: "Private copy · 8 tracks"},
 	}
-	got := annotateAccountPlaylists(lists, pins)
+	got := annotateAccountPlaylists(lists, pins, map[string]bool{"PLpub1": true, "PLpriv2": true, "PLnew3": false})
 	if len(got) != 3 {
 		t.Fatalf("expected 3 annotated playlists, got %d: %+v", len(got), got)
 	}
-	if !got[0].Imported || got[0].LocalCopy {
-		t.Fatalf("expected PLpub1 imported non-local: %+v", got[0])
+	if !got[0].Imported || got[0].LocalCopy || !got[0].IsMusic {
+		t.Fatalf("expected PLpub1 imported music non-local: %+v", got[0])
 	}
-	if !got[1].Imported || !got[1].LocalCopy || got[1].Privacy != "private" {
-		t.Fatalf("expected PLpriv2 imported local copy: %+v", got[1])
+	if !got[1].Imported || !got[1].LocalCopy || got[1].Privacy != "private" || !got[1].IsMusic {
+		t.Fatalf("expected PLpriv2 imported music local copy: %+v", got[1])
 	}
-	if got[2].Imported || got[2].Privacy != "unlisted" {
-		t.Fatalf("expected PLnew3 not imported: %+v", got[2])
+	if got[2].Imported || got[2].Privacy != "unlisted" || got[2].IsMusic {
+		t.Fatalf("expected PLnew3 not imported non-music: %+v", got[2])
 	}
 
 	msg, reauth := formatYouTubeAccountError(errors.New("google refresh: 400: invalid_grant"))
@@ -122,21 +122,39 @@ func TestTUIYouTubeAccountChecklistControls(t *testing.T) {
 		studio: newTUIStudio(),
 	}
 	app.studio.ytGuide = ytImportGuide{
-		active:         true,
-		mode:           0,
-		acctLoaded:     true,
-		acctConfigured: true,
-		acctConnected:  true,
-		acctSelected:   map[string]bool{},
+		active:              true,
+		mode:                0,
+		acctLoaded:          true,
+		acctConfigured:      true,
+		acctConnected:       true,
+		acctMusicClassified: true,
+		acctMusicOnly:       true,
+		acctSelected:        map[string]bool{},
 		acctPlaylists: []YTAccountPlaylist{
-			{ID: "PL1", Title: "Gym Hits", TrackCount: 14, Privacy: "public", Imported: true},
-			{ID: "PL2", Title: "Night Jazz", TrackCount: 9, Privacy: "private"},
-			{ID: "PL3", Title: "Road Trip", TrackCount: 21, Privacy: "unlisted"},
+			{ID: "PL1", Title: "Gym Hits", TrackCount: 14, Privacy: "public", IsMusic: true, Imported: true},
+			{ID: "PL2", Title: "Night Jazz", TrackCount: 9, Privacy: "private", IsMusic: true},
+			{ID: "PL3", Title: "Road Trip", TrackCount: 21, Privacy: "unlisted", IsMusic: true},
+			{ID: "PL4", Title: "Cooking Videos", TrackCount: 18, Privacy: "private", IsMusic: false},
 		},
 	}
 
+	// Music-only default hides Cooking Videos
+	if got := app.studio.ytGuide.filteredAccountPlaylists(); len(got) != 3 {
+		t.Fatalf("expected 3 music playlists by default, got %d", len(got))
+	}
+
+	// 'm' toggles to All playlists and reveals Cooking Videos
+	m, _ := app.handleYTGuideKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
+	app = m.(App)
+	if got := app.studio.ytGuide.filteredAccountPlaylists(); len(got) != 4 {
+		t.Fatalf("expected 4 playlists after toggling All, got %d", len(got))
+	}
+	// Toggle back to Music only
+	m, _ = app.handleYTGuideKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
+	app = m.(App)
+
 	// Space toggles first item
-	m, _ := app.handleYTGuideKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" ")})
+	m, _ = app.handleYTGuideKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" ")})
 	app = m.(App)
 	if !app.studio.ytGuide.acctSelected["PL1"] {
 		t.Fatal("expected PL1 selected after space")

@@ -196,25 +196,28 @@ type ytImportGuide struct {
 	samples []studio.Item
 
 	// Account mode state (mode == 0)
-	acctLoaded        bool
-	acctLoading       bool
-	acctEditing       bool
-	acctWaitingAuth   bool
-	acctConfigured    bool
-	acctConnected     bool
-	acctHasSecret     bool
-	acctClientID      string
-	acctClientSecret  string
-	acctField         int
-	acctPlaylists     []YTAccountPlaylist
-	acctSelected      map[string]bool
-	acctCursor        int
-	acctFilter        string
-	acctFiltering     bool
-	acctEmptyNew      bool
-	acctImportedCount int
-	acctSkipped       []string
-	acctAuthCancel    context.CancelFunc
+	acctLoaded          bool
+	acctLoading         bool
+	acctEditing         bool
+	acctWaitingAuth     bool
+	acctConfigured      bool
+	acctConnected       bool
+	acctHasSecret       bool
+	acctClientID        string
+	acctClientSecret    string
+	acctField           int
+	acctPlaylists       []YTAccountPlaylist
+	acctMusicClassified bool
+	acctMusicOnly       bool
+	acctMusicTouched    bool
+	acctSelected        map[string]bool
+	acctCursor          int
+	acctFilter          string
+	acctFiltering       bool
+	acctEmptyNew        bool
+	acctImportedCount   int
+	acctSkipped         []string
+	acctAuthCancel      context.CancelFunc
 }
 
 // tuiStudio holds all studio discovery views + active native streaming state.
@@ -1415,7 +1418,7 @@ func (a *App) loadYTAccountCmd(reqID int) tea.Cmd {
 		if cat != nil {
 			pins = cat.Query("pins", "").Rows
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 		return tuiYTAccountMsg{
 			reqID:  reqID,
@@ -1455,7 +1458,7 @@ func (a *App) authYTAccountCmd(reqID int) tea.Cmd {
 		if cat != nil {
 			pins = cat.Query("pins", "").Rows
 		}
-		listCtx, listCancel := context.WithTimeout(ctx, 25*time.Second)
+		listCtx, listCancel := context.WithTimeout(ctx, 45*time.Second)
 		defer listCancel()
 		return tuiYTAccountMsg{
 			reqID:  reqID,
@@ -1498,16 +1501,27 @@ func (a *App) importYTAccountCmd(reqID int, selected []YTAccountPlaylist) tea.Cm
 	}
 }
 
+func (g *ytImportGuide) musicPlaylistCount() int {
+	n := 0
+	for _, pl := range g.acctPlaylists {
+		if pl.IsMusic {
+			n++
+		}
+	}
+	return n
+}
+
 func (g *ytImportGuide) filteredAccountPlaylists() []YTAccountPlaylist {
 	q := strings.ToLower(strings.TrimSpace(g.acctFilter))
-	if q == "" {
-		return g.acctPlaylists
-	}
 	var out []YTAccountPlaylist
 	for _, pl := range g.acctPlaylists {
-		if strings.Contains(strings.ToLower(pl.Title), q) {
-			out = append(out, pl)
+		if g.acctMusicOnly && g.acctMusicClassified && !pl.IsMusic {
+			continue
 		}
+		if q != "" && !strings.Contains(strings.ToLower(pl.Title), q) {
+			continue
+		}
+		out = append(out, pl)
 	}
 	return out
 }
@@ -1587,8 +1601,17 @@ func (a App) handleYTAccountMsg(msg tuiYTAccountMsg) (tea.Model, tea.Cmd) {
 	if res.Connected {
 		g.acctEditing = false
 		g.acctPlaylists = res.Playlists
+		g.acctMusicClassified = res.MusicClassified
+		if !g.acctMusicTouched {
+			g.acctMusicOnly = res.MusicClassified && g.musicPlaylistCount() > 0
+		} else if !res.MusicClassified {
+			g.acctMusicOnly = false
+		}
 		validIDs := make(map[string]bool, len(res.Playlists))
 		for _, pl := range res.Playlists {
+			if g.acctMusicOnly && g.acctMusicClassified && !pl.IsMusic {
+				continue
+			}
 			validIDs[pl.ID] = true
 		}
 		for id := range g.acctSelected {
@@ -1960,6 +1983,21 @@ func (a App) handleYTAccountGuideKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			g.status = "All visible playlists are already imported."
 		} else {
 			g.acctEmptyNew = false
+			g.status = ""
+		}
+	case "m":
+		if g.acctMusicClassified {
+			g.acctEmptyNew = false
+			g.acctMusicTouched = true
+			g.acctMusicOnly = !g.acctMusicOnly
+			if g.acctMusicOnly {
+				for _, pl := range g.acctPlaylists {
+					if !pl.IsMusic {
+						delete(g.acctSelected, pl.ID)
+					}
+				}
+			}
+			g.acctCursor = min(g.acctCursor, max(0, len(g.filteredAccountPlaylists())-1))
 			g.status = ""
 		}
 	case "R":
@@ -2561,8 +2599,17 @@ func (a App) ytGuideView(w, h int) string {
 		} else if g.acctFilter != "" {
 			filterLine = bright.Render("⌕ " + g.acctFilter)
 		}
+		scopeLine := fmt.Sprintf("Your YouTube playlists (%d)", len(g.acctPlaylists))
+		if g.acctMusicClassified {
+			musicN := g.musicPlaylistCount()
+			if g.acctMusicOnly {
+				scopeLine = fmt.Sprintf("Music playlists (%d of %d) · press m for all", musicN, len(g.acctPlaylists))
+			} else {
+				scopeLine = fmt.Sprintf("All playlists (%d) · %d music · press m for music only", len(g.acctPlaylists), musicN)
+			}
+		}
 		lines = append(lines,
-			" "+bright.Render(fmt.Sprintf("Your YouTube playlists (%d)", len(g.acctPlaylists)))+"   "+accent.Render(fmt.Sprintf("%d selected", selectedCount)),
+			" "+bright.Render(scopeLine)+"   "+accent.Render(fmt.Sprintf("%d selected", selectedCount)),
 			" "+filterLine,
 			"",
 		)
@@ -2573,7 +2620,11 @@ func (a App) ytGuideView(w, h int) string {
 		if len(filtered) == 0 {
 			empty := "No playlists were found on this YouTube account."
 			if len(g.acctPlaylists) > 0 {
-				empty = "No playlists match your filter."
+				if g.acctMusicOnly && g.acctMusicClassified {
+					empty = "No music playlists match. Press m to show all YouTube playlists."
+				} else {
+					empty = "No playlists match your filter."
+				}
 			}
 			lines = append(lines, " "+dim.Render(empty))
 		} else {
@@ -2622,7 +2673,7 @@ func (a App) ytGuideView(w, h int) string {
 		if g.status != "" {
 			lines = append(lines, "", " "+errStyle.Render(g.status))
 		}
-		lines = append(lines, "", " "+muted.Render("Space Toggle   a All   n New   / Filter   Enter Import   R Refresh   c Creds   D Disconnect   Esc Close"))
+		lines = append(lines, "", " "+muted.Render("Space Toggle   a All   n New   m Music/All   / Filter   Enter Import   R Refresh   c Creds   D Disconnect   Esc Close"))
 		return strings.Join(lines, "\n")
 	}
 

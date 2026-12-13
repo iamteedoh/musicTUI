@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/iamteedoh/musicTUI/internal/importcore/match"
 )
@@ -52,8 +53,9 @@ func (e *APIError) Error() string {
 
 // Client is the YT Data API v3 wrapper. Safe to share across goroutines.
 type Client struct {
-	http  *http.Client
-	token func(context.Context) (string, error) // pluggable token source
+	http    *http.Client
+	baseURL string
+	token   func(context.Context) (string, error) // pluggable token source
 }
 
 // NewClient builds a Client. `tokenFn` is called per-request to get
@@ -61,8 +63,9 @@ type Client struct {
 // store's refresh-on-demand method.
 func NewClient(tokenFn func(context.Context) (string, error)) *Client {
 	return &Client{
-		http:  &http.Client{},
-		token: tokenFn,
+		http:    &http.Client{},
+		baseURL: apiBase,
+		token:   tokenFn,
 	}
 }
 
@@ -264,7 +267,11 @@ func (c *Client) get(ctx context.Context, path string, params url.Values, out an
 	if err != nil {
 		return fmt.Errorf("youtube token: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", apiBase+path+"?"+params.Encode(), nil)
+	base := c.baseURL
+	if base == "" {
+		base = apiBase
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", base+path+"?"+params.Encode(), nil)
 	if err != nil {
 		return err
 	}
@@ -319,6 +326,114 @@ func (c *Client) FetchCategories(ctx context.Context, ids []string) (map[string]
 		out[id] = v.Snippet.CategoryID
 	}
 	return out, nil
+}
+
+// ClassifyMusicPlaylists inspects up to `samplePerPlaylist` videos from each
+// non-empty playlist (bounded to 150 playlists and 8 concurrent workers) and
+// checks YouTube's Music video category ("10") in 50-ID batches. A playlist is
+// classified as music when at least half of its sampled available videos are in
+// the Music category.
+func (c *Client) ClassifyMusicPlaylists(ctx context.Context, playlists []Playlist, samplePerPlaylist int) (map[string]bool, error) {
+	if samplePerPlaylist <= 0 {
+		samplePerPlaylist = 5
+	}
+	if samplePerPlaylist > 50 {
+		samplePerPlaylist = 50
+	}
+	const maxPlaylists = 150
+	const maxWorkers = 8
+
+	result := make(map[string]bool, len(playlists))
+	var candidates []Playlist
+	for _, pl := range playlists {
+		if pl.ID == "" || pl.TrackCount <= 0 {
+			continue
+		}
+		candidates = append(candidates, pl)
+		if len(candidates) >= maxPlaylists {
+			break
+		}
+	}
+	if len(candidates) == 0 {
+		return result, nil
+	}
+
+	// Phase 1: sample up to samplePerPlaylist video IDs per playlist concurrently.
+	samples := make(map[string][]string, len(candidates))
+	var mu sync.Mutex
+	sem := make(chan struct{}, maxWorkers)
+	var wg sync.WaitGroup
+	sampleStr := strconv.Itoa(samplePerPlaylist)
+
+	for _, pl := range candidates {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(id string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			params := url.Values{
+				"part":       []string{"contentDetails"},
+				"playlistId": []string{id},
+				"maxResults": []string{sampleStr},
+			}
+			var body playlistItemsResp
+			if err := c.get(ctx, "/playlistItems", params, &body); err != nil {
+				return
+			}
+			vids := make([]string, 0, len(body.Items))
+			for _, item := range body.Items {
+				if item.ContentDetails.VideoID != "" {
+					vids = append(vids, item.ContentDetails.VideoID)
+				}
+			}
+			if len(vids) > 0 {
+				mu.Lock()
+				samples[id] = vids
+				mu.Unlock()
+			}
+		}(pl.ID)
+	}
+	wg.Wait()
+
+	// Phase 2: batch all unique sampled video IDs into 50-ID /videos calls.
+	seen := make(map[string]bool, len(samples)*samplePerPlaylist)
+	allIDs := make([]string, 0, len(samples)*samplePerPlaylist)
+	for _, vids := range samples {
+		for _, vid := range vids {
+			if !seen[vid] {
+				seen[vid] = true
+				allIDs = append(allIDs, vid)
+			}
+		}
+	}
+	if len(allIDs) == 0 {
+		return result, ctx.Err()
+	}
+
+	cats, err := c.FetchCategories(ctx, allIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	for plID, vids := range samples {
+		available := 0
+		music := 0
+		for _, vid := range vids {
+			cat, ok := cats[vid]
+			if !ok {
+				continue
+			}
+			available++
+			if cat == MusicCategoryID {
+				music++
+			}
+		}
+		result[plID] = available > 0 && music*2 >= available
+	}
+	return result, nil
 }
 
 // ListPlaylistItemsWithCategory is a convenience combining

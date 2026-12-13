@@ -360,16 +360,17 @@ test('pasting the same playlist again preserves the original pin title and posit
 test('account mode lists YouTube account playlists, filters, selects, and imports chosen ones', async () => {
   const calls = []
   const accountPlaylists = [
-    { ID: 'PL_pub', Title: 'Road Trip', TrackCount: 12, Privacy: 'public', Imported: false },
-    { ID: 'PL_priv', Title: 'Secret Demos', TrackCount: 5, Privacy: 'private', Imported: false },
-    { ID: 'PL_done', Title: 'Already Saved', TrackCount: 8, Privacy: 'unlisted', Imported: true },
+    { ID: 'PL_pub', Title: 'Road Trip', TrackCount: 12, Privacy: 'public', IsMusic: true, Imported: false },
+    { ID: 'PL_priv', Title: 'Secret Demos', TrackCount: 5, Privacy: 'private', IsMusic: true, Imported: false },
+    { ID: 'PL_done', Title: 'Already Saved', TrackCount: 8, Privacy: 'unlisted', IsMusic: true, Imported: true },
+    { ID: 'PL_vid', Title: 'Linux Tutorials', TrackCount: 30, Privacy: 'public', IsMusic: false, Imported: false },
   ]
   const app = fixture('youtube', async (op) => (op === 'pins' ? { Rows: [] } : { Rows: [] }))
   app.action = (cmd) => `<button data-do="${cmd}"></button>`
   app.window.go.main.Player.YouTubeAccount = async (op, payload) => {
     calls.push([op, payload])
     if (op === 'playlists') {
-      return { Configured: true, Connected: true, Playlists: accountPlaylists }
+      return { Configured: true, Connected: true, MusicClassified: true, Playlists: accountPlaylists }
     }
     if (op === 'import') {
       const chosen = JSON.parse(payload)
@@ -417,8 +418,16 @@ test('account mode lists YouTube account playlists, filters, selects, and import
   assert.match(listNode.innerHTML, /Road Trip/)
   assert.match(listNode.innerHTML, /Secret Demos/)
   assert.match(listNode.innerHTML, /Imported/)
+  // Non-music video playlists are hidden under Music only by default
+  assert.doesNotMatch(listNode.innerHTML, /Linux Tutorials/)
 
-  // Select only new (unimported) playlists, then import
+  // Switching to All reveals non-music video playlists; switching back hides them
+  select('[data-guide="filterAll"]').onclick()
+  assert.match(listNode.innerHTML, /Linux Tutorials/)
+  select('[data-guide="filterMusic"]').onclick()
+  assert.doesNotMatch(listNode.innerHTML, /Linux Tutorials/)
+
+  // Select only new (unimported) music playlists, then import
   select('[data-guide="selectNew"]').onclick()
   await select('[data-guide="acctImport"]').onclick()
   const importCall = calls.find(([op]) => op === 'import')

@@ -253,6 +253,20 @@ func (c *Client) YouTubePlaylists(ctx context.Context) ([]youtube.Playlist, erro
 	return youtube.NewClient(c.gmgr.AccessToken).ListPlaylists(ctx)
 }
 
+// ClassifyYouTubeMusicPlaylists classifies which playlists are music playlists
+// by sampling up to samplePerPlaylist videos per playlist and checking YouTube's
+// Music category ("10").
+func (c *Client) ClassifyYouTubeMusicPlaylists(ctx context.Context, playlists []youtube.Playlist, samplePerPlaylist int) (map[string]bool, error) {
+	token, err := c.store.Load("youtube")
+	if err != nil {
+		return nil, err
+	}
+	if token == nil {
+		return nil, errors.New("no youtube token; sign in first")
+	}
+	return youtube.NewClient(c.gmgr.AccessToken).ClassifyMusicPlaylists(ctx, playlists, samplePerPlaylist)
+}
+
 // YouTubePlaylistTracks fetches tracks for a specific playlist (including
 // private playlists owned by the signed-in user) using the read-only YouTube
 // OAuth grant. When limit > 0, pagination stops once limit items are collected.
