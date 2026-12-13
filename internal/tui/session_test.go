@@ -9,6 +9,7 @@ package tui
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -59,8 +60,13 @@ func TestPlexBookmarkRestoresSelectionAndPausedAudioIndependently(t *testing.T) 
 			t.Fatalf("unexpected saved field %q", s)
 		}
 	}
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm()&0077 != 0 {
-		t.Fatal("expected private bookmark")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Windows synthesizes mode bits from the read-only attribute, not the file ACL.
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		t.Fatalf("expected private bookmark, got permissions %04o", info.Mode().Perm())
 	}
 	// Quitting while the saved server is still connecting must not lose the bookmark.
 	if err := NewApp(config.Default(), "", "test").SaveSession(); err != nil {
