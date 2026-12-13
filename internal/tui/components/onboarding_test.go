@@ -153,7 +153,7 @@ func TestOnboardStripsControlCharsFromSavedAndTypedClientID(t *testing.T) {
 	o.StartAtClientID("\x00abc123")
 
 	if o.ClientIDInput != "abc123" {
-		t.Fatalf("prefill = %q, want abc123 — poisoned config was not healed", o.ClientIDInput)
+		t.Fatalf("prefill = %q, want abc123: poisoned config was not healed", o.ClientIDInput)
 	}
 	if o.CursorPos != len("abc123") {
 		t.Fatalf("CursorPos = %d, want %d", o.CursorPos, len("abc123"))

@@ -9,22 +9,22 @@
 > [!IMPORTANT]
 > **Contribution & Maintenance Policy:** This project is solo-maintained on a best-effort basis.
 > - **Bug fixes only:** Pull requests are only accepted for bugs that have a **confirmed** GitHub Issue first.
-> - **Feature requests:** Share ideas in [GitHub Discussions (Ideas)](https://github.com/iamteedoh/musicTUI/discussions/categories/ideas) — unsolicited feature PRs will be closed without review.
+> - **Feature requests:** Share ideas in [GitHub Discussions (Ideas)](https://github.com/iamteedoh/musicTUI/discussions/categories/ideas). Unsolicited feature PRs will be closed without review.
 > - **Want custom features?** Forking under the AGPLv3 license is welcomed and encouraged (forks are self-supported).
 >
 > Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening an issue or pull request.
 
 > [!NOTE]
 > **Implemented & Actively Being Tested (musicTUI & musicGUI):**
-> - **musicTUI (Terminal):** Newly implemented 1:1 `musicGUI` parity features—including the 3-column structural grid & spatial navigation, native streaming sources (YouTube Music, SoundCloud, Radio, Podcasts with Episode Notes & offline downloads, iHeartRadio), DJ Automix crossfades, 5 vocal/percussion visualizer modes + Vocal Contour, Audio Telemetry meters, interactive 10-band Equalizer, live `Ctrl+T` Theme Picker, and mouse controls—are working and actively being tested across terminals and platforms.
+> - **musicTUI (Terminal):** Newly implemented 1:1 `musicGUI` parity features (including the 3-column structural grid & spatial navigation, native streaming sources like YouTube Music, SoundCloud, Radio, Podcasts with Episode Notes & offline downloads, iHeartRadio, DJ Automix crossfades, 5 vocal/percussion visualizer modes + Vocal Contour, Audio Telemetry meters, interactive 10-band Equalizer, live `Ctrl+T` Theme Picker, and mouse controls) are working and actively being tested across terminals and platforms.
 > - **musicGUI (Linux Desktop):** Exercised on Omarchy/Hyprland and X11 virtual displays; other Linux desktop environments and non-Linux desktop ports remain unverified.
 > - **Both Players:** Unofficial public streaming integrations (YouTube Music, SoundCloud, Radio, Podcasts, iHeartRadio), embedded Pandora/TIDAL players, and vocal/percussion visualizer separation + lyrics timing sync are implemented and continue to receive live tuning and testing.
 
 Play Plex, Spotify, Radio, Podcasts, YouTube Music, and SoundCloud from the terminal with **musicTUI** or from the [Linux desktop with **musicGUI**](#musicgui-on-linux). Both players share 1:1 feature parity along with your library connections, listening library, queue, playback position, themes, and 10-band equalizer.
 
-![musicTUI — 3-column workspace in Ghostty (Midnight Neon theme, demo data)](docs/musicTUI_gh.png)
+![musicTUI: 3-column workspace in Ghostty (Midnight Neon theme, demo data)](docs/musicTUI_gh.png)
 
-![musicGUI — Linux desktop workspace (Midnight Neon theme, demo data)](docs/musicGUI_now_playing.png)
+![musicGUI: Linux desktop workspace (Midnight Neon theme, demo data)](docs/musicGUI_now_playing.png)
 
 ---
 
@@ -84,24 +84,24 @@ Play Plex, Spotify, Radio, Podcasts, YouTube Music, and SoundCloud from the term
 
 Both **musicTUI** (cross-platform terminal) and **musicGUI** (Linux desktop) share 1:1 feature parity and the same local profile:
 
-- **Plex & Spotify playback** — stream original lossless/lossy files directly from your Plex server (no Spotify account required) and/or connect Spotify Premium to browse Liked Songs, search the catalog, and manage playlists.
-- **Native Streaming Studio (Radio, Podcasts, YouTube Music, SoundCloud, iHeartRadio)** — search and play public streams through the native audio engine, equalizer, visualizers, and telemetry meters. Browse Podcasts with formatted **Episode Notes**, chapter timestamps, offline downloads, and per-show auto-downloads; use the 3-mode **YouTube Music Import Guide** (Playlist URL, Song links, or Google Takeout CSV); launch **Pandora** and **TIDAL** web players.
-- **DJ Automix** — build genre/year/decade mixes from your Plex library with configurable **2–12 second equal-power crossfades**.
-- **Sleek 3-Column Grid & Intuitive Navigation** — grouped `Player / Library / Streaming` sidebar, glowing active-pane rails & vertical grid dividers, symmetrical `← / →` spatial navigation, context-aware bottom shortcut pill, and full click/scroll mouse support.
-- **14 Audio Visualizers × 5 Response Modes + Vocal Contour** — embedded live visualizer right on Now Playing (`b`/`B` to switch scenes) plus borderless fullscreen mode (`v`). Cycle **Blend**, **Vocal focus**, **Rhythm only**, **Beats only**, and **Original** (`Shift+V`), with **Volume-reactive visualizers** (`pactl`/`wpctl` on Linux), **Visual intensity (0–200%)**, and theme-synced truecolor bloom.
-- **Audio Telemetry & Interactive 10-Band Equalizer** — toggle live stereo `L`/`R` dBFS peak meters, Low/Mid/High bands, Energy sparkline, BPM, queue time left, and session timer (`T`), plus an interactive 10-band graphic EQ (`31 Hz–16 kHz`, `±12 dB`, presets, bypass, Flat reset) with **`E`**.
-- **Accurate Synced Lyrics** — live clock interpolation + `240 ms` display lead matching across TUI and GUI, centered word-timed highlighting, manual scroll + **`Enter`-to-seek**, `100 ms` / line timing offsets, two-line caption overlay in fullscreen visualizer mode, and automatic LRCLIB lookup for YouTube Music & SoundCloud streams.
-- **17 Themes & Live Theme Picker (`Ctrl+T`)** — `Auto` plus 16 built-in themes (including **Midnight Neon**, **Synthwave**, and **Kanagawa**) with live swatch preview and synchronized visualizer palettes.
-- **Pixel-Perfect Album Artwork** — crisp album, podcast, and station covers via Kitty Unicode placeholders ([kitty](https://sw.kovidgoyal.net/kitty/), [Ghostty](https://ghostty.org)), Sixel (Windows Terminal, Konsole, WezTerm, foot), iTerm2 inline images, or truecolor half-block fallback everywhere else.
-- **Resume listening, Media Keys & Single Binary** — restores your queue, song, and position paused across restarts and between TUI/GUI; Linux MPRIS media-key support; embedded Rust audio bridge with zero external audio-engine installs.
+- **Plex & Spotify playback:** stream original lossless/lossy files directly from your Plex server (no Spotify account required) and/or connect Spotify Premium to browse Liked Songs, search the catalog, and manage playlists.
+- **Native Streaming Studio (Radio, Podcasts, YouTube Music, SoundCloud, iHeartRadio):** search and play public streams through the native audio engine, equalizer, visualizers, and telemetry meters. Browse Podcasts with formatted **Episode Notes**, chapter timestamps, offline downloads, and per-show auto-downloads; use the 3-mode **YouTube Music Import Guide** (Playlist URL, Song links, or Google Takeout CSV); launch **Pandora** and **TIDAL** web players.
+- **DJ Automix:** build genre/year/decade mixes from your Plex library with configurable **2 to 12 second equal-power crossfades**.
+- **Sleek 3-Column Grid & Intuitive Navigation:** grouped `Player / Library / Streaming` sidebar, glowing active-pane rails & vertical grid dividers, symmetrical `← / →` spatial navigation, context-aware bottom shortcut pill, and full click/scroll mouse support.
+- **14 Audio Visualizers × 5 Response Modes + Vocal Contour:** embedded live visualizer right on Now Playing (`b`/`B` to switch scenes) plus borderless fullscreen mode (`v`). Cycle **Blend**, **Vocal focus**, **Rhythm only**, **Beats only**, and **Original** (`Shift+V`), with **Volume-reactive visualizers** (`pactl`/`wpctl` on Linux), **Visual intensity (0 to 200%)**, and theme-synced truecolor bloom.
+- **Audio Telemetry & Interactive 10-Band Equalizer:** toggle live stereo `L`/`R` dBFS peak meters, Low/Mid/High bands, Energy sparkline, BPM, queue time left, and session timer (`T`), plus an interactive 10-band graphic EQ (`31 Hz to 16 kHz`, `±12 dB`, presets, bypass, Flat reset) with **`E`**.
+- **Accurate Synced Lyrics:** live clock interpolation + `240 ms` display lead matching across TUI and GUI, centered word-timed highlighting, manual scroll + **`Enter`-to-seek**, `100 ms` / line timing offsets, two-line caption overlay in fullscreen visualizer mode, and automatic LRCLIB lookup for YouTube Music & SoundCloud streams.
+- **17 Themes & Live Theme Picker (`Ctrl+T`):** `Auto` plus 16 built-in themes (including **Midnight Neon**, **Synthwave**, and **Kanagawa**) with live swatch preview and synchronized visualizer palettes.
+- **Pixel-Perfect Album Artwork:** crisp album, podcast, and station covers via Kitty Unicode placeholders ([kitty](https://sw.kovidgoyal.net/kitty/), [Ghostty](https://ghostty.org)), Sixel (Windows Terminal, Konsole, WezTerm, foot), iTerm2 inline images, or truecolor half-block fallback everywhere else.
+- **Resume listening, Media Keys & Single Binary:** restores your queue, song, and position paused across restarts and between TUI/GUI; Linux MPRIS media-key support; embedded Rust audio bridge with zero external audio-engine installs.
 
 ---
 
 ## What You Need Before Starting
 
-1. **A music source** — a Plex server with a music library, Spotify Premium for Spotify streaming, or both.
+1. **A music source:** a Plex server with a music library, Spotify Premium for Spotify streaming, or both.
 2. **A computer** running Linux, macOS, or Windows.
-3. **A terminal** — The built-in terminal app on your computer works fine.
+3. **A terminal:** the built-in terminal app on your computer works fine.
 
 That's it. No programming experience needed.
 
@@ -111,26 +111,26 @@ That's it. No programming experience needed.
 
 ### Download (Recommended)
 
-This is the easiest way. You download the app and run it — no compiling, no setup tools.
+This is the easiest way. You download the app and run it, with no compiling and no setup tools.
 
 1. Go to the [Releases page](https://github.com/iamteedoh/musicTUI/releases/latest).
 2. Download the file for your system:
    - **Linux (Intel/AMD, most PCs)**: `musicTUI-linux-amd64.tar.gz`
-   - **Linux (ARM — Raspberry Pi 4/5, ARM servers)**: `musicTUI-linux-arm64.tar.gz`
+   - **Linux (ARM: Raspberry Pi 4/5, ARM servers)**: `musicTUI-linux-arm64.tar.gz`
    - **Mac (Apple Silicon / M1-M4)**: `musicTUI-darwin-arm64.tar.gz`
    - **Mac (Intel)**: `musicTUI-darwin-amd64.tar.gz`
    - **Windows**: `musicTUI-windows-amd64.zip`
 
 3. Extract the downloaded file:
 
-   **Linux / Mac** — open a terminal and run:
+   **Linux / Mac:** open a terminal and run:
    ```
    tar xzf musicTUI-*.tar.gz
    ```
 
-   **Windows** — right-click the `.zip` file and select "Extract All."
+   **Windows:** right-click the `.zip` file and select "Extract All."
 
-4. You will have a single file: `musicTUI` (or `musicTUI.exe` on Windows). The audio engine is embedded inside — no extra files needed.
+4. You will have a single file: `musicTUI` (or `musicTUI.exe` on Windows). The audio engine is embedded inside, so no extra files are needed.
 
 5. (Optional) Move it to a folder in your system PATH so you can run `musicTUI` from anywhere:
 
@@ -180,12 +180,12 @@ GUI to update it. The built-in release updater is for the terminal player.
 
 ### Desktop & Terminal Listening Tools (1:1 Parity)
 
-![musicGUI — Podcasts with formatted Episode Notes and Queue (demo data)](docs/musicGUI_podcasts.png)
+![musicGUI: Podcasts with formatted Episode Notes and Queue (demo data)](docs/musicGUI_podcasts.png)
 
 - **Themes & Sidebar Customization**: Choose from **17 theme options** (`Auto` + 16 built-in palettes including **Midnight Neon**, **Synthwave**, and **Kanagawa**). In musicGUI, click or right-click the palette button; in musicTUI, press **`Ctrl+T`** for the live-preview swatch picker. The hero stage, visualizer, and equalizer automatically sync to the active palette. Under **Settings → Sidebar sources**, hide unused services or choose **Show all** without losing saved connections, playlists, or downloads.
 - **Audio Telemetry (`T`)**: Toggle live stereo `L`/`R` peak dBFS meters, Low/Mid/High energy bars, energy sparkline history, BPM, queue time left, and session listening time. All meters stay 100% local and send no analytics.
-- **Synced Lyrics (`l`)**: Controls stay directly above the scrolling words (`[ ]` ±100 ms, `{ }` ±1 line, `\` reset, `Ctrl+R` reload). Both musicGUI and musicTUI apply a `240 ms` display lead + live clock interpolation while playing while keeping your saved timing offset centered cleanly at `0 ms`. Click any timed line in musicGUI—or scroll and press **`Enter`** in musicTUI—to seek directly to that line.
-- **DJ Automix**: Draw up to 50 Plex tracks filtered by genre, release year, decade, or a combination, with configurable equal-power crossfades (**2–12 seconds**). Starting a mix replaces the shared queue after confirmation.
+- **Synced Lyrics (`l`)**: Controls stay directly above the scrolling words (`[ ]` ±100 ms, `{ }` ±1 line, `\` reset, `Ctrl+R` reload). Both musicGUI and musicTUI apply a `240 ms` display lead + live clock interpolation while playing while keeping your saved timing offset centered cleanly at `0 ms`. Click any timed line in musicGUI, or scroll and press **`Enter`** in musicTUI, to seek directly to that line.
+- **DJ Automix**: Draw up to 50 Plex tracks filtered by genre, release year, decade, or a combination, with configurable equal-power crossfades (**2 to 12 seconds**). Starting a mix replaces the shared queue after confirmation.
 - **Radio & Podcasts**: **Radio** searches [Radio Browser](https://www.radio-browser.info/) by station or genre and accepts direct public stream URLs. **Podcasts** accepts public RSS feeds and searches the Apple podcast directory. Clicking an episode opens formatted **Episode Notes** (paragraphs, bullets, and chapter timestamp chips) with explicit Play and Download controls instead of auto-playing. Download individual episodes (`d`) or enable **Auto** per show to save its latest episode on launch and every 30 minutes while running (up to 512 MiB each in the profile's private `listening` directory).
 - **Library & Streaming Groups**: **Library** keeps Plex Music, Liked songs, Playlists, Podcasts, and Import together. **Streaming** holds Spotify, Radio, YouTube Music, Pandora, SoundCloud, TIDAL, and iHeartRadio.
 - **Optional Stream Helpers**: Install **FFmpeg** for native radio, podcasts, iHeartRadio, and public music streams. For YouTube and SoundCloud, install a current [yt-dlp](https://github.com/yt-dlp/yt-dlp#dependencies) with its JavaScript components and Node.js or Deno. For richer song/album metadata, install [ytmusicapi](https://ytmusicapi.readthedocs.io/) from your distribution or run `make install-ytmusic` with Python 3 and venv (regular YouTube search is the fallback).
@@ -194,7 +194,7 @@ GUI to update it. The built-in release updater is for the terminal player.
   - **Song links**: Accepts one track link per line (requires `ytmusicapi`, saves a local track list up to 250 songs).
   - **Takeout CSV**: Reads a playlist’s `-videos.csv` from [Google Takeout](https://takeout.google.com/) (up to 250 songs / 512 KiB) so private playlists can stay private.
 - **Streaming Lyrics & Resilient Playback**: **Lyrics** automatically looks up YouTube Music and SoundCloud songs on [LRCLIB](https://lrclib.net/) by title, artist, duration, and album. **SoundCloud** supports searches, public tracks, and set links; **iHeartRadio** searches live stations. All streams route through **Now playing**, the 10-band EQ, visualizers, and telemetry meters. If a stream drops early, playback attempts one automatic reconnect at the stopped timestamp. Press **`x`** (musicTUI) or **End stream** (musicGUI) to return cleanly to your paused Plex/Spotify queue.
-- **Terms & External Players**: Streaming sources are unofficial public integrations using no sign-in, browser cookies, or subscription access; only play streams you have permission to access and review the [YouTube terms on automated access](https://www.youtube.com/static?template=terms). **Pandora and TIDAL** open in their own web players (embedded in the Linux desktop window in musicGUI—install `gst-plugins-good gst-libav` on Arch or `gstreamer1.0-plugins-good gstreamer1.0-libav` on Debian/Ubuntu; browser launcher in musicTUI). Their audio stays outside the native EQ, visualizer, and Automix. [TIDAL lists Linux as unsupported](https://support.tidal.com/hc/en-us/articles/115005872445-System-Requirements).
+- **Terms & External Players**: Streaming sources are unofficial public integrations using no sign-in, browser cookies, or subscription access; only play streams you have permission to access and review the [YouTube terms on automated access](https://www.youtube.com/static?template=terms). **Pandora and TIDAL** open in their own web players (embedded in the Linux desktop window in musicGUI, which requires `gst-plugins-good gst-libav` on Arch or `gstreamer1.0-plugins-good gstreamer1.0-libav` on Debian/Ubuntu, and a browser launcher in musicTUI). Their audio stays outside the native EQ, visualizer, and Automix. [TIDAL lists Linux as unsupported](https://support.tidal.com/hc/en-us/articles/115005872445-System-Requirements).
 
 ### Desktop shortcuts and visualizers
 
@@ -214,7 +214,7 @@ GUI to update it. The built-in release updater is for the terminal player.
   Drag **Visual intensity** to preview your current scene at the same listening volume. **0%** holds a still frame, **100%** is the default and **200%** gives the strongest response. Use the reset arrow to return to 100%. The slider changes only the visuals. Turning the switch off keeps your saved intensity for next time.
 
   On Linux, the GUI follows the player slider and the default output's volume and mute through `pactl` (PulseAudio or PipeWire's PulseAudio service). With only `wpctl` available it checks the WirePlumber output once a second during playback. Without either tool it follows the player slider alone. This feature never adjusts your system volume.
-- Choose one of ten EQ presets or Flat, drag/adjust any of the ten bands (`31 Hz–16 kHz`) by up to `±12 dB`, or reset a band (`0` / double-click). Bypass keeps the curve intact. Both musicGUI and musicTUI (**`E`** or **Equalizer** in the sidebar) provide the full interactive 10-band graphic EQ.
+- Choose one of ten EQ presets or Flat, drag/adjust any of the ten bands (`31 Hz to 16 kHz`) by up to `±12 dB`, or reset a band (`0` / double-click). Bypass keeps the curve intact. Both musicGUI and musicTUI (**`E`** or **Equalizer** in the sidebar) provide the full interactive 10-band graphic EQ.
 - Press **?** for shortcuts, **`Ctrl+T`** for themes (TUI), and **`q` / `Ctrl+C`** (TUI) or **`Ctrl+Q`** (GUI) to quit.
 
 The Linux build has been exercised on Omarchy with Hyprland and in an X11
@@ -253,7 +253,7 @@ For Spotify playback, create a Spotify Developer App to authorize access to your
    - **Redirect URIs**: Type `http://127.0.0.1:8888/callback` and click **Add**
    - **Which APIs?**: Check **Web API**
 5. Click **Save**.
-6. On the app page, you will see your **Client ID** — a long string of letters and numbers. Copy it. You will need it in a moment.
+6. On the app page, you will see your **Client ID** (a long string of letters and numbers). Copy it; you will need it in a moment.
 
 > **Important**: You do NOT need the Client Secret. musicTUI uses a secure method (called PKCE) that does not require it.
 
@@ -270,7 +270,7 @@ While your app is in "Development mode" (the default), you must add your Spotify
 
 ### The app walks you through this automatically
 
-You don't actually need to read the steps above in detail — on first launch, musicTUI runs a built-in onboarding wizard that walks you through creating the Spotify developer app, adds your account, and asks you to paste the Client ID. Just launch it:
+You don't actually need to read the steps above in detail. On first launch, musicTUI runs a built-in onboarding wizard that walks you through creating the Spotify developer app, adds your account, and asks you to paste the Client ID. Just launch it:
 
 ```
 musicTUI
@@ -298,7 +298,7 @@ The steps in Section 1 and Section 2 are there for reference if you want to unde
 
 Run `musicTUI` for the installed release or `./dist/musicTUI` for a local build from the repository root. With a fresh profile, press **P** for Plex or **Enter** for Spotify. A saved Plex-only profile reopens its music library.
 
-- Press **Esc** to skip the wizard — you can re-open it later by pressing **Ctrl+L** on the Home screen.
+- Press **Esc** to skip the wizard. You can re-open it later by pressing **Ctrl+L** on the Home screen.
 - Press **Ctrl+L** after setup to re-authenticate if your session expires.
 
 ---
@@ -309,24 +309,24 @@ Run `musicTUI` for the installed release or `./dist/musicTUI` for a local build 
 
 On wide terminals (`>= 112` columns), **musicTUI** mirrors **musicGUI**'s three-column workspace separated by clean hairline grid dividers:
 
-- **Left column (`MENU`)** — Grouped navigation (`PLAYER`, `LIBRARY`, `STREAMING`, plus `Settings` and `Shortcuts`).
-- **Center column (`NOW PLAYING` / active view)** — Now Playing embeds the live audio visualizer, Audio Telemetry strip (`T`), and optional inline 10-band Equalizer (`E`). Other views fill the center column with your Plex library, Liked Songs, Playlists, DJ Automix, Equalizer, Radio, Podcasts, YouTube Music, SoundCloud, or iHeartRadio.
-- **Right column (`QUEUE · LYRICS`)** — Album/station cover art over tabbed **Queue** and **Lyrics** panes (`W` hides/shows the panel).
-- **Top header & bottom transport** — Search box (`/`), connection dot, Theme pill (`Ctrl+T`), `T`/`E`/`W` quick toggles on top; seek bar, playback clock, volume, and a **context-aware Focus Pill + shortcuts** at the bottom.
+- **Left column (`MENU`):** Grouped navigation (`PLAYER`, `LIBRARY`, `STREAMING`, plus `Settings` and `Shortcuts`).
+- **Center column (`NOW PLAYING` / active view):** Now Playing embeds the live audio visualizer, Audio Telemetry strip (`T`), and optional inline 10-band Equalizer (`E`). Other views fill the center column with your Plex library, Liked Songs, Playlists, DJ Automix, Equalizer, Radio, Podcasts, YouTube Music, SoundCloud, or iHeartRadio.
+- **Right column (`QUEUE · LYRICS`):** Album/station cover art over tabbed **Queue** and **Lyrics** panes (`W` hides/shows the panel).
+- **Top header & bottom transport:** Search box (`/`), connection dot, Theme pill (`Ctrl+T`), `T`/`E`/`W` quick toggles on top; seek bar, playback clock, volume, and a **context-aware Focus Pill + shortcuts** at the bottom.
 
 Whichever pane currently owns your keyboard lights up with a glowing accent top rail (`━━ ● NOW PLAYING ━━`), a highlighted vertical divider (`┃`), and a matching Focus Pill in the bottom bar so you always know where you are and which shortcuts apply.
 
-Medium (`80–111` cols) and narrow (`< 80` cols) terminals smoothly collapse to 2-column and single-column layouts with a compact top tab bar.
+Medium (`80 to 111` cols) and narrow (`< 80` cols) terminals smoothly collapse to 2-column and single-column layouts with a compact top tab bar.
 
 ### Moving Between Panels (Keyboard & Mouse)
 
 Navigation is strictly spatial across the three columns:
 
-- **`←` / `→`** — Move left and right across **`Sidebar ↔ Main View ↔ Queue`** on wide terminals (in `Settings`, `Equalizer`, and `DJ Automix`, `←`/`→` adjust sliders/values and **`Esc`** returns cleanly to the Sidebar).
-- **`↑` / `↓`** (or **`k` / `j`**) — Browse items in the focused pane. In the Sidebar, press **`Enter`** or **`→`** to open the highlighted view.
-- **`Tab` / `Shift+Tab`** — Cycle focus forward or backward through **`Sidebar → Main View → Queue`** from anywhere.
-- **`Esc`** — Universal back step (closes search/filter/notes/modals, or steps back from the active view to the Sidebar).
-- **Mouse support** — Click any sidebar entry to open it, click the top bar (`⌕ Search`, `◆ Theme`, `T`, `E`, `W`) to trigger quick actions, click the Now Playing `◀ Scene ▶` or response badge to cycle visuals, click `Queue` / `Lyrics` tabs on the right, click the progress bar to seek, click the transport bar to play/pause, and scroll lists/lyrics/episode notes with the wheel.
+- **`←` / `→`:** Move left and right across **`Sidebar ↔ Main View ↔ Queue`** on wide terminals (in `Settings`, `Equalizer`, and `DJ Automix`, `←`/`→` adjust sliders/values and **`Esc`** returns cleanly to the Sidebar).
+- **`↑` / `↓`** (or **`k` / `j`**): Browse items in the focused pane. In the Sidebar, press **`Enter`** or **`→`** to open the highlighted view.
+- **`Tab` / `Shift+Tab`:** Cycle focus forward or backward through **`Sidebar → Main View → Queue`** from anywhere.
+- **`Esc`:** Universal back step (closes search/filter/notes/modals, or steps back from the active view to the Sidebar).
+- **Mouse support:** Click any sidebar entry to open it, click the top bar (`⌕ Search`, `◆ Theme`, `T`, `E`, `W`) to trigger quick actions, click the Now Playing `◀ Scene ▶` or response badge to cycle visuals, click `Queue` / `Lyrics` tabs on the right, click the progress bar to seek, click the transport bar to play/pause, and scroll lists/lyrics/episode notes with the wheel.
 
 ### Resume listening
 
@@ -400,11 +400,11 @@ The current volume is shown in the bottom status bar.
 
 Select **Liked Songs** from the navigation tabs to browse your Liked Songs (what the Spotify API calls "saved tracks").
 
-> **Where is the "Liked Songs" playlist?** On spotify.com, Liked Songs is presented as if it were a playlist — but in Spotify's API it isn't one, so it can never appear in the playlists list. Open it from the Liked Songs tab.
+> **Where is the "Liked Songs" playlist?** On spotify.com, Liked Songs is presented as if it were a playlist, but in Spotify's API it isn't one, so it can never appear in the playlists list. Open it from the Liked Songs tab.
 
-- **j** / **k** — Scroll through your tracks
-- **Enter** — Play the selected track and keep upcoming songs
-- **a** — Add to the queue. **S** saves to a playlist.
+- **j** / **k**: Scroll through your tracks
+- **Enter**: Play the selected track and keep upcoming songs
+- **a**: Add to the queue. **S** saves to a playlist.
 - More tracks load automatically as you scroll down
 
 ---
@@ -450,15 +450,15 @@ Press **S** on a song to save it to a playlist on the same service. For Plex, pi
 
 The management instructions below cover Spotify playlists.
 
-> **Why do I see fewer playlists than on spotify.com?** Spotify's API does not expose **Spotify-created playlists** — Discover Weekly, Release Radar, Daily Mixes, Blends, and editorial lists like Today's Top Hits — to third-party apps (removed for development-mode apps in November 2024). musicTUI shows every playlist the API provides: the ones you own or follow from other users. **Liked Songs** isn't a playlist in the API either — it has its own **Liked Songs** entry in the navigation tabs.
+> **Why do I see fewer playlists than on spotify.com?** Spotify's API does not expose **Spotify-created playlists** (Discover Weekly, Release Radar, Daily Mixes, Blends, and editorial lists like Today's Top Hits) to third-party apps (removed for development-mode apps in November 2024). musicTUI shows every playlist the API provides: the ones you own or follow from other users. **Liked Songs** isn't a playlist in the API either; it has its own **Liked Songs** entry in the navigation tabs.
 
 ### Creating a Playlist
 
 1. Navigate to any playlist in the **Playlists** tab.
 2. Press **c**.
 3. A popup appears with two fields:
-   - **Name** — Type the playlist name (required)
-   - **Description** — Press **Tab** to switch to this field (optional)
+   - **Name:** Type the playlist name (required)
+   - **Description:** Press **Tab** to switch to this field (optional)
 4. Press **Enter** to create the playlist.
 5. Press **Esc** to cancel.
 
@@ -524,7 +524,7 @@ Press **l** to toggle inline lyrics (switching the right panel to **Lyrics**) or
 
 If the highlight is late, press **]** to advance it by 100 ms; if it is early, press **[** to delay it by 100 ms. **Backslash (`\`)** resets both timing controls. Use **{** and **}** only for large multi-second line shifts. Both offsets persist as `lyrics_line_offset` and `lyrics_offset_ms` in `config.toml`.
 
-When Plex has timed lyrics, musicTUI uses them first. For missing or untimed Plex/Spotify lyrics—and automatically for YouTube Music and SoundCloud streams—musicTUI queries [LRCLIB](https://lrclib.net/) by title, artist, album, and duration. Set `MUSICTUI_PLEX_LYRICS=local` to keep Plex lookups strictly local. Press **Ctrl+R** while lyrics are visible to reload or retry. See [adding local lyrics to Plex](https://support.plex.tv/articles/215916117-adding-local-lyrics/).
+When Plex has timed lyrics, musicTUI uses them first. For missing or untimed Plex/Spotify lyrics (and automatically for YouTube Music and SoundCloud streams), musicTUI queries [LRCLIB](https://lrclib.net/) by title, artist, album, and duration. Set `MUSICTUI_PLEX_LYRICS=local` to keep Plex lookups strictly local. Press **Ctrl+R** while lyrics are visible to reload or retry. See [adding local lyrics to Plex](https://support.plex.tv/articles/215916117-adding-local-lyrics/).
 
 ---
 
@@ -534,21 +534,21 @@ The listening view uses native album artwork on supported Kitty, Sixel and iTerm
 
 The library previews the selected cover while playback is idle. Once a song is loaded, the cover follows the playing song.
 
-- **Pixel-perfect (the real cover image)** — in terminals that support the kitty graphics protocol's Unicode placeholders: [kitty](https://sw.kovidgoyal.net/kitty/) and [Ghostty](https://ghostty.org). Detected automatically. Here's what to expect in Ghostty:
+- **Pixel-perfect (the real cover image):** in terminals that support the kitty graphics protocol's Unicode placeholders: [kitty](https://sw.kovidgoyal.net/kitty/) and [Ghostty](https://ghostty.org). Detected automatically. Here's what to expect in Ghostty:
 
-  ![musicTUI — Fullscreen Mariposa visualizer with Vocal Contour and synced lyrics (demo data)](docs/artwork_ghostty.png)
+  ![musicTUI: Fullscreen Mariposa visualizer with Vocal Contour and synced lyrics (demo data)](docs/artwork_ghostty.png)
 
-- **Pixel-perfect via sixel** — in terminals that speak sixel graphics: **Windows Terminal 1.22+**, WezTerm, xterm (`-ti vt340`), mintty, foot and **Konsole**. Also detected automatically, so Windows gets the real cover rather than character art.
+- **Pixel-perfect via sixel:** in terminals that speak sixel graphics: **Windows Terminal 1.22+**, WezTerm, xterm (`-ti vt340`), mintty, foot and **Konsole**. Also detected automatically, so Windows gets the real cover rather than character art.
 
-- **Pixel-perfect in iTerm2** — via iTerm2's own [inline images protocol](https://iterm2.com/documentation-images.html) (`OSC 1337 File=`). iTerm2 answers the kitty graphics query without rendering the placeholders musicTUI uses, and reports no usable cell size for sixel — so it gets its native protocol instead, which sizes images in character cells and needs neither.
+- **Pixel-perfect in iTerm2:** via iTerm2's own [inline images protocol](https://iterm2.com/documentation-images.html) (`OSC 1337 File=`). iTerm2 answers the kitty graphics query without rendering the placeholders musicTUI uses, and reports no usable cell size for sixel, so it gets its native protocol instead, which sizes images in character cells and needs neither.
 
-- **Character art** — everywhere else (Terminal.app, Warp, tmux, and any terminal that answers neither probe): the cover is drawn with colored block elements, each cell chosen by error minimization for the closest possible match. Character art is inherently limited by the terminal's cell grid.
+- **Character art:** everywhere else (Terminal.app, Warp, tmux, and any terminal that answers neither probe): the cover is drawn with colored block elements, each cell chosen by error minimization for the closest possible match. Character art is inherently limited by the terminal's cell grid.
 
 Detection asks the terminal directly (a kitty graphics query plus the Primary Device Attributes reply, where sixel is attribute `4`) rather than guessing from `$TERM`. Sixel additionally needs the terminal to report its cell size in pixels; if it won't, musicTUI falls back to character art rather than misplacing the image. iTerm2 is the exception: it names itself (`TERM_PROGRAM`, or `LC_TERMINAL` over ssh) and is routed to its native protocol.
 
 Run `musicTUI --caps` inside a terminal to see exactly what it reports and which renderer that selects.
 
-> **Note on Konsole.** Konsole answers the kitty graphics query affirmatively because it implements image *transmission*, but it has no support for the protocol's Unicode placeholders — the part that binds an image to a rectangle of cells. It therefore uses the sixel path, which it does implement fully. iTerm2 answers the same query the same way with the same gap — it uses its native inline-image protocol instead.
+> **Note on Konsole.** Konsole answers the kitty graphics query affirmatively because it implements image *transmission*, but it has no support for the protocol's Unicode placeholders (the part that binds an image to a rectangle of cells). It therefore uses the sixel path, which it does implement fully. iTerm2 answers the same query the same way with the same gap, so it uses its native inline-image protocol instead.
 
 Override auto-detection with `MUSICTUI_ARTWORK` when launching:
 
@@ -558,7 +558,7 @@ Override auto-detection with `MUSICTUI_ARTWORK` when launching:
 | `sixel` | Force pixel graphics via sixel |
 | `iterm2` | Force pixel graphics via iTerm2 inline images |
 | `blocks` | Force block-element character art (the universal fallback) |
-| `braille` | Braille-over-background character art — finer dots, more texture; some prefer it |
+| `braille` | Braille-over-background character art (finer dots, more texture; some prefer it) |
 
 Inside `tmux`, both pixel paths are disabled (the escapes would need passthrough wrapping) and character art is used.
 
@@ -566,9 +566,9 @@ Inside `tmux`, both pixel paths are disabled (the escapes would need passthrough
 
 Two tools exist for the "one specific cover never renders" class of problem (seen in Ghostty's kitty tier, where most covers work but the odd one stays blank):
 
-- **`MUSICTUI_ARTWORK_DEBUG=1 musicTUI`** — logs every artwork decision to `<cache>/musicTUI/artwork-debug.log` (set the variable to a file path to log elsewhere; `musicTUI --caps` prints the active destination). The log records which renderer was chosen and why, and for every kitty transmit: the cover's URL, image id, PNG/base64 size, chunk count and placement grid — plus any encode failure that fell back to block art. The app can't show any of this on screen: it *is* the screen.
+- **`MUSICTUI_ARTWORK_DEBUG=1 musicTUI`:** logs every artwork decision to `<cache>/musicTUI/artwork-debug.log` (set the variable to a file path to log elsewhere; `musicTUI --caps` prints the active destination). The log records which renderer was chosen and why, and for every kitty transmit: the cover's URL, image id, PNG/base64 size, chunk count and placement grid, plus any encode failure that fell back to block art. The app can't show any of this on screen: it *is* the screen.
 
-- **`musicTUI --artwork-probe [FILE|URL]`** — the terminal's side of the story. The app must send kitty graphics escapes with responses suppressed (`q=2` — a reply would land in the input stream as keystrokes), so a terminal that rejects a cover rejects it *silently*. The probe replays the exact same pipeline — same PNG encode, chunking, image id and virtual placement — outside the TUI with responses enabled, and prints the terminal's verdict (`OK`, or the rejection reason like `EFBIG`/`ENODATA`). On success it also prints a real placeholder grid, so you can tell "transmit rejected" apart from "transmit fine but placeholders don't render". With no argument it sends a generated cover-sized test image, which separates "this terminal's kitty pipeline is broken" from "this particular cover is rejected".
+- **`musicTUI --artwork-probe [FILE|URL]`:** the terminal's side of the story. The app must send kitty graphics escapes with responses suppressed (`q=2`, since a reply would land in the input stream as keystrokes), so a terminal that rejects a cover rejects it *silently*. The probe replays the exact same pipeline (same PNG encode, chunking, image id and virtual placement) outside the TUI with responses enabled, and prints the terminal's verdict (`OK`, or the rejection reason like `EFBIG`/`ENODATA`). On success it also prints a real placeholder grid, so you can tell "transmit rejected" apart from "transmit fine but placeholders don't render". With no argument it sends a generated cover-sized test image, which separates "this terminal's kitty pipeline is broken" from "this particular cover is rejected".
 
 The two compose: run the app with `MUSICTUI_ARTWORK_DEBUG=1`, play the track whose cover is missing, copy its URL out of the log, then `musicTUI --artwork-probe <that URL>` in the same terminal.
 
@@ -578,14 +578,14 @@ The two compose: run the app with `MUSICTUI_ARTWORK_DEBUG=1`, play the track who
 
 The live visualizer runs right inside **Now Playing** (press **b** / **B** or click `◀ Scene ▶` to switch scenes, **Shift+V** to cycle the 5 vocal/percussion response modes, **T** to toggle Audio Telemetry, and **E** to toggle the inline 10-band EQ). Press **v** during playback to expand into the borderless fullscreen listening view with cover art, track details, and live captions; press **f** for the animation alone, **m** / **M** to cycle all 14 scenes, and **Esc** to return.
 
-**Visualizer Response Modes (`Shift+V`)** — shared 1:1 with `musicGUI` across all 14 scenes:
-- **Blend** — Full mix with a warm luminous **Vocal Contour** trace layered across the scene.
-- **Vocal focus** — Amplifies the vocal trace and dims backing instruments between vocal phrases.
-- **Rhythm only** — Reacts to kicks, snares, and cymbals (Oscilloscope & Liquid trace recent drum envelopes).
-- **Beats only** — Pulses strictly on low-end kick beats.
-- **Original** — Pure full-spectrum animation without vocal/percussion sculpting.
+**Visualizer Response Modes (`Shift+V`)**, shared 1:1 with `musicGUI` across all 14 scenes:
+- **Blend:** Full mix with a warm luminous **Vocal Contour** trace layered across the scene.
+- **Vocal focus:** Amplifies the vocal trace and dims backing instruments between vocal phrases.
+- **Rhythm only:** Reacts to kicks, snares, and cymbals (Oscilloscope & Liquid trace recent drum envelopes).
+- **Beats only:** Pulses strictly on low-end kick beats.
+- **Original:** Pure full-spectrum animation without vocal/percussion sculpting.
 
-**Volume-reactive visualizers & Visual intensity (`0–200%`)** — enabled by default under **Settings**, following player volume plus Linux system output volume/mute via `pactl` or `wpctl` without ever modifying your system volume. Theme palettes automatically synchronize the visualizer's truecolor bloom colors.
+**Volume-reactive visualizers & Visual intensity (`0 to 200%`):** enabled by default under **Settings**, following player volume plus Linux system output volume/mute via `pactl` or `wpctl` without ever modifying your system volume. Theme palettes automatically synchronize the visualizer's truecolor bloom colors.
 
 **Mariposa** opens first in fullscreen listening view. The song determines the veins in a pair of luminous wings. Bass opens the wings, high frequencies lift the scales and each band shapes a different point along the edge. The colors come from the album cover, with a teal and violet palette for monochrome or missing covers. Press **b** inside the fullscreen listening view to jump straight back to Mariposa.
 
@@ -610,12 +610,12 @@ Adjust the visualizer with environment variables when launching musicTUI.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `MUSICTUI_VIZ_SMOOTHING` | `32` | Motion smoothing (0–100). Lower = snappier/twitchier, higher = smoother/floatier. |
+| `MUSICTUI_VIZ_SMOOTHING` | `32` | Motion smoothing (0 to 100). Lower = snappier/twitchier, higher = smoother/floatier. |
 | `MUSICTUI_VIZ_GAIN` | `2.0` | Peak height. Higher = taller bars. |
 | `MUSICTUI_VIZ_DYNRANGE_DB` | `60` | Contrast. Higher = spikier (low floor); lower = fuller/more body. |
 | `MUSICTUI_VIZ_DELAY_MS` | `0` | Sync offset (ms) between the visuals and the audio you hear. **Increase** if the visualizer runs ahead of the beat; **decrease** if it lags behind. |
 
-Example — a taller, snappier visualizer:
+Example (a taller, snappier visualizer):
 
 ```
 MUSICTUI_VIZ_GAIN=2.5 MUSICTUI_VIZ_SMOOTHING=12 musicTUI
@@ -631,7 +631,7 @@ Open **Settings** from the sidebar (or press **`Ctrl+T`** anywhere for the live-
 
 | Setting | What It Does |
 |---------|-------------|
-| **Theme** | Choose **Auto** (matches your terminal background) or any of **16 built-in themes**—including **Midnight Neon**, **Synthwave**, and **Kanagawa**—applied live across the UI, EQ, and visualizer palettes. |
+| **Theme** | Choose **Auto** (matches your terminal background) or any of **16 built-in themes** (including **Midnight Neon**, **Synthwave**, and **Kanagawa**), applied live across the UI, EQ, and visualizer palettes. |
 | **Check for duplicate playlists on startup** | When On, checks Spotify for duplicate and empty playlists on launch. |
 | **Equalizer preset / Open 10-band EQ / Bypass** | Cycle EQ presets, jump to the interactive 10-band graphic EQ (`E`), or toggle bypass while preserving your curve. |
 | **Visualizer scene & response mode** | Pick your default scene (14 options) and response mode (**Blend**, **Vocal focus**, **Rhythm only**, **Beats only**, **Original**). |
@@ -675,8 +675,8 @@ musicTUI stores its configuration at the OS user config directory:
 
 Point `--config-dir` (or `MUSICTUI_CONFIG_DIR`) at another directory to use a
 separate profile. Its config, saved credentials and import tokens are all kept
-there, so aiming it at an empty directory gives you a clean first run — the
-setup wizard — without disturbing your real configuration:
+there, so aiming it at an empty directory gives you a clean first run (the
+setup wizard) without disturbing your real configuration:
 
 ```bash
 musicTUI --config-dir /tmp/musictui-test
@@ -686,7 +686,7 @@ Here is a complete example with all available options:
 
 ```toml
 # Visual theme. "auto" (the default) matches your terminal's background,
-# or pin one of the 16 built-in themes —
+# or pin one of the 16 built-in themes:
 #   dark:   "midnight_neon", "synthwave", "kanagawa", "nord", "dracula",
 #           "catppuccin", "gruvbox", "tokyo_night"
 #   medium: "solarized", "everforest", "rose_pine_moon", "monokai_pro"
@@ -733,7 +733,7 @@ Hold **Shift** for uppercase letters. While typing, letters go into the text fie
 | **Shift+V** | Cycle 5 visualizer response modes (`Blend`, `Vocal focus`, `Rhythm only`, `Beats only`, `Original`) |
 | **v** | Open or close the fullscreen listening / visualizer view |
 | **m** / **M** | Mute/unmute audio (or cycle scenes in fullscreen `v`; move track in Spotify playlist) |
-| **1–9**, **0**, **f** | Jump to a numbered scene or toggle scene-only mode in fullscreen `v` |
+| **1 to 9**, **0**, **f** | Jump to a numbered scene or toggle scene-only mode in fullscreen `v` |
 | **E** | Toggle inline 10-band Equalizer on Now Playing, or open Equalizer view |
 | **T** | Toggle Audio Telemetry strip (`L`/`R` dBFS, bands, energy sparkline, BPM, timer) |
 | **W** | Toggle the right Queue/Lyrics side panel |
@@ -808,19 +808,19 @@ Hold **Shift** for uppercase letters. While typing, letters go into the text fie
 ### macOS: "Apple could not verify musicTUI is free of malware"
 The downloaded binary is not signed by an Apple Developer account, so macOS Gatekeeper blocks it by default. Two ways to bypass:
 
-- **Terminal** — remove the quarantine attribute:
+- **Terminal:** remove the quarantine attribute:
   ```
   xattr -d com.apple.quarantine /path/to/musicTUI
   ```
-- **Finder** — right-click the `musicTUI` binary → **Open** → **Open** again in the confirmation dialog. macOS remembers this decision.
+- **Finder:** right-click the `musicTUI` binary → **Open** → **Open** again in the confirmation dialog. macOS remembers this decision.
 
-### "Not connected — press Ctrl+L to log in"
+### "Not connected: press Ctrl+L to log in"
 You need to log in. Press **Ctrl+L** and complete the Spotify login in your browser.
 
-### "Not set up — press Ctrl+L to enter your Spotify Client ID"
+### "Not set up: press Ctrl+L to enter your Spotify Client ID"
 You haven't configured a Client ID yet. Press **Ctrl+L**, paste your Client ID into the popup, and press **Enter**. See [Setting Up Spotify](#setting-up-spotify) if you don't have one yet.
 
-### "Session expired — press Ctrl+L to re-authenticate"
+### "Session expired: press Ctrl+L to re-authenticate"
 Your saved login has expired. Press **Ctrl+L** to log in again. The old credentials are automatically cleaned up.
 
 ### "Auth error" or login fails
@@ -848,12 +848,12 @@ The audio engine is embedded in the binary and extracted automatically on first 
 - **Linux**: `~/.cache/musicTUI/bridge.log`
 - **Windows**: `%LOCALAPPDATA%\musicTUI\bridge.log`
 
-The log captures everything the audio bridge writes to stderr — librespot auth errors, audio device failures, and so on. Share the last ~30 lines if you report an issue.
+The log captures everything the audio bridge writes to stderr, including librespot auth errors, audio device failures, and so on. Share the last ~30 lines if you report an issue.
 
 Common causes:
-- **No Spotify Premium** — third-party clients cannot stream audio on Free accounts. This is a Spotify restriction, not a musicTUI bug.
-- **No working audio output device** — librespot will fail to initialize if no default output device is available.
-- **Permissions (macOS)** — on first launch, macOS may need to grant the binary permission to access audio output.
+- **No Spotify Premium:** third-party clients cannot stream audio on Free accounts. This is a Spotify restriction, not a musicTUI bug.
+- **No working audio output device:** librespot will fail to initialize if no default output device is available.
+- **Permissions (macOS):** on first launch, macOS may need to grant the binary permission to access audio output.
 
 ### Media keys don't work
 Media keys only work on Linux with D-Bus. On macOS and Windows, use the in-app keyboard shortcuts.
@@ -864,8 +864,8 @@ Media keys only work on Linux with D-Bus. On macOS and Windows, use the in-app k
 
 ### Prerequisites
 
-- **Go** 1.22 or newer — [Download Go](https://go.dev/dl/)
-- **Rust** 1.70 or newer — [Install Rust](https://rustup.rs/)
+- **Go** 1.22 or newer: [Download Go](https://go.dev/dl/)
+- **Rust** 1.70 or newer: [Install Rust](https://rustup.rs/)
 - **Linux only**: `libasound2-dev` package (for audio support)
   ```
   sudo apt install libasound2-dev    # Debian/Ubuntu

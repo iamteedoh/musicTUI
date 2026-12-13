@@ -107,7 +107,7 @@ func usage() {
 		fmt.Println("musicGUI [--config-dir DIR] [--version]")
 		return
 	}
-	fmt.Println("musicTUI — a terminal music player for Spotify")
+	fmt.Println("musicTUI: a terminal music player for Spotify")
 	fmt.Println("\nUsage:")
 	fmt.Println("  musicTUI                   Launch the player")
 	fmt.Println("  musicTUI --version         Print the version and exit")
@@ -126,7 +126,7 @@ func usage() {
 	fmt.Println("Run `musicTUI --caps` inside a terminal to see what it supports.")
 	fmt.Println("\nWhen a specific cover won't render, set MUSICTUI_ARTWORK_DEBUG=1 to")
 	fmt.Println("log every artwork decision (renderer choice, transmit sizes, image")
-	fmt.Println("ids, fallbacks) to <cache>/musicTUI/artwork-debug.log — or set it to")
+	fmt.Println("ids, fallbacks) to <cache>/musicTUI/artwork-debug.log, or set it to")
 	fmt.Println("a file path of your choice. The log records each cover's URL, which")
 	fmt.Println("`musicTUI --artwork-probe <URL>` can then replay in the same terminal")
 	fmt.Println("to capture the rejection reason the app itself must suppress.")
@@ -149,7 +149,7 @@ func printCaps() {
 		style = "braille (character art)"
 	}
 
-	// What theme = "auto" would pick here — the probe's background answer,
+	// What theme = "auto" would pick here: the probe's background answer,
 	// falling back to COLORFGBG, falling back to dark (MUS-32).
 	bg := caps.Bg
 	if bg == "" {
@@ -157,7 +157,7 @@ func printCaps() {
 	}
 	auto := theme.Resolve(theme.Auto, caps.Bg)
 
-	fmt.Printf("musicTUI %s — terminal capabilities\n\n", Version)
+	fmt.Printf("musicTUI %s: terminal capabilities\n\n", Version)
 	fmt.Printf("  TERM           %s\n", os.Getenv("TERM"))
 	fmt.Printf("  TERM_PROGRAM   %s\n", os.Getenv("TERM_PROGRAM"))
 	fmt.Printf("  kitty graphics %t\n", caps.Kitty)
@@ -173,7 +173,7 @@ func printCaps() {
 
 	if caps.CellW == 0 || caps.CellH == 0 {
 		fmt.Println("\n  No usable cell size: the terminal answered neither CSI 16 t nor an")
-		fmt.Println("  exact CSI 14 t / CSI 18 t pair. Sixel is disabled — an image scaled")
+		fmt.Println("  exact CSI 14 t / CSI 18 t pair. Sixel is disabled because an image scaled")
 		fmt.Println("  against a guessed cell size would spill outside its panel.")
 		if detected == components.StyleITerm2 {
 			fmt.Println("  The iTerm2 tier is unaffected: its images are sized in cells.")
@@ -182,7 +182,7 @@ func printCaps() {
 }
 
 // loadProbeImage resolves the --artwork-probe source: an http(s) URL (a cover
-// URL from the artwork debug log), a local image file, or — with no source —
+// URL from the artwork debug log), a local image file, or (with no source)
 // a generated cover-sized test image that separates "this terminal's kitty
 // pipeline is broken" from "this particular cover is rejected".
 func loadProbeImage(src string) (image.Image, string, error) {
@@ -212,7 +212,7 @@ func loadProbeImage(src string) (image.Image, string, error) {
 // terminal responses enabled and prints what the terminal said. This exists
 // because the app must send its graphics escapes with responses suppressed
 // (a reply would be parsed as keystrokes), so a terminal that rejects a
-// specific cover does it silently — the panel stays empty and the reason is
+// specific cover does it silently: the panel stays empty and the reason is
 // discarded. Run this inside the misbehaving terminal.
 func runArtworkProbe(src string) {
 	img, label, err := loadProbeImage(src)
@@ -234,7 +234,7 @@ func runArtworkProbe(src string) {
 }
 
 func printProbeReport(label string, r components.KittyProbeReport) {
-	fmt.Printf("musicTUI %s — kitty graphics probe\n\n", Version)
+	fmt.Printf("musicTUI %s: kitty graphics probe\n\n", Version)
 	fmt.Printf("  source        %s\n", label)
 	fmt.Printf("  decoded       %dx%d px\n", r.SrcW, r.SrcH)
 
@@ -259,7 +259,7 @@ func printProbeReport(label string, r components.KittyProbeReport) {
 
 	switch {
 	case r.TransmitOK() && r.PlacementOK():
-		fmt.Println("  The terminal accepted this cover — it stored the image and bound a")
+		fmt.Println("  The terminal accepted this cover: it stored the image and bound a")
 		fmt.Println("  virtual placement to it. Below is the same placeholder text the app")
 		fmt.Println("  prints; the terminal draws the image over those cells itself:")
 		fmt.Println()
@@ -268,20 +268,20 @@ func printProbeReport(label string, r components.KittyProbeReport) {
 		fmt.Println("  The cover above: the whole kitty pipeline works for this image, and")
 		fmt.Println("  a blank panel in the app is NOT this terminal refusing the picture.")
 		fmt.Println("  Literal glyphs (boxes/tofu) above, despite both OKs: the fault is in")
-		fmt.Println("  the placeholder text layer, not the image transfer — most likely the")
+		fmt.Println("  the placeholder text layer, not the image transfer; most likely the")
 		fmt.Println("  image id carried in the foreground color, which anything below a")
 		fmt.Println("  TrueColor profile quantizes into a different (nonexistent) id.")
 		if p := components.ColorProfileName(); p != "TrueColor" {
-			fmt.Printf("  NOTE: the color profile here is %s — that alone corrupts the id.\n", p)
+			fmt.Printf("  NOTE: the color profile here is %s; that alone corrupts the id.\n", p)
 		}
 		fmt.Printf("\n  Image %d stays in this terminal's memory until you close the window;\n", r.ID)
 		fmt.Println("  deleting it here would erase the very grid printed above.")
 	case r.TransmitReply == "" && r.PlacementReply == "":
 		fmt.Println("  The terminal never answered. It most likely does not implement the")
-		fmt.Println("  kitty graphics protocol — run `musicTUI --caps` to see what it")
+		fmt.Println("  kitty graphics protocol. Run `musicTUI --caps` to see what it")
 		fmt.Println("  advertises and which artwork renderer musicTUI actually picks here.")
 	default:
-		fmt.Println("  The terminal REJECTED this image — the reply above is the reason")
+		fmt.Println("  The terminal REJECTED this image; the reply above is the reason")
 		fmt.Println("  this cover never renders in the app. The app cannot see or show")
 		fmt.Println("  this error: it must suppress graphics responses (q=2), because a")
 		fmt.Println("  reply would be parsed as keystrokes.")
@@ -385,7 +385,7 @@ func runTerminal(cfg config.Config, bridgePath string) {
 	app := tui.NewApp(cfg, bridgePath, Version)
 
 	// One writer for both the renderer and the out-of-band graphics payloads,
-	// so a sixel image can never interleave with — or be overwritten by — the
+	// so a sixel image can never interleave with (or be overwritten by) the
 	// frame that reserves its cells.
 	out := tui.NewTermWriter(os.Stdout)
 	app.SetOutput(out)

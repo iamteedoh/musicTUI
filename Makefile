@@ -1,7 +1,7 @@
 APP_NAME    := musicTUI
 DIST        := dist
 
-# The real build lives in ./tools/build — a Go program, so it runs identically
+# The real build lives in ./tools/build, a Go program, so it runs identically
 # on Linux, macOS and Windows (where there is no make). This Makefile is a thin
 # convenience wrapper; keep the logic there so the two can't drift.
 .PHONY: build clean install test test-go test-bridge

@@ -42,7 +42,7 @@ type AuthErrorMsg struct{ Err error }
 
 // AppOwnerNotPremiumMsg signals that Spotify rejected API calls because the
 // Developer app behind the configured client_id is owned by a non-Premium
-// account. This is distinct from a normal auth failure — re-auth won't help;
+// account. This is distinct from a normal auth failure; re-auth won't help;
 // the user must fix the app owner's subscription or recreate the app.
 type AppOwnerNotPremiumMsg struct{}
 
@@ -156,7 +156,7 @@ func FetchLibraryCmd(client *sp.Client, offset int) tea.Cmd {
 
 // fetchPageWithRetry runs fetch up to three times with linear backoff
 // (1s, 2s). The auto-pagination chains (each loaded page fetches the next)
-// previously died silently on the first error — under Development Mode rate
+// previously died silently on the first error; under Development Mode rate
 // limits (429) that left a playlist stuck showing a partial page of tracks
 // until some unrelated action happened to re-fetch (MUS-11).
 func fetchPageWithRetry[T any](fetch func() (model.Page[T], error)) (model.Page[T], error) {
@@ -247,7 +247,7 @@ type LyricsLoadedMsg struct {
 }
 
 // LyricsErrorMsg reports a failed lyrics fetch. Message is the short
-// user-facing text (already mapped by lyrics.UserMessage) — never the raw
+// user-facing text (already mapped by lyrics.UserMessage); never the raw
 // error, which must not reach the panel or the status line (MUS-33).
 type LyricsErrorMsg struct {
 	source  *plex.Client
@@ -347,7 +347,7 @@ func ApplyUpdateCmd(rel *update.Release) tea.Cmd {
 	}
 }
 
-// ═════════ Import messages (v0.3.0 — embedded) ═════════
+// ═════════ Import messages (v0.3.0: embedded) ═════════
 
 // ServicesStatusMsg reports which services have local tokens.
 type ServicesStatusMsg struct {
@@ -381,7 +381,7 @@ type ImportEventMsg struct {
 type ImportStreamClosedMsg struct{}
 
 // CheckServicesCmd reads the local token store and reports which
-// services have tokens. Cheap — no network.
+// services have tokens. Cheap: no network.
 func CheckServicesCmd(client *importbackend.Client) tea.Cmd {
 	return func() tea.Msg {
 		st, err := client.Services()
@@ -454,7 +454,7 @@ type StartImportMsg struct {
 }
 
 // StartImportCmd kicks the importer in a goroutine. Returns
-// StartImportMsg immediately — the import itself runs to completion
+// StartImportMsg immediately: the import itself runs to completion
 // in the background, driven by ListenImportEventCmd re-arms.
 func StartImportCmd(client *importbackend.Client, includeLiked bool) tea.Cmd {
 	return func() tea.Msg {

@@ -13,13 +13,13 @@ import (
 // walks the user through:
 //
 //  0. Welcome / overview
-//  1. Google Cloud — create project
-//  2. Google Cloud — enable YouTube Data API v3
-//  3. Google Cloud — OAuth consent screen + add yourself as test user
-//  4. Google Cloud — create OAuth Web client
+//  1. Google Cloud: create project
+//  2. Google Cloud: enable YouTube Data API v3
+//  3. Google Cloud: OAuth consent screen + add yourself as test user
+//  4. Google Cloud: create OAuth Web client
 //  5. Paste Google client_id + client_secret
-//  6. Spotify — choose: reuse playback app OR dedicated import app
-//  7. Spotify — verify/create (copy adapts to the choice above)
+//  6. Spotify: choose: reuse playback app OR dedicated import app
+//  7. Spotify: verify/create (copy adapts to the choice above)
 //  8. Paste Spotify creds (client_secret only if reuse;
 //     client_id + client_secret if dedicated)
 //  9. Done
@@ -32,23 +32,23 @@ type ImportSetup struct {
 	Step   int
 	Error  string
 
-	// Step 5 — Google creds
+	// Step 5: Google creds
 	GoogleClientID     string
 	GoogleClientSecret string
 
-	// Step 6 — Spotify app choice. SpotifyUseDedicated = true means
+	// Step 6: Spotify app choice. SpotifyUseDedicated = true means
 	// the user wants a separate Spotify dev app for imports (separate
 	// rate-limit bucket from playback, recommended for heavy use).
 	SpotifyUseDedicated bool
 	SpotifyChoiceIdx    int // 0 = reuse playback app, 1 = dedicated
 
-	// Step 8 — Spotify creds. ClientID only populated on the
+	// Step 8: Spotify creds. ClientID only populated on the
 	// dedicated path; empty means "reuse playback app".
 	SpotifyClientID     string
 	SpotifyClientSecret string
 
 	// Previously-saved secrets. The input fields for secrets start EMPTY
-	// on re-runs of the wizard — pre-filling a masked field the user can
+	// on re-runs of the wizard; pre-filling a masked field the user can
 	// neither read nor easily replace made rotating a secret nearly
 	// impossible. Leaving the input blank keeps the saved value; typing
 	// or pasting replaces it.
@@ -230,7 +230,7 @@ func (w *ImportSetup) Paste(s string) {
 }
 
 // Trimmed returns the non-whitespace credential values. sClientID is
-// empty when the user picked "reuse playback app" — the caller
+// empty when the user picked "reuse playback app"; the caller
 // resolves it to the playback client_id at save time.
 func (w ImportSetup) Trimmed() (gID, gSecret, sClientID, sSecret string) {
 	gID = strings.TrimSpace(w.GoogleClientID)
@@ -293,7 +293,7 @@ func (w ImportSetup) URLForStep() string {
 
 func (w ImportSetup) View(th theme.Theme, width, height int) string {
 	title := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).
-		Render("musicTUI Import — One-Time Setup")
+		Render("musicTUI Import: One-Time Setup")
 
 	var body string
 	switch w.Step {
@@ -411,7 +411,7 @@ func (w ImportSetup) viewGoogleCreateProject(th theme.Theme) string {
 	muted := lipgloss.NewStyle().Foreground(th.FgMuted).Width(64)
 	accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
 	var b strings.Builder
-	b.WriteString(accent.Render("Step 1 of 4 — Google Cloud") + "\n")
+	b.WriteString(accent.Render("Step 1 of 4: Google Cloud") + "\n")
 	b.WriteString(body.Render("Create a Google Cloud project to host your YouTube OAuth app."))
 	b.WriteString("\n\n")
 	b.WriteString(muted.Render("Press O to open:"))
@@ -431,7 +431,7 @@ func (w ImportSetup) viewGoogleEnableAPI(th theme.Theme) string {
 	muted := lipgloss.NewStyle().Foreground(th.FgMuted).Width(64)
 	accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
 	var b strings.Builder
-	b.WriteString(accent.Render("Step 2 of 4 — Enable YouTube Data API v3") + "\n")
+	b.WriteString(accent.Render("Step 2 of 4: Enable YouTube Data API v3") + "\n")
 	b.WriteString(body.Render("This is the API the import uses to read your YT Music library."))
 	b.WriteString("\n\n")
 	b.WriteString(muted.Render("Press O to open:"))
@@ -450,7 +450,7 @@ func (w ImportSetup) viewGoogleConsent(th theme.Theme) string {
 	warn := lipgloss.NewStyle().Foreground(th.Warning).Bold(true)
 	accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
 	var b strings.Builder
-	b.WriteString(accent.Render("Step 3 of 4 — OAuth Consent Screen") + "\n")
+	b.WriteString(accent.Render("Step 3 of 4: OAuth Consent Screen") + "\n")
 	b.WriteString(body.Render("Tells Google your app exists and who can use it."))
 	b.WriteString("\n\n")
 	b.WriteString(muted.Render("Press O to open:"))
@@ -474,7 +474,7 @@ func (w ImportSetup) viewGoogleConsent(th theme.Theme) string {
 	b.WriteString("\n     → Continue → Create")
 	b.WriteString("\n\n")
 	b.WriteString(warn.Render("⚠ After creation, click the \"Audience\" tab and add"))
-	b.WriteString("\n" + warn.Render("  your Gmail under \"Test users\" — or sign-in will"))
+	b.WriteString("\n" + warn.Render("  your Gmail under \"Test users\", or sign-in will"))
 	b.WriteString("\n" + warn.Render("  be blocked with an \"Access blocked\" error."))
 	_ = muted
 	return b.String()
@@ -485,7 +485,7 @@ func (w ImportSetup) viewGoogleCreateOAuth(th theme.Theme) string {
 	muted := lipgloss.NewStyle().Foreground(th.FgMuted).Width(64)
 	accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
 	var b strings.Builder
-	b.WriteString(accent.Render("Step 4 of 4 — Create OAuth Credentials") + "\n")
+	b.WriteString(accent.Render("Step 4 of 4: Create OAuth Credentials") + "\n")
 	b.WriteString(body.Render("This is what musicTUI uses to identify itself to Google."))
 	b.WriteString("\n\n")
 	b.WriteString(muted.Render("Press O to open:"))
@@ -497,7 +497,7 @@ func (w ImportSetup) viewGoogleCreateOAuth(th theme.Theme) string {
 	b.WriteString("\n  • " + body.Render("Authorized redirect URI:"))
 	b.WriteString("\n      " + accent.Render("http://127.0.0.1:8889/callback"))
 	b.WriteString("\n\n")
-	b.WriteString(body.Render("Click Create. A popup shows your Client ID and Client Secret — keep it open for the next step."))
+	b.WriteString(body.Render("Click Create. A popup shows your Client ID and Client Secret; keep it open for the next step."))
 	return b.String()
 }
 
@@ -531,8 +531,8 @@ func (w ImportSetup) viewSpotifyChoice(th theme.Theme) string {
 	unselected := lipgloss.NewStyle().Foreground(th.Fg).Padding(0, 1)
 
 	var b strings.Builder
-	b.WriteString(accent.Render("Spotify — Choose Your App Strategy") + "\n")
-	b.WriteString(body.Render("Spotify rate-limits API traffic per app. Bulk imports can burn through a lot of requests and temporarily throttle everything else against the same app — including playback."))
+	b.WriteString(accent.Render("Spotify: Choose Your App Strategy") + "\n")
+	b.WriteString(body.Render("Spotify rate-limits API traffic per app. Bulk imports can burn through a lot of requests and temporarily throttle everything else against the same app, including playback."))
 	b.WriteString("\n\n")
 	b.WriteString(accent.Render("Your options:") + "\n\n")
 
@@ -553,7 +553,7 @@ func (w ImportSetup) viewSpotifyChoice(th theme.Theme) string {
 		b.WriteString("    " + muted.Render(o.hint) + "\n\n")
 	}
 	b.WriteString(warn.Render("💡 If you've been hitting rate limits on imports,"))
-	b.WriteString("\n" + warn.Render("   pick \"dedicated import app\" — that's almost"))
+	b.WriteString("\n" + warn.Render("   pick \"dedicated import app\"; that's almost"))
 	b.WriteString("\n" + warn.Render("   certainly the root cause."))
 	return b.String()
 }
@@ -566,7 +566,7 @@ func (w ImportSetup) viewSpotifyApp(th theme.Theme) string {
 
 	if w.SpotifyUseDedicated {
 		var b strings.Builder
-		b.WriteString(accent.Render("Spotify — Create Dedicated Import App") + "\n")
+		b.WriteString(accent.Render("Spotify: Create Dedicated Import App") + "\n")
 		b.WriteString(body.Render("This app will only be used for library imports. Your existing playback app stays untouched."))
 		b.WriteString("\n\n")
 		b.WriteString(muted.Render("Press O to open:"))
@@ -585,7 +585,7 @@ func (w ImportSetup) viewSpotifyApp(th theme.Theme) string {
 
 	// Reuse path
 	var b strings.Builder
-	b.WriteString(accent.Render("Spotify — Verify Your Existing App") + "\n")
+	b.WriteString(accent.Render("Spotify: Verify Your Existing App") + "\n")
 	b.WriteString(body.Render("Using the same Spotify app you set up for playback. Confirm two things:"))
 	b.WriteString("\n\n")
 	b.WriteString(muted.Render("Press O to open:"))
@@ -595,10 +595,10 @@ func (w ImportSetup) viewSpotifyApp(th theme.Theme) string {
 	b.WriteString("\n\n")
 	b.WriteString(body.Render("  1. Redirect URIs includes:"))
 	b.WriteString("\n     " + good.Render("✓ http://127.0.0.1:8888/callback"))
-	b.WriteString("\n     " + muted.Render("(same port playback uses — likely already there)"))
+	b.WriteString("\n     " + muted.Render("(same port playback uses; likely already there)"))
 	b.WriteString("\n\n")
 	b.WriteString(body.Render("  2. Under User Management, your Spotify account is"))
-	b.WriteString("\n     " + body.Render("listed — required for playlist creation."))
+	b.WriteString("\n     " + body.Render("listed (required for playlist creation)."))
 	b.WriteString("\n\n")
 	b.WriteString(body.Render("If anything's missing, add it and click Save."))
 	return b.String()
@@ -646,11 +646,11 @@ func (w ImportSetup) viewDone(th theme.Theme) string {
 	b.WriteString(body.Render("When you start the import, your browser will open a Google sign-in page that may say:"))
 	b.WriteString("\n\n   " + warn.Render("\"Google hasn't verified this app\""))
 	b.WriteString("\n\n")
-	b.WriteString(body.Render("That's expected — you are the developer of the app you just created. Click the small"))
+	b.WriteString(body.Render("That's expected; you are the developer of the app you just created. Click the small"))
 	b.WriteString(" " + accent.Render("Continue") + " " + body.Render("link (not \"Back to safety\"), then approve the YouTube permissions. Google shows this to anyone running an unverified app; it's only a warning, not a block."))
 	b.WriteString("\n\n")
 	b.WriteString(accent.Render("What happens next:") + "\n")
-	b.WriteString(body.Render("Press Enter to return to the Import view. Then Enter again to start the import — browser opens for YouTube first, then Spotify."))
+	b.WriteString(body.Render("Press Enter to return to the Import view. Then Enter again to start the import (browser opens for YouTube first, then Spotify)."))
 	return b.String()
 }
 
@@ -658,7 +658,7 @@ func (w ImportSetup) viewDone(th theme.Theme) string {
 // saved: the input starts empty, and blank means "keep what's saved".
 func (w ImportSetup) secretLabel(base, saved string) string {
 	if strings.TrimSpace(saved) != "" {
-		return base + "  (saved — leave blank to keep, or paste a new one; Ctrl+U clears)"
+		return base + "  (saved: leave blank to keep, or paste a new one; Ctrl+U clears)"
 	}
 	return base
 }
@@ -668,7 +668,7 @@ func (w ImportSetup) secretLabel(base, saved string) string {
 //
 // All string indexing is rune-aware so the masked secret display (one
 // `•` per input rune) aligns with CursorPos (which is also in rune
-// units). A byte-based slice here was a bug — it cut multi-byte UTF-8
+// units). A byte-based slice here was a bug; it cut multi-byte UTF-8
 // characters mid-sequence and produced garbled output in the box.
 func (w ImportSetup) renderField(label, value string, active, secret bool, th theme.Theme) string {
 	labelStyle := lipgloss.NewStyle().Foreground(th.FgMuted)

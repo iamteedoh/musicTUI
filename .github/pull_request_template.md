@@ -20,7 +20,7 @@ Fixes #
 
 <!-- Required: check ONE box below. You are 100% responsible for every line submitted. -->
 - [ ] No AI tools were used to write or generate this pull request.
-- [ ] AI tools assisted with this pull request — I personally reviewed, understand, and locally verified every line changed.
+- [ ] AI tools assisted with this pull request. I personally reviewed, understand, and locally verified every line changed.
 
 ## Checklist
 

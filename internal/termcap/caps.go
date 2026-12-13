@@ -15,7 +15,7 @@ const queryID = 4211
 // Caps is what a single probe round-trip learned about the terminal.
 //
 // Every field is "false"/zero unless the terminal positively said otherwise,
-// so a failed or skipped probe can only ever downgrade us to character art —
+// so a failed or skipped probe can only ever downgrade us to character art;
 // never break a working setup.
 type Caps struct {
 	// Kitty reports support for the kitty graphics protocol (kitty, Ghostty).
@@ -26,7 +26,7 @@ type Caps struct {
 	Sixel bool
 	// CellW and CellH are the character cell size in pixels, needed to size a
 	// sixel image to a whole number of cells. Zero when the terminal didn't
-	// tell us — in which case sixel must not be used, because an image scaled
+	// tell us: in which case sixel must not be used, because an image scaled
 	// against a guessed cell size overflows or under-fills its panel.
 	CellW, CellH int
 
@@ -69,7 +69,7 @@ func EscapeControls(s string) string {
 // DA1 is the fence. Every terminal answers it, and it answers *after* the
 // earlier queries, so seeing the DA1 reply means any kitty/size/background
 // replies that were coming have already arrived. Terminals that don't
-// implement a given query simply ignore it — none of these can hang.
+// implement a given query simply ignore it; none of these can hang.
 //
 //	\x1b_G…a=q…      kitty graphics support        → \x1b_G…;OK\x1b\
 //	\x1b[16t         cell size in pixels           → \x1b[6;<h>;<w>t
@@ -83,7 +83,7 @@ const query = "\x1b_Gi=" + "4211" + ",a=q,t=d,f=32,s=1,v=1;AAAAAA==\x1b\\" +
 // parseKittyReply reports whether buf contains kitty's positive graphics-support
 // reply: an APC "G" response carrying ";OK". Terminals that don't implement the
 // kitty graphics protocol ignore the query entirely and never emit an APC-G, so
-// this is an unambiguous yes/no — unlike sniffing $TERM / $TERM_PROGRAM, which
+// this is an unambiguous yes/no; unlike sniffing $TERM / $TERM_PROGRAM, which
 // misidentifies Ghostty on Linux (MUS-20).
 func parseKittyReply(buf []byte) bool {
 	return bytes.Contains(buf, []byte("\x1b_G")) && bytes.Contains(buf, []byte(";OK"))
@@ -91,7 +91,7 @@ func parseKittyReply(buf []byte) bool {
 
 // parseSixelReply reports whether the DA1 reply advertises sixel graphics.
 //
-// DA1 looks like ESC [ ? 62 ; 4 ; 22 c — a semicolon-separated attribute list
+// DA1 looks like ESC [ ? 62 ; 4 ; 22 c; a semicolon-separated attribute list
 // where the literal attribute "4" means sixel. Matching must be on whole
 // parameters: "14" (or "4" inside "64") is not sixel support.
 func parseSixelReply(buf []byte) bool {
@@ -164,7 +164,7 @@ func parseCellSize(buf []byte) (w, h int) {
 	}
 	// The division is only meaningful when the pixel size is exactly the cell
 	// grid. Some terminals answer CSI 14 t with the *window* size, padding and
-	// all, which inflates every cell by a pixel or two — enough for the image
+	// all, which inflates every cell by a pixel or two; enough for the image
 	// to overflow the cells reserved for it and spill across the panel. An
 	// inexact division is a tell that we're dividing the wrong rectangle, so
 	// treat the cell size as unknown and fall back to character art.
@@ -177,10 +177,10 @@ func parseCellSize(buf []byte) (w, h int) {
 // parseBgReply extracts the background color from an OSC 11 reply.
 //
 // The reply is ESC ] 11 ; rgb:<r>/<g>/<b> terminated by BEL or ST (ESC \),
-// where each channel is 1–4 hex digits scaled over its own width — kitty and
+// where each channel is 1 to 4 hex digits scaled over its own width; kitty and
 // most modern terminals answer 16-bit ("rgb:1e1e/1e1e/2626"). Some terminals
 // answer rgba: with an alpha channel we ignore. Returns "#rrggbb", or "" when
-// the reply is absent or malformed — auto-theming then falls back to dark,
+// the reply is absent or malformed; auto-theming then falls back to dark,
 // so a silent terminal can never make things worse than today.
 func parseBgReply(buf []byte) string {
 	s := string(buf)

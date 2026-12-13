@@ -53,7 +53,7 @@ func runSetup(ctx context.Context, args []string) error {
 
 const setupIntro = `This wizard collects your OAuth client credentials so the
 standalone CLI can read your YouTube library and write to your
-Spotify library. Each service requires creating one OAuth app —
+Spotify library. Each service requires creating one OAuth app, which is
 one-time work, after which imports are entirely local to your
 machine.`
 
@@ -69,7 +69,7 @@ const googleInstructions = `  1. Go to https://console.cloud.google.com and crea
 
 const spotifyInstructions = `  1. Go to https://developer.spotify.com/dashboard and create an
      app (or reuse your existing musicTUI app).
-  2. Redirect URI: http://127.0.0.1:<port>/callback — Spotify
+  2. Redirect URI: http://127.0.0.1:<port>/callback. Spotify
      requires an explicit port, so pick one and remember it, or
      let the CLI use a random port and re-run auth after adjusting.
      (The CLI tries 43117 by default; add that to your redirect list.)
@@ -98,7 +98,7 @@ func prompt(label, current string) string {
 }
 
 // maskSecret shows a hint at an existing credential without
-// revealing it in full. Not security — just tidy output.
+// revealing it in full. Not security; just tidy output.
 func maskSecret(s string) string {
 	if len(s) < 6 {
 		return "***"

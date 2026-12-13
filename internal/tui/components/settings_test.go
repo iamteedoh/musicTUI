@@ -8,14 +8,14 @@ import (
 	"github.com/iamteedoh/musicTUI/internal/theme"
 )
 
-// The Theme row must show what Auto actually resolved to — a user on a light
-// terminal needs to see the detection worked before deciding to override it —
+// The Theme row must show what Auto actually resolved to (a user on a light
+// terminal needs to see the detection worked before deciding to override it)
 // and an explicit choice shows its name and tier (MUS-32).
 func TestSettingsViewShowsThemeValue(t *testing.T) {
 	s := NewSettings()
 
 	autoView := s.View(theme.Nord(), config.Config{Theme: "auto"}, 80, 24)
-	if !strings.Contains(autoView, "Auto — Nord") {
+	if !strings.Contains(autoView, "Auto (Nord)") {
 		t.Fatalf("auto row missing resolved theme name:\n%s", autoView)
 	}
 

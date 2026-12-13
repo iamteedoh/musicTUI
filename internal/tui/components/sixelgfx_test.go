@@ -31,7 +31,7 @@ func TestSixelEncodeRoundTrip(t *testing.T) {
 	}
 	// P2=1. Sixel paints in bands of 6 pixel rows; when the height isn't a
 	// multiple of 6 the final band still covers all six, and P2=0 would fill
-	// those leftover rows with the background color — a dark stripe along the
+	// those leftover rows with the background color; a dark stripe along the
 	// bottom of every cover. P2=1 leaves untouched pixels alone (MUS-29).
 	if !strings.HasPrefix(payload, "\x1bP0;1;8q") {
 		t.Fatalf("payload must be P2=1 (transparent), got %.10q", payload)
@@ -90,7 +90,7 @@ func newSixelArtwork(cellW, cellH, originCol, originRow int) *Artwork {
 
 // Guessing the cell size would overflow or under-fill the panel, and guessing
 // the origin would paint the cover over some other panel. Both must degrade to
-// character art instead — silently and with no escape bytes emitted.
+// character art instead: silently and with no escape bytes emitted.
 func TestRenderSixelFallsBackWhenGeometryUnknown(t *testing.T) {
 	cases := []struct {
 		name                               string
@@ -201,7 +201,7 @@ func TestRenderSixelEmitsPositionedPayload(t *testing.T) {
 		t.Fatalf("blank row is %d cells wide, want %d", got, leftPad+cellsW)
 	}
 	if strings.TrimSpace(imgLines[0]) != "" {
-		t.Fatal("image rows must be blank — any glyph would overwrite the pixels")
+		t.Fatal("image rows must be blank: any glyph would overwrite the pixels")
 	}
 }
 
@@ -238,7 +238,7 @@ func TestRenderSixelPublishesStableDraw(t *testing.T) {
 	}
 }
 
-// When the panel moves, the next render must paint at the new coordinates —
+// When the panel moves, the next render must paint at the new coordinates;
 // otherwise the cover stays where the panel used to be.
 func TestSetOriginMovesTheNextPayload(t *testing.T) {
 	a := newSixelArtwork(10, 20, 61, 8)

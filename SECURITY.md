@@ -42,7 +42,7 @@ that are most security-relevant:
 - Any place user-supplied credentials (client IDs/secrets) are read or stored
 
 Please **never include real client secrets, tokens, or credentials** in a
-report — redact them.
+report; redact them.
 
 ## Supported versions
 

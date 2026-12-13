@@ -69,7 +69,7 @@ func (h Home) View(th theme.Theme, width, height int) string {
 			dim.Render(h.AuthURL),
 			"",
 			muted.Render(`Browser says "Invalid client id"? Your Spotify Client`),
-			muted.Render("ID is wrong — press Ctrl+O to re-enter it."),
+			muted.Render("ID is wrong; press Ctrl+O to re-enter it."),
 		)
 	} else {
 		if h.Plex == "" {

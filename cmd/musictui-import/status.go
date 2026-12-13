@@ -40,7 +40,7 @@ func runStatus(ctx context.Context, args []string) error {
 			continue
 		}
 		if tok == nil {
-			fmt.Printf("  %-8s not connected — run `musictui-import auth %s`\n", svc, svc)
+			fmt.Printf("  %-8s not connected (run `musictui-import auth %s`)\n", svc, svc)
 			continue
 		}
 		expiry := "unknown"
@@ -53,7 +53,7 @@ func runStatus(ctx context.Context, args []string) error {
 					fmt.Sprintf(" (in %s)", truncateDuration(until))
 			}
 		}
-		fmt.Printf("  %-8s connected — expires %s\n", svc, expiry)
+		fmt.Printf("  %-8s connected (expires %s)\n", svc, expiry)
 	}
 	return nil
 }
@@ -67,7 +67,7 @@ func printSet(label string, ok bool) {
 }
 
 func truncateDuration(d time.Duration) string {
-	// Display "1h30m" / "45m" / "55s" — not to the nanosecond.
+	// Display "1h30m" / "45m" / "55s"; not to the nanosecond.
 	d = d.Round(time.Second)
 	return d.String()
 }

@@ -9,7 +9,7 @@ import (
 	"github.com/lucasb-eyer/go-colorful"
 )
 
-// testLinear/testLuma/contrastRatio are an independent WCAG oracle — kept
+// testLinear/testLuma/contrastRatio are an independent WCAG oracle; kept
 // separate from the package's own lstar math so a bug there can't hide a
 // contrast regression here.
 func testLinear(c uint8) float64 {
@@ -67,7 +67,7 @@ func TestFromNameResolvesEveryRegisteredKey(t *testing.T) {
 			t.Errorf("FromName(%q) has empty Name or Tier", k)
 		}
 		if seen[th.Name] {
-			t.Errorf("duplicate theme name %q — the view-cache fingerprint keys off Name", th.Name)
+			t.Errorf("duplicate theme name %q: the view-cache fingerprint keys off Name", th.Name)
 		}
 		seen[th.Name] = true
 	}
@@ -112,7 +112,7 @@ func TestOptionsStartWithAutoAndCoverRegistry(t *testing.T) {
 	}
 }
 
-// terminalBg is the background a theme is actually rendered on — the
+// terminalBg is the background a theme is actually rendered on; the
 // TERMINAL's, not th.Bg, because musicTUI never paints a full-screen
 // background (see panel.go fillLine). A dark-tier user's terminal is
 // near-black and a light-tier user's is near-white, so those are the honest
@@ -132,7 +132,7 @@ func terminalBg(th Theme) string {
 // The bug behind MUS-32: palettes whose text vanishes against the terminal
 // background they claim to support.
 //
-// FgMuted is included deliberately. The name oversells it as decoration — it
+// FgMuted is included deliberately. The name oversells it as decoration; it
 // is the app's second most-used text color and renders real content (track
 // numbers, durations, column headers, position indicators), so it has to stay
 // readable. The dark and medium tiers keep their long-shipped comment-gray
@@ -171,7 +171,7 @@ func TestEveryThemeIsLegibleOnItsTerminalBackground(t *testing.T) {
 
 // Text must keep a visible hierarchy: primary reads stronger than dimmed,
 // dimmed stronger than muted. Inverting this is how a palette ends up with
-// its *titles* fainter than its *track numbers* — the exact inversion users
+// its *titles* fainter than its *track numbers*; the exact inversion users
 // saw when a dark theme was rendered on a light terminal.
 func TestTextHierarchyIsOrdered(t *testing.T) {
 	for _, th := range allThemes() {
@@ -246,7 +246,7 @@ func TestResolveAutoPicksTierDefaults(t *testing.T) {
 		if got := Resolve(Auto, c.bg).Name; got != c.want {
 			t.Errorf("Resolve(auto, %q) = %q, want %q", c.bg, got, c.want)
 		}
-		// Empty name means the config predates the theme key — same as auto.
+		// Empty name means the config predates the theme key; same as auto.
 		if got := Resolve("", c.bg).Name; got != c.want {
 			t.Errorf("Resolve(\"\", %q) = %q, want %q", c.bg, got, c.want)
 		}
@@ -282,7 +282,7 @@ func TestResolveProbeBeatsColorFgBg(t *testing.T) {
 
 // ── MUS-36: background contrast adaptation ──────────────────────────────────
 
-// Realistic dark terminal backgrounds that are NOT pure black — the case the
+// Realistic dark terminal backgrounds that are NOT pure black; the case the
 // fixed dark palette rendered illegibly (the reported Ghostty-navy bug).
 var navyBackgrounds = []string{
 	"#0D1117", // GitHub dark
@@ -317,7 +317,7 @@ func TestResolveIsNoOpWhenPaletteAlreadyLegible(t *testing.T) {
 }
 
 // A silent terminal (no OSC 11 answer) or a garbage background must fall through
-// to today's behavior — never a half-adapted palette.
+// to today's behavior: never a half-adapted palette.
 func TestResolveUnknownBackgroundFallsBack(t *testing.T) {
 	t.Setenv("COLORFGBG", "")
 	for _, bg := range []string{"", "not-a-color", "#12345"} {
@@ -355,7 +355,7 @@ func TestResolveMutedIsLegibleOnNavy(t *testing.T) {
 }
 
 // Adaptation must never invert the visible text hierarchy on ANY background,
-// including the compressed L* 38–65 mid band where roles crowd together.
+// including the compressed L* 38 to 65 mid band where roles crowd together.
 func TestResolveKeepsHierarchyOnEveryBackground(t *testing.T) {
 	t.Setenv("COLORFGBG", "")
 	bgs := append([]string{}, navyBackgrounds...)
@@ -369,14 +369,14 @@ func TestResolveKeepsHierarchyOnEveryBackground(t *testing.T) {
 		dim := contrastRatio(string(th.FgDim), bg)
 		muted := contrastRatio(string(th.FgMuted), bg)
 		if !(fg > dim && dim > muted) {
-			t.Errorf("Resolve(auto, %s): hierarchy broken — Fg %.2f > FgDim %.2f > FgMuted %.2f",
+			t.Errorf("Resolve(auto, %s): hierarchy broken; Fg %.2f > FgDim %.2f > FgMuted %.2f",
 				bg, fg, dim, muted)
 		}
 	}
 }
 
 // Cross-tier stress: every EXPLICIT theme, on both a dark and a light terminal,
-// must keep its body text legible and the Fg>FgDim>FgMuted order intact — even
+// must keep its body text legible and the Fg>FgDim>FgMuted order intact; even
 // when the palette's own luminance order is inverted for that terminal (a light
 // theme on a dark terminal, which is what the reported github_light bug was).
 func TestResolveExplicitThemesLegibleAndOrderedCrossTier(t *testing.T) {
@@ -388,10 +388,10 @@ func TestResolveExplicitThemesLegibleAndOrderedCrossTier(t *testing.T) {
 			dim := contrastRatio(string(th.FgDim), bg)
 			muted := contrastRatio(string(th.FgMuted), bg)
 			if fg < 4.5-0.05 || dim < 3.0-0.05 || muted < 2.7-0.05 {
-				t.Errorf("%s on %s: below floors — Fg %.2f FgDim %.2f FgMuted %.2f", key, bg, fg, dim, muted)
+				t.Errorf("%s on %s: below floors: Fg %.2f FgDim %.2f FgMuted %.2f", key, bg, fg, dim, muted)
 			}
 			if !(fg > dim && dim > muted) {
-				t.Errorf("%s on %s: hierarchy broken — Fg %.2f > FgDim %.2f > FgMuted %.2f", key, bg, fg, dim, muted)
+				t.Errorf("%s on %s: hierarchy broken: Fg %.2f > FgDim %.2f > FgMuted %.2f", key, bg, fg, dim, muted)
 			}
 		}
 	}
@@ -399,7 +399,7 @@ func TestResolveExplicitThemesLegibleAndOrderedCrossTier(t *testing.T) {
 
 // The mid-gray win adaptation has over a fixed-palette retune: a true mid-tone
 // terminal routes to the medium tier and its muted role is lifted to legibility
-// too — something no single fixed value can do across the whole band.
+// too: something no single fixed value can do across the whole band.
 func TestResolveMutedIsLegibleOnMidGray(t *testing.T) {
 	t.Setenv("COLORFGBG", "")
 	for _, bg := range []string{"#6E6E6E", "#7C7C7C", "#909090"} {
@@ -411,17 +411,17 @@ func TestResolveMutedIsLegibleOnMidGray(t *testing.T) {
 }
 
 // An explicitly-chosen theme keeps its identity (the user picked WHICH palette)
-// but is still contrast-adapted to the terminal so its text stays readable — a
+// but is still contrast-adapted to the terminal so its text stays readable; a
 // no-op when it already matches, a rescue when it doesn't (MUS-36).
 func TestResolveExplicitThemeAdaptsButKeepsIdentity(t *testing.T) {
 	t.Setenv("COLORFGBG", "")
 
 	// Matching terminal → returned byte-for-byte (the pick is honored exactly).
 	if got := Resolve("nord", "#000000"); !reflect.DeepEqual(got, Nord()) {
-		t.Error("explicit nord on pure black must equal raw Nord() — already legible, no change")
+		t.Error("explicit nord on pure black must equal raw Nord(); already legible, no change")
 	}
 	if got := Resolve("github_light", "#FFFFFF"); !reflect.DeepEqual(got, GitHubLight()) {
-		t.Error("explicit github_light on white must equal raw GitHubLight() — already legible")
+		t.Error("explicit github_light on white must equal raw GitHubLight(); already legible")
 	}
 
 	// The reported case: a light theme on a DARK terminal. Identity is kept, but
@@ -438,7 +438,7 @@ func TestResolveExplicitThemeAdaptsButKeepsIdentity(t *testing.T) {
 		t.Errorf("github_light FgMuted on a dark terminal has contrast %.2f, want >= 2.7 (rescued)", c)
 	}
 	if raw := GitHubLight(); string(got.Fg) == string(raw.Fg) {
-		t.Error("github_light Fg was not adapted on a dark terminal — text would be invisible")
+		t.Error("github_light Fg was not adapted on a dark terminal: text would be invisible")
 	}
 
 	// An explicit DARK theme on a navy terminal also gets the muted-text rescue.
@@ -503,7 +503,7 @@ func TestResolveSelectionBlockStaysVisibleOnMidDark(t *testing.T) {
 }
 
 // A dark terminal whose selection block is already distinct (near-black, and the
-// reported Ghostty navy) must leave SurfaceBright untouched — no needless shift.
+// reported Ghostty navy) must leave SurfaceBright untouched; no needless shift.
 func TestResolveSelectionBlockUntouchedWhenAlreadyDistinct(t *testing.T) {
 	t.Setenv("COLORFGBG", "")
 	for _, bg := range []string{"#000000", "#0D1117", "#1D1F21", "#1A1B26"} {

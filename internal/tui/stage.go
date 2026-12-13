@@ -271,7 +271,7 @@ func (a App) sceneHeader(pb model.PlaybackState, rows int) string {
 		left = append(left, th.GradientProgress(fill, width))
 		hint := "m / M  Cycle"
 		if w > 80 {
-			hint += "    Shift+V  Mode    1–0  Scenes"
+			hint += "    Shift+V  Mode    1 to 0  Scenes"
 		}
 		if w >= 112 && a.viz.Style() != "Mariposa" {
 			hint += "    b  Mariposa"

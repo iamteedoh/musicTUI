@@ -10,7 +10,7 @@ import (
 
 // CreatePlaylist must call POST /me/playlists. Spotify's February 2026
 // Development Mode migration removed POST /users/{id}/playlists (the whole
-// /users/{id} family), which fails with a bare 403 — MUS-11.
+// /users/{id} family), which fails with a bare 403 (MUS-11).
 func TestCreatePlaylistUsesMeEndpoint(t *testing.T) {
 	var gotMethod, gotPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -42,7 +42,7 @@ func TestNoRemovedUsersEndpoints(t *testing.T) {
 	// This is a compile-time-adjacent guard: the only raw URL builder that
 	// used /users/{id} was CreatePlaylist. If someone reintroduces one, the
 	// httptest above plus this grep-style check in review should catch it;
-	// here we at least pin CreatePlaylist's behavior with an empty userID —
+	// here we at least pin CreatePlaylist's behavior with an empty userID;
 	// it must succeed without ever needing a user id.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusCreated)

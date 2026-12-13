@@ -44,7 +44,7 @@ func (o *Onboard) Start() {
 // stripControl removes the C0 controls and DEL from s.
 //
 // A Windows build could write a U+0000 into the saved Client ID (a bare Ctrl
-// press reaches the TUI as a rune — see tui.typedRunes, MUS-23). Such a config
+// press reaches the TUI as a rune; see tui.typedRunes, MUS-23). Such a config
 // must heal itself when the wizard reopens, otherwise the recovery path
 // pre-fills the poisoned value and re-submits the same id Spotify rejected.
 func stripControl(s string) string {
@@ -135,7 +135,7 @@ func (o Onboard) View(th theme.Theme, width, height int) string {
 		return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, lipgloss.NewStyle().Align(lipgloss.Center).Width(min(width, 58)).Render(strings.Join(rows, "\n")))
 	}
 	title := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).
-		Render("Welcome to musicTUI — Spotify Setup")
+		Render("Welcome to musicTUI: Spotify Setup")
 
 	var body string
 	switch o.Step {
@@ -242,14 +242,14 @@ func (o Onboard) viewAddUser(th theme.Theme) string {
 	warn := lipgloss.NewStyle().Foreground(th.Warning).Bold(true)
 	muted := lipgloss.NewStyle().Foreground(th.FgMuted).Width(54)
 
-	// Boxed warning to visually separate this from the other steps —
+	// Boxed warning to visually separate this from the other steps;
 	// this is the #1 onboarding trap and skipping it silently breaks
 	// most features later.
 	warnBox := lipgloss.NewStyle().
 		Padding(0, 1).
 		Width(58).
 		Render(
-			warn.Render("⚠  Important — don't skip this step") + "\n\n" +
+			warn.Render("⚠  Important: don't skip this step") + "\n\n" +
 				muted.Render("Without adding your account under User Management, login will succeed but these will all fail silently:") + "\n" +
 				muted.Render("  · browsing tracks inside your playlists") + "\n" +
 				muted.Render("  · adding songs to playlists") + "\n" +
@@ -270,7 +270,7 @@ func (o Onboard) viewPasteClientID(th theme.Theme) string {
 	muted := lipgloss.NewStyle().Foreground(th.FgMuted).Width(60)
 	accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
 	var b strings.Builder
-	b.WriteString(body.Render("Almost there. Your Client ID is on your app's page in the Spotify Developer Dashboard — a long string of letters and numbers. Copy it and paste it below."))
+	b.WriteString(body.Render("Almost there. Your Client ID is on your app's page in the Spotify Developer Dashboard (a long string of letters and numbers). Copy it and paste it below."))
 	b.WriteString("\n\n")
 	b.WriteString(muted.Render("We just opened the dashboard in your browser. If it didn't open, go here (click or copy):"))
 	b.WriteString("\n")

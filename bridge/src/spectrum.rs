@@ -50,7 +50,7 @@ pub struct SpectrumData {
     pub left_energy: f32,
     pub right_energy: f32,
 
-    /// Beat detection flag — true only on the analysis frame an onset fires.
+    /// Beat detection flag: true only on the analysis frame an onset fires.
     pub beat: bool,
 
     /// Continuous beat envelope (0..1): jumps to 1.0 on a detected onset and

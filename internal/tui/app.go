@@ -80,7 +80,7 @@ type App struct {
 	viz                *components.MiniVisualizer
 	lyrics             components.Lyrics
 	// Pointer (like viz): Artwork holds a mutex and, in hi-res mode, mutates
-	// its kitty-graphics bookkeeping during View — state that must survive
+	// its kitty-graphics bookkeeping during View; state that must survive
 	// Bubble Tea's per-frame copies of App.
 	artwork            *components.Artwork
 	settings           components.Settings
@@ -133,8 +133,8 @@ type App struct {
 	pendingRetryTrack *model.Track
 
 	// authWaitCancel cancels the in-flight browser-login callback wait (and
-	// its :8888 HTTP server). Held so we can abort a stuck login — e.g. when
-	// the Client ID is wrong and Spotify never redirects back — before it
+	// its :8888 HTTP server). Held so we can abort a stuck login (e.g. when
+	// the Client ID is wrong and Spotify never redirects back) before it
 	// blocks a fresh attempt on the same port. nil when no wait is active.
 	authWaitCancel context.CancelFunc
 
@@ -210,13 +210,13 @@ func newPlayer(cfg config.Config, bridgePath, version string, caps termcap.Caps)
 	if cfg.Spotify.ClientID != "" {
 		app.auth = sp.NewAuth(cfg.Spotify.ClientID)
 	} else {
-		// First launch with no credentials — walk the user through setup.
+		// First launch with no credentials; walk the user through setup.
 		if app.plex.server == "" {
 			app.onboard.Start()
 		}
 	}
 	// Set up the embedded import client. Runs fully locally against
-	// the user's own Google Cloud + Spotify OAuth apps — no hosted
+	// the user's own Google Cloud + Spotify OAuth apps; no hosted
 	// service. Tokens live under the musicTUI config dir.
 	importDir, _ := config.ConfigDir()
 	if importDir != "" {
@@ -317,7 +317,7 @@ func (a App) tickCmd() tea.Cmd {
 	if !playing && time.Since(a.positionAt) > time.Second {
 		period = 125 * time.Millisecond
 	} else if playing && !a.immersive && a.view != model.ViewHome && a.width < 80 {
-		// No live visualizer on screen on narrow browsing views — save CPU while keeping smooth 20fps lyrics/clock.
+		// No live visualizer on screen on narrow browsing views; save CPU while keeping smooth 20fps lyrics/clock.
 		period = 50 * time.Millisecond
 	}
 	return tea.Tick(period, func(t time.Time) tea.Msg {
@@ -329,10 +329,10 @@ func (a App) tryCachedAuthCmd() tea.Cmd {
 	return func() tea.Msg {
 		tok, err := sp.CachedToken()
 		if err != nil {
-			return StatusMsg("No cached credentials — press Ctrl+L to authenticate")
+			return StatusMsg("No cached credentials. Press Ctrl+L to authenticate")
 		}
 		if tok.RefreshToken == "" && !tok.Valid() {
-			return StatusMsg("Token expired with no refresh token — press Ctrl+L to re-authenticate")
+			return StatusMsg("Token expired with no refresh token. Press Ctrl+L to re-authenticate")
 		}
 
 		auth := sp.NewAuth(a.config.Spotify.ClientID)
@@ -343,14 +343,14 @@ func (a App) tryCachedAuthCmd() tea.Cmd {
 		client := sp.NewClient(spotifylib.New(httpClient), httpClient)
 		username, err := client.FetchUsername(context.Background())
 		if err != nil {
-			// The app-owner-Premium 403 isn't a stale token — keep the cached
+			// The app-owner-Premium 403 isn't a stale token; keep the cached
 			// credentials (re-auth won't fix it) and surface the real cause.
 			if errors.Is(err, sp.ErrAppOwnerNotPremium) {
 				return AppOwnerNotPremiumMsg{}
 			}
-			// Token is stale/revoked — clear it and prompt for fresh login
+			// Token is stale/revoked: clear it and prompt for fresh login
 			sp.ClearToken()
-			return StatusMsg("Session expired — press Ctrl+L to re-authenticate")
+			return StatusMsg("Session expired. Press Ctrl+L to re-authenticate")
 		}
 
 		// Save the potentially refreshed token and grab access token for librespot
@@ -379,11 +379,11 @@ func (a App) startInteractiveAuthCmd() tea.Cmd {
 }
 
 // openBrowser attempts to open the given URL in the user's default browser.
-// Failures are silent — the URL is also surfaced in the UI as a fallback.
+// Failures are silent: the URL is also surfaced in the UI as a fallback.
 // appendImportLog writes a timestamped line to
 // ~/.config/musicTUI/import/last-run.log so we can diagnose import
 // failures after the fact (TUI alone can only show a few summary
-// lines; the full log has everything). Best-effort — if we can't
+// lines; the full log has everything). Best-effort; if we can't
 // write, we silently drop.
 func appendImportLog(format string, args ...any) {
 	dir, err := config.ConfigDir()
@@ -421,7 +421,7 @@ func openBrowser(url string) {
 // within the callback window. The most common cause is a wrong/rejected
 // Spotify Client ID (Spotify shows "Invalid client id" on its own page and
 // never hits our callback), so the message points at the in-app fix.
-var errAuthTimeout = errors.New(`login timed out — if the browser showed "Invalid client id", press Ctrl+O to re-enter your Spotify Client ID`)
+var errAuthTimeout = errors.New(`login timed out: if the browser showed "Invalid client id", press Ctrl+O to re-enter your Spotify Client ID`)
 
 func (a App) waitForAuthCallbackCmd(ctx context.Context) tea.Cmd {
 	return func() tea.Msg {
@@ -431,7 +431,7 @@ func (a App) waitForAuthCallbackCmd(ctx context.Context) tea.Cmd {
 			case errors.Is(err, context.Canceled):
 				// Wait was aborted deliberately (e.g. Ctrl+O to re-enter the
 				// Client ID, or a fresh login superseding this one). Not an
-				// error — stay quiet so we don't clobber the new state.
+				// error: stay quiet so we don't clobber the new state.
 				return nil
 			case errors.Is(err, context.DeadlineExceeded):
 				return AuthErrorMsg{Err: errAuthTimeout}
@@ -600,18 +600,18 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.height = msg.Height
 		if a.artwork.UsesSixel() {
 			// A resize moves the artwork panel, so the cover is repainted at new
-			// coordinates. In some terminals — Konsole — writing text over sixel
+			// coordinates. In some terminals (Konsole), writing text over sixel
 			// pixels does not erase them, so the old copy is orphaned wherever it
 			// was and shows through the tracklist. Only an explicit screen erase
 			// removes it (MUS-29).
 			//
 			// The erase must land BEFORE the cover is repainted, or we paint it
-			// and wipe it in the same breath — which is why the repaint is
+			// and wipe it in the same breath; which is why the repaint is
 			// sequenced after the clear rather than done here.
 			return a, tea.Sequence(tea.ClearScreen, sixelRepaintCmd())
 		}
 		// A resize makes Bubble Tea repaint every line unconditionally, which
-		// the row diff can't observe. Force the cover to be painted again —
+		// the row diff can't observe. Force the cover to be painted again;
 		// and re-render the panel itself, because a cursor-positioned draw
 		// (iTerm2) bakes in the panel origin: a resize can move the panel
 		// without changing its size, and a memo hit would republish the old
@@ -685,7 +685,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// Auth
 	case AuthURLMsg:
-		a.status = "Login URL opened — complete auth in browser"
+		a.status = "Login URL opened; complete auth in browser"
 		a.home.AuthURL = msg.URL
 		a.home.AppOwnerNotPremium = false
 		// Cancel any previous callback wait so its :8888 server is released
@@ -708,7 +708,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.accessToken = msg.AccessToken
 		a.status = "" // Auth info shown in home view and title bar
 
-		// Create audio engine (lazy — bridge subprocess starts on first play).
+		// Create audio engine (lazy: bridge subprocess starts on first play).
 		// On re-auth, keep the existing engine but push the refreshed token
 		// so the next play uses tokens with the current scope set.
 		if a.bridgePath != "" {
@@ -735,7 +735,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		restore := a.restoreSpotify()
 		return a, tea.Batch(FetchPlaylistsCmd(msg.Client, 0), restore)
 	case AuthErrorMsg:
-		// Stale-session retry failed — clear the pending track so we
+		// Stale-session retry failed: clear the pending track so we
 		// don't loop, and surface a clean status message.
 		a.pendingRetryTrack = nil
 		if a.authWaitCancel != nil {
@@ -762,10 +762,10 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.home.Username = ""
 		a.home.AuthURL = ""
 		a.home.AppOwnerNotPremium = true
-		a.status = "Spotify blocked the app: its owner needs Premium — see Home for how to fix"
+		a.status = "Spotify blocked the app: its owner needs Premium (see Home for how to fix)"
 		return a, nil
 
-	// Import (v0.3.0 — embedded, runs locally)
+	// Import (v0.3.0: embedded, runs locally)
 	case ServicesStatusMsg:
 		a.importv.YouTubeConnected = msg.Status.YouTube
 		a.importv.SpotifyConnected = msg.Status.Spotify
@@ -787,7 +787,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.importv.Err = msg.Err
 		return a, nil
 	case ServiceAuthedMsg:
-		// Just landed one OAuth flow — re-check status so the next
+		// Just landed one OAuth flow; re-check status so the next
 		// service auto-triggers (or library load kicks off).
 		a.importv.AuthBrowserOpenedFor = ""
 		return a, CheckServicesCmd(a.importClient)
@@ -814,7 +814,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		ev := msg.Event
 		switch ev.Type {
 		case importer.EventJobStarted:
-			// nothing user-visible — the importing view is already showing
+			// nothing user-visible: the importing view is already showing
 		case importer.EventPlaylistSkipped:
 			a.importv.ProgressOverallTotal++
 		case importer.EventPlaylistStarted:
@@ -841,7 +841,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// just the underlying error (e.g. the Spotify 429 body).
 				reason := strings.TrimPrefix(ev.TrackReason, "search failed: ")
 				a.importv.ErrorReasons[reason]++
-				appendImportLog("search failed for %s — %s: %s",
+				appendImportLog("search failed for %s by %s: %s",
 					ev.TrackTitle, ev.TrackArtist, reason)
 			} else {
 				a.importv.Unmatched++
@@ -882,7 +882,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if a.importv.Stage == components.ImportStageImporting {
 			a.importv.Stage = components.ImportStageError
 			// Preserve the last EventError we saw (set by the case
-			// above) — that's the real reason the worker bailed. If
+			// above): that's the real reason the worker bailed. If
 			// we never received one, fall back to a generic message.
 			if a.importv.Err == nil {
 				a.importv.Err = fmt.Errorf("import event stream closed unexpectedly")
@@ -905,7 +905,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 	case UpdateAppliedMsg:
 		a.updating = false
-		a.status = fmt.Sprintf("Updated to %s — please restart musicTUI to finish.", msg.NewVersion)
+		a.status = fmt.Sprintf("Updated to %s; please restart musicTUI to finish.", msg.NewVersion)
 		return a, nil
 	case UpdateFailedMsg:
 		a.updating = false
@@ -961,7 +961,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// with no public API to list it back. Explicit warning in the
 		// prompt copy.
 		// Only offer the cleanup prompts once per session, on the first full
-		// load — never on the background re-fetches that follow a re-auth.
+		// load: never on the background re-fetches that follow a re-auth.
 		// Popping a confirmation modal in the middle of playback (which is
 		// what happened in MUS-13) is jarring and unexpected.
 		if a.config.CheckDuplicates && !a.cleanupPromptShown {
@@ -976,7 +976,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					dupMsg += "  " + n + "\n"
 				}
 				dupMsg += "\nMerge into one playlist each?\n" +
-					"Extras will be unfollowed (not deleted). A backup is saved first — " +
+					"Extras will be unfollowed (not deleted). A backup is saved first; " +
 					"press R afterwards to restore, or use Spotify's 90-day recovery page."
 				a.modal.ShowConfirm("Merge Duplicate Playlists", dupMsg, components.ActionConsolidateDuplicates, "")
 				return a, nil
@@ -987,7 +987,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					emptyMsg += fmt.Sprintf("  \"%s\"\n", pl.Name)
 				}
 				emptyMsg += "\nRemove them from your library?\n" +
-					"These will be unfollowed (not deleted). A backup is saved first — " +
+					"These will be unfollowed (not deleted). A backup is saved first; " +
 					"press R afterwards to restore, or use Spotify's 90-day recovery page."
 				a.modal.ShowConfirm("Remove Empty Playlists", emptyMsg, components.ActionDeleteEmptyPlaylists, "")
 			}
@@ -1073,7 +1073,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if a.lyrics.Synced || msg.TrackID != a.lyrics.TrackID || msg.source != a.lyricSource(msg.TrackID) {
 			return a, nil
 		}
-		// Panel-only: a lyrics failure never touches a.status — playback is
+		// Panel-only: a lyrics failure never touches a.status; playback is
 		// unaffected and the banner carries its own retry/dismiss hints.
 		a.lyrics.SetError(msg.Message)
 		return a, nil
@@ -1179,7 +1179,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.playlist.Items = nil
 		a.playlist.Total = 0
 		a.playlist.Loading = true
-		a.status = fmt.Sprintf("Consolidated %d group(s), removed %d playlist(s) — press R to restore", msg.MergedCount, msg.DeletedCount)
+		a.status = fmt.Sprintf("Consolidated %d group(s), removed %d playlist(s); press R to restore", msg.MergedCount, msg.DeletedCount)
 		if a.client != nil {
 			return a, FetchPlaylistsCmd(a.client, 0)
 		}
@@ -1188,7 +1188,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.playlist.Items = nil
 		a.playlist.Total = 0
 		a.playlist.Loading = true
-		a.status = fmt.Sprintf("Deleted %d empty playlist(s) — press R to restore", msg.DeletedCount)
+		a.status = fmt.Sprintf("Deleted %d empty playlist(s); press R to restore", msg.DeletedCount)
 		if a.client != nil {
 			return a, FetchPlaylistsCmd(a.client, 0)
 		}
@@ -1254,7 +1254,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.status = "Loading track..."
 
 			// Fetch lyrics for the new track. Clear any banner from the
-			// previous track — the dismiss shortcut checks Error, and a stale
+			// previous track: the dismiss shortcut checks Error, and a stale
 			// banner would own esc while the new fetch is still loading.
 			lyricCmd := a.prepareLyrics(msg.Track)
 
@@ -1353,7 +1353,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// crashed (librespot auth error, audio device failure, etc.).
 			// Point the user at the log so they can see what went wrong.
 			if strings.HasPrefix(a.status, "Loading track") {
-				a.status = "Playback stopped before starting — see " + audio.LogPath()
+				a.status = "Playback stopped before starting; see " + audio.LogPath()
 			}
 		case "error":
 			a.playback.IsPlaying = false
@@ -1366,7 +1366,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				sp.ClearToken()
 				a.client = nil
 				a.home.Username = ""
-				a.status = "Session needs refreshing — press Ctrl+L to re-authenticate"
+				a.status = "Session needs refreshing; press Ctrl+L to re-authenticate"
 				return a, nil
 			}
 			// "Unavailable: spotify:track:..." typically means the librespot
@@ -1376,7 +1376,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if strings.HasPrefix(errMsg, "Unavailable") && a.pendingRetryTrack == nil && a.playback.Track != nil && a.config.Spotify.ClientID != "" {
 				retry := *a.playback.Track
 				a.pendingRetryTrack = &retry
-				a.status = "Session expired — refreshing and retrying..."
+				a.status = "Session expired; refreshing and retrying..."
 				return a, a.tryCachedAuthCmd()
 			}
 			a.status = "Playback error: " + errMsg + "  (see " + audio.LogPath() + ")"
@@ -1741,8 +1741,8 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Playback keys (unless typing in search). The Import screen is
-	// excluded: it owns letters that collide with playback bindings —
-	// notably r (reconnect service vs cycle repeat) — and this switch
+	// excluded: it owns letters that collide with playback bindings,
+	// notably r (reconnect service vs cycle repeat), and this switch
 	// returns early, so the Import error screen's "r: reconnect" hint
 	// silently cycled repeat mode instead of reconnecting.
 	if !a.isSearchInputFocused() && (a.immersive || a.view != model.ViewImport || a.focus == model.FocusRight || key != "r") {
@@ -1872,7 +1872,7 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Some views take over the entire center panel and should receive
-	// keys regardless of whether the sidebar is focused — otherwise
+	// keys regardless of whether the sidebar is focused; otherwise
 	// reaching them via the sidebar (where focus stays on Sidebar)
 	// leaves Esc and j/k unrouted.
 	switch a.view {
@@ -1907,7 +1907,7 @@ func (a App) handleOnboardKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		a.onboard.Prev()
 		return a, nil
 	case "h":
-		// Vim-style back, but only where there's no text field to type into —
+		// Vim-style back, but only where there's no text field to type into;
 		// on the paste-Client-ID step 'h' is a character, not a navigation key.
 		if !a.onboard.OnFinalStep() {
 			a.onboard.Prev()
@@ -1932,7 +1932,7 @@ func (a App) handleOnboardKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			// The import's "reuse playback app" path borrows this client
 			// id. If the id changed, the stored import token was issued
 			// under the OLD app and can only fail with invalid_client on
-			// refresh — drop it and rebuild the import client against the
+			// refresh: drop it and rebuild the import client against the
 			// new app. (The import wizard guards its own saves the same
 			// way; this is the other place the effective id can change.)
 			if oldPlaybackID != clientID && a.config.Import.SpotifyClientID == "" && a.importClient != nil {
@@ -1972,7 +1972,7 @@ func (a App) handleOnboardKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter", "right", "l":
 		a.onboard.Next()
 		if a.onboard.OnFinalStep() {
-			// Landing on the paste-Client-ID step — take the user straight
+			// Landing on the paste-Client-ID step; take the user straight
 			// to where the Client ID lives so they don't have to hunt.
 			openBrowser("https://developer.spotify.com/dashboard")
 		}
@@ -1996,7 +1996,7 @@ func (a App) handleImportSetupKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		a.importsetup.Close()
 		return a, nil
 	case "ctrl+u":
-		// Clear the field under the cursor — essential for replacing a
+		// Clear the field under the cursor; essential for replacing a
 		// masked secret you can't read.
 		a.importsetup.ClearField()
 		return a, nil
@@ -2011,7 +2011,7 @@ func (a App) handleImportSetupKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if a.importsetup.IsFinalStep() && s == "enter" {
 		gID, gSecret, sClientID, sSecret := a.importsetup.Trimmed()
 		if !a.importsetup.Complete() {
-			a.importsetup.Error = "All required fields must be filled — go back and fill them in."
+			a.importsetup.Error = "All required fields must be filled; go back and fill them in."
 			return a, nil
 		}
 		// Detect app-switch so we can invalidate the stored Spotify
@@ -2332,7 +2332,7 @@ func (a App) managePlaylist(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "d", "x":
 		if a.playlist.Selected < len(a.playlist.Items) {
 			pl := a.playlist.Items[a.playlist.Selected]
-			// Always confirm — an empty playlist that's yours can still
+			// Always confirm: an empty playlist that's yours can still
 			// only be "unfollowed" via the Spotify API, and the API has
 			// no way to list it back afterwards. No instant-delete.
 			msg := fmt.Sprintf(
@@ -2449,7 +2449,7 @@ func (a App) handleContentKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		case "esc", "h":
 			// Cancel any active SSE stream when leaving the view so the
-			// goroutine cleans up — events can resume on re-entry via
+			// goroutine cleans up: events can resume on re-entry via
 			// the cached session + GET /jobs/{id} fallback.
 			if a.importEventsCancel != nil {
 				a.importEventsCancel()
@@ -2458,7 +2458,7 @@ func (a App) handleContentKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			a.focus = model.FocusSidebar
 		case "j", "down", "k", "up":
-			// No in-view list to scroll through — delegate to the
+			// No in-view list to scroll through; delegate to the
 			// sidebar so the user can still move to other views. This
 			// is important because handleKey special-routes ViewImport
 			// to handleContentKey even when focus is on the sidebar.
@@ -2616,7 +2616,7 @@ func (a *App) changeSetting(delta int) {
 // cycleTheme steps the Theme setting through theme.Options() (Auto, then
 // every built-in dark → medium → light), persists the choice, and re-resolves
 // the active theme immediately. The View fingerprint keys off the theme, so
-// every memoized panel repaints on the next frame — the switch is live, no
+// every memoized panel repaints on the next frame; the switch is live, no
 // restart. Auto re-resolves against the background captured at startup.
 func (a *App) cycleTheme(delta int) {
 	opts := theme.Options()
@@ -2862,7 +2862,7 @@ func (a App) handleImportEnter() (tea.Model, tea.Cmd) {
 
 // panelMemo caches one panel's rendered string, keyed by a cheap content/geometry
 // signature. The key encodes everything that affects the render, so a hit can
-// never return stale output — a change to any input changes the key.
+// never return stale output: a change to any input changes the key.
 type panelMemo struct{ key, val string }
 
 func (m *panelMemo) get(key string, build func() string) string {
@@ -2875,7 +2875,7 @@ func (m *panelMemo) get(key string, build func() string) string {
 }
 
 // viewCache holds the memo slots for the panels that are static (or near-static)
-// during playback. The visualizer panel is deliberately NOT cached — it renders
+// during playback. The visualizer panel is deliberately NOT cached; it renders
 // live every frame.
 type viewCache struct {
 	// Keep recent successful cues in memory only. Some Plex servers
@@ -2887,7 +2887,7 @@ type viewCache struct {
 
 	// artRows is the last frame's content of the screen rows the sixel cover
 	// occupies. Bubble Tea rewrites a whole line when any column on it changes,
-	// which erases the pixels — so when these rows differ, the image must be
+	// which erases the pixels: so when these rows differ, the image must be
 	// painted again.
 	artRows string
 }
@@ -2955,7 +2955,7 @@ func (a App) View() string {
 //
 // The renderer diffs by whole line, and the layout merges both columns
 // into one. So a changing track position in the center column rewrites the full
-// line — artwork cells included — and erases the pixels on it. The rows below,
+// line (artwork cells included) and erases the pixels on it. The rows below,
 // whose neighbours happened to be static, survive: the cover appears sliced in
 // half (MUS-29).
 //
@@ -2968,8 +2968,8 @@ func (a App) repaintSixelIfClobbered(frame string) {
 	}
 	if a.modal.Active {
 		// A modal covers the artwork; painting over it would be wrong. Forget
-		// the rows so that dismissing it — which restores their previous
-		// content byte for byte — still counts as a change and repaints.
+		// the rows so that dismissing it (which restores their previous
+		// content byte for byte) still counts as a change and repaints.
 		a.cache.artRows = ""
 		return
 	}

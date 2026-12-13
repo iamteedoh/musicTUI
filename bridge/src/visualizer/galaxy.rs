@@ -173,7 +173,7 @@ impl Visualizer for Galaxy {
             }
         }
 
-        // Galaxy center glow — bigger and brighter
+        // Galaxy center glow (bigger and brighter)
         let center_brightness = (0.6 + self.energy * 0.4).min(1.0);
         let cb = (center_brightness * 255.0) as u8;
         let center_x = cx as u16;

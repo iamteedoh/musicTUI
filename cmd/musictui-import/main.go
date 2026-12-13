@@ -1,6 +1,6 @@
 // Command musictui-import is a standalone CLI for transferring
 // music libraries between streaming services. Complementary tool to
-// the musicTUI terminal music player — runs entirely on the user's
+// the musicTUI terminal music player; runs entirely on the user's
 // machine with their own OAuth client credentials.
 package main
 
@@ -53,7 +53,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Printf(`musictui-import — transfer music libraries between streaming services
+	fmt.Printf(`musictui-import: transfer music libraries between streaming services
 
 Usage:
   musictui-import <command> [flags]

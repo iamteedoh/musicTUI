@@ -10,7 +10,7 @@
 //
 // The matching approach is intentionally simple:
 //
-//  1. Normalize both titles — strip variant annotations
+//  1. Normalize both titles: strip variant annotations
 //     ("(Remastered 2011)", "- Live from London", "(feat. X)") that
 //     cause distinct-but-should-match songs to score low.
 //  2. Jaccard token similarity on normalized titles (weight 0.7).
@@ -19,7 +19,7 @@
 //     matches reliably clear the threshold.
 //
 // Anything below MatchThreshold is reported as "unmatched" rather
-// than silently dropped — so misses are loud and the user can fix.
+// than silently dropped: so misses are loud and the user can fix.
 package match
 
 import (
@@ -32,7 +32,7 @@ import (
 const MatchThreshold = 0.60
 
 // Track is one song from a source library (YouTube Music, Apple Music,
-// etc.) — the minimum we need for matching.
+// etc.): the minimum we need for matching.
 type Track struct {
 	ID       string // source-specific ID (e.g. YT videoID)
 	Title    string
@@ -73,7 +73,7 @@ func (r Result) URI() string {
 	return r.Candidate.URI
 }
 
-// Pick scores every candidate and returns the best Result. No I/O —
+// Pick scores every candidate and returns the best Result. No I/O;
 // the caller runs the Spotify search and feeds candidates in.
 //
 // Empty source title returns a zero-confidence Result (impossible to
@@ -125,7 +125,7 @@ func scoreTrack(src Track, cand Candidate) float64 {
 
 	// Wrong-artist gate: when BOTH sides carry artist info and there is
 	// zero overlap, the candidate is almost certainly a cover, karaoke,
-	// or tribute version of the same title — exactly the silent
+	// or tribute version of the same title; exactly the silent
 	// corruption an import must not commit. Cap the score below the
 	// accept threshold so the track is reported as unmatched (loud and
 	// user-fixable) instead. An exact title alone used to score 0.7 and
@@ -187,7 +187,7 @@ func squash(s string) string {
 	return strings.ReplaceAll(s, " ", "")
 }
 
-// artistContains reports whether outer contains inner as a whole word —
+// artistContains reports whether outer contains inner as a whole word;
 // "karol g shakira" contains "karol g", but "meatloaf" does not contain
 // "eat". Guards against trivially short inners.
 func artistContains(outer, inner string) bool {
@@ -223,7 +223,7 @@ var (
 // their ASCII base letters so "Bahía"/"Bahia" and "Beyoncé"/"Beyonce"
 // normalize identically. The previous behavior DELETED non-ASCII runes
 // (Go regexp's \w is ASCII-only), so the accented and unaccented forms of
-// the same name never matched — international artists scored 0 overlap.
+// the same name never matched; international artists scored 0 overlap.
 var accentFolder = strings.NewReplacer(
 	"á", "a", "à", "a", "â", "a", "ä", "a", "ã", "a", "å", "a", "ā", "a", "ă", "a", "ą", "a",
 	"é", "e", "è", "e", "ê", "e", "ë", "e", "ē", "e", "ė", "e", "ę", "e", "ě", "e",
@@ -249,7 +249,7 @@ func foldAccents(s string) string {
 
 func normalizeTitle(s string) string {
 	s = foldAccents(strings.ToLower(s))
-	// Strip "(feat. ...)" variations regardless of position — always noise.
+	// Strip "(feat. ...)" variations regardless of position; always noise.
 	s = featParen.ReplaceAllString(s, " ")
 	s = featBrackets.ReplaceAllString(s, " ")
 	// Remove trailing "(annotation)" of any kind.

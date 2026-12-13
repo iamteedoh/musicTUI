@@ -94,7 +94,7 @@ func (p ThemePicker) View(th theme.Theme, termBg string, width, height int) stri
 	innerW := modalW - 4
 	for i := start; i < min(len(p.Options), start+maxRows); i++ {
 		key := p.Options[i]
-		name := "Auto — " + theme.Resolve(theme.Auto, termBg).Name
+		name := "Auto (" + theme.Resolve(theme.Auto, termBg).Name + ")"
 		tier := "auto"
 		if key != theme.Auto {
 			t := theme.FromName(key)

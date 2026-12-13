@@ -13,9 +13,9 @@ musicTUI running on their computer via a local callback URL.
 
 Apple Music's Web API requires two tokens to read a user's library:
 
-1. **Developer Token** — a JWT signed with your Apple Developer private
+1. **Developer Token**: a JWT signed with your Apple Developer private
    key. Generated out-of-band; lives up to 180 days.
-2. **Music User Token** — obtained only via MusicKit (JS / iOS / macOS
+2. **Music User Token**: obtained only via MusicKit (JS / iOS / macOS
    native). Can't be obtained from Go / a terminal.
 
 This page is the minimum viable shim for #2: MusicKit JS in a browser,

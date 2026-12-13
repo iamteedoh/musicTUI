@@ -15,7 +15,7 @@ import (
 // that must not be diffed or truncated like view content. With two
 // unsynchronized writers on one file descriptor, a sixel DCS payload could
 // interleave with a frame (tearing), or land BEFORE the frame that blanks the
-// cells it occupies — whereupon the frame promptly erased it. That is why the
+// cells it occupies: whereupon the frame promptly erased it. That is why the
 // artwork flickered, showed torn bands, or vanished entirely (MUS-29).
 //
 // Queue stages a payload; Write flushes it directly after the frame bytes,
@@ -23,7 +23,7 @@ import (
 // terminal has already blanked, and nothing can interleave with them.
 //
 // It embeds *os.File because Bubble Tea type-asserts its output to term.File to
-// read the terminal size — a plain io.Writer wrapper would silently disable
+// read the terminal size: a plain io.Writer wrapper would silently disable
 // resize handling.
 type TermWriter struct {
 	*os.File
@@ -36,14 +36,14 @@ type TermWriter struct {
 	queuedAt time.Time
 }
 
-// Synchronized output — DEC private mode 2026, "BSU/ESU". Between these the
+// Synchronized output: DEC private mode 2026, "BSU/ESU". Between these the
 // terminal parses as usual but renders NOTHING, then applies the whole batch
 // as one atomic update.
 //
 // This is what stops a CURSOR-POSITIONED cover (sixel, iTerm2) flickering.
 // Painting one is inherently two steps: the frame blanks the cells (destroying
 // the pixels on them), then the payload paints them back. A terminal refreshes
-// on its own clock, so it is free to draw the screen in between — and it does:
+// on its own clock, so it is free to draw the screen in between; and it does:
 // the artwork blinked out every time a lyric advanced, because the lyrics panel
 // keeps the active line centered, so ALL of its lines change and Bubble Tea
 // rewrites every line the cover sits on (MUS-30). Inside a synchronized update
@@ -51,7 +51,7 @@ type TermWriter struct {
 //
 // It is deliberately NOT used for kitty payloads. Kitty placeholders are text
 // cells the terminal redraws the image from itself, so no frame can blank them
-// and there is no gap to hide — while an image transmit is ~1 MB, and holding a
+// and there is no gap to hide; while an image transmit is ~1 MB, and holding a
 // terminal's render back for a megabyte to arrive buys nothing and costs
 // whatever that terminal does when a synchronized update overruns. Wrap only
 // what needs wrapping; QueueAtomic is how a caller says so.
@@ -102,7 +102,7 @@ func (t *TermWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Queue stages graphics escapes for the moment after the next frame — for
+// Queue stages graphics escapes for the moment after the next frame; for
 // payloads the frame cannot damage, such as a kitty transmit or placement.
 func (t *TermWriter) Queue(seq string) { t.queue(seq, false) }
 
@@ -133,7 +133,7 @@ func (t *TermWriter) queue(seq string, atomic bool) {
 // write entirely when a frame is byte-identical to the last one, so on a static
 // screen a queued image could wait indefinitely. If nothing has been drawn for
 // maxAge, the last frame on screen is by definition the one that blanked our
-// cells — so it is safe, and necessary, to paint now.
+// cells: so it is safe, and necessary, to paint now.
 //
 // No synchronized update here: that frame was rendered long ago, so this is a
 // lone repaint with no erase to hide behind it.

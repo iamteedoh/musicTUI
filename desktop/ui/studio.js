@@ -156,7 +156,7 @@ const Studio = (() => {
       .toUpperCase()
     return `<span class="avatar" aria-hidden="true"><b>${esc(initials) || icon('radio')}</b>${r.Art ? `<img alt="" loading="lazy" src="${esc(r.Art)}">` : ''}</span>`
   }
-  const timestampPrefix = /^(\(?\d{1,2}:\d{2}(?::\d{2})?\)?)(\s*[-–—·]?\s+)(.+)$/
+  const timestampPrefix = /^(\(?\d{1,2}:\d{2}(?::\d{2})?\)?)(\s*[-–\u2014·]?\s+)(.+)$/
   const bulletPrefix = /^(?:•|-|\*)\s+(.+)$/
   function formatNoteLine(line) {
     const m = line.match(timestampPrefix)

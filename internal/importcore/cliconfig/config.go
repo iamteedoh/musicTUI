@@ -14,7 +14,7 @@ import (
 )
 
 // Config is the on-disk config shape. JSON instead of TOML so we
-// don't pull in a TOML library — config is small and human-
+// don't pull in a TOML library; config is small and human-
 // editable regardless.
 type Config struct {
 	Google struct {
@@ -94,7 +94,7 @@ func Load() (*Config, error) {
 }
 
 // Save writes the config to disk with 0600 perms (contains OAuth
-// client secrets — not strictly secret in the desktop-app OAuth
+// client secrets: not strictly secret in the desktop-app OAuth
 // model, but restricting access to the user's UID is hygiene).
 func Save(cfg *Config) error {
 	p, err := Path()

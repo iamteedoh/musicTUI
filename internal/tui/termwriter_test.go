@@ -12,7 +12,7 @@ import (
 )
 
 // Bubble Tea type-asserts its output to term.File to read the terminal size.
-// A wrapper that isn't one silently disables resize handling — the app would
+// A wrapper that isn't one silently disables resize handling; the app would
 // render at 0x0 and show nothing.
 func TestTermWriterIsATermFile(t *testing.T) {
 	var _ term.File = (*TermWriter)(nil)
@@ -36,7 +36,7 @@ func tempWriter(t *testing.T) (*TermWriter, func() string) {
 }
 
 // The whole point: a queued image must land AFTER the frame that blanks its
-// cells. Reversed, the frame erases the pixels — which is exactly how the
+// cells. Reversed, the frame erases the pixels; which is exactly how the
 // artwork kept vanishing (MUS-29).
 func TestQueuedPayloadIsWrittenAfterTheFrame(t *testing.T) {
 	tw, read := tempWriter(t)
@@ -79,7 +79,7 @@ func TestAtomicPayloadRendersWithTheFrame(t *testing.T) {
 		t.Fatalf("got %q, want frame then payload inside one synchronized update", got)
 	}
 
-	// A bare frame needs no wrapper — 60 times a second, for nothing.
+	// A bare frame needs no wrapper; 60 times a second, for nothing.
 	if _, err := tw.Write([]byte("<FRAME2>")); err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestAtomicPayloadRendersWithTheFrame(t *testing.T) {
 
 // Kitty payloads must go out EXACTLY as they did before synchronized output
 // existed. A kitty image rides on placeholder cells the terminal redraws
-// itself, so no frame can erase it and there is no gap to close — while the
+// itself, so no frame can erase it and there is no gap to close; while the
 // transmit is ~1 MB, and holding a terminal's render back for a megabyte to
 // arrive is how covers stopped appearing in Ghostty at all.
 func TestKittyTransmitIsNotSynchronized(t *testing.T) {
@@ -145,12 +145,12 @@ func TestFlushStaleDrawsWhenNoFrameArrives(t *testing.T) {
 	tw, read := tempWriter(t)
 	tw.Queue("<SIXEL>")
 
-	tw.FlushStale(time.Hour) // too young — must not draw
+	tw.FlushStale(time.Hour) // too young: must not draw
 	if got := read(); got != "" {
 		t.Fatalf("flushed a fresh payload: %q", got)
 	}
 
-	tw.FlushStale(0) // stale — draw it
+	tw.FlushStale(0) // stale: draw it
 	if got := read(); got != "<SIXEL>" {
 		t.Fatalf("stale payload not flushed: %q", got)
 	}

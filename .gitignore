@@ -13,7 +13,7 @@ bridge/target/
 music-tui-debug.log
 *.log
 
-# Credentials and secrets — NEVER commit these
+# Credentials and secrets (NEVER commit these)
 credentials.json
 *.token
 *.key

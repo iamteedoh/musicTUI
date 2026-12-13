@@ -1530,7 +1530,7 @@ func (a App) handleYTImportDone(msg tuiYTImportDoneMsg) (tea.Model, tea.Cmd) {
 }
 
 var (
-	noteTimestampRe = regexp.MustCompile(`^(\(?\d{1,2}:\d{2}(?::\d{2})?\)?)(\s*[-–—·]?\s+)(.+)$`)
+	noteTimestampRe = regexp.MustCompile(`^(\(?\d{1,2}:\d{2}(?::\d{2})?\)?)(\s*[-–\x{2014}·]?\s+)(.+)$`)
 	noteBulletRe    = regexp.MustCompile(`^(?:•|-|\*)\s+(.+)$`)
 )
 

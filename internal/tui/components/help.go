@@ -69,7 +69,7 @@ var helpGroups = []helpGroup{
 		{"v", "Toggle full-screen visualizer"},
 		{"Shift+V", "Cycle response: Blend / Vocal focus / Rhythm / Beats / Original"},
 		{"m / M", "Next / previous scene (in visualizer)"},
-		{"1–9 / 0", "Jump directly to a scene"},
+		{"1 to 9 / 0", "Jump directly to a scene"},
 		{"b", "Mariposa scene (in visualizer)"},
 		{"f", "Toggle scene-only fullscreen mode"},
 		{"l", "Toggle synced lyrics caption overlay"},
@@ -86,7 +86,7 @@ var helpGroups = []helpGroup{
 	}},
 	{"10-Band Equalizer", []Hint{
 		{"E", "Toggle Equalizer panel / open Equalizer"},
-		{"← / →", "Select frequency band (31 Hz – 16 kHz)"},
+		{"← / →", "Select frequency band (31 Hz to 16 kHz)"},
 		{"↑ / ↓", "Adjust selected band ±1 dB (Shift: ±3 dB)"},
 		{"0 / Backspace", "Zero selected band"},
 		{"p / P", "Next / previous EQ preset"},

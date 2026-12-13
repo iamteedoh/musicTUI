@@ -28,7 +28,7 @@ func pointFetchAt(t *testing.T, handler http.HandlerFunc) *int {
 
 // Every failure path must classify into a FetchError kind the UI can map to
 // a plain-language message. The raw lrclib detail (URL, status, transport
-// error) stays wrapped inside — it must never be the user-facing text
+// error) stays wrapped inside: it must never be the user-facing text
 // (MUS-33).
 func TestFetchClassifiesFailures(t *testing.T) {
 	cases := []struct {
@@ -83,7 +83,7 @@ func TestFetchClassifiesFailures(t *testing.T) {
 	}
 }
 
-// A dead network (connection refused) is ErrNetwork — and transient, so it
+// A dead network (connection refused) is ErrNetwork; and transient, so it
 // is attempted twice.
 func TestFetchNetworkFailureIsErrNetwork(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
@@ -104,7 +104,7 @@ func TestFetchNetworkFailureIsErrNetwork(t *testing.T) {
 }
 
 // A transient failure that clears on the silent retry must surface as
-// success — the user never sees the blip.
+// success: the user never sees the blip.
 func TestFetchRetriesTransientFailureSilently(t *testing.T) {
 	failed := false
 	requests := pointFetchAt(t, func(w http.ResponseWriter, r *http.Request) {
@@ -128,7 +128,7 @@ func TestFetchRetriesTransientFailureSilently(t *testing.T) {
 	}
 }
 
-// 404 means "no lyrics for this track" — an empty result and a silent panel,
+// 404 means "no lyrics for this track"; an empty result and a silent panel,
 // never an error banner.
 func TestFetch404MeansNoLyricsNotAnError(t *testing.T) {
 	pointFetchAt(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) })

@@ -1,11 +1,11 @@
 // Package importbackend is the TUI-facing wrapper around the import
-// engine in internal/importcore/. Everything runs locally — OAuth
+// engine in internal/importcore/. Everything runs locally; OAuth
 // loopback, YT Data API calls, Spotify calls, matching, importing.
 // No remote service.
 //
 // The package name is kept for historical continuity (v0.2.0 had a
 // remote backend; internal/importbackend/ was the HTTP client for
-// it) — messages.go and app.go references didn't need rewriting
+// it): messages.go and app.go references didn't need rewriting
 // when the internals changed, nor when the import engine moved from
 // a separate module into internal/importcore/.
 package importbackend
@@ -63,7 +63,7 @@ type ServicesStatus struct {
 }
 
 // Services returns the current connection status by looking at the
-// on-disk token store. Cheap — no network.
+// on-disk token store. Cheap: no network.
 func (c *Client) Services() (ServicesStatus, error) {
 	out := ServicesStatus{}
 	yt, err := c.store.Load("youtube")
@@ -96,7 +96,7 @@ func (c *Client) DeleteServiceToken(service string) error {
 // back or ctx times out.
 func (c *Client) AuthYouTube(ctx context.Context) error {
 	if c.google.ClientID == "" || c.google.ClientSecret == "" {
-		return errors.New("Google OAuth credentials not configured — re-run onboarding")
+		return errors.New("Google OAuth credentials not configured; re-run onboarding")
 	}
 	lb, err := oauth.Listen(oauth.GoogleLoopbackPort, "")
 	if err != nil {
@@ -115,7 +115,7 @@ func (c *Client) AuthYouTube(ctx context.Context) error {
 		return res.Err
 	}
 	if res.State != state {
-		return errors.New("state nonce mismatch — possible CSRF")
+		return errors.New("state nonce mismatch: possible CSRF")
 	}
 	tok, err := oauth.GoogleExchangeCode(ctx, c.google, lb.URL, res.Code, verifier)
 	if err != nil {
@@ -133,7 +133,7 @@ func (c *Client) AuthYouTube(ctx context.Context) error {
 // resulting token.
 func (c *Client) AuthSpotify(ctx context.Context) error {
 	if c.spotify.ClientID == "" || c.spotify.ClientSecret == "" {
-		return errors.New("Spotify OAuth credentials not configured — re-run onboarding")
+		return errors.New("Spotify OAuth credentials not configured; re-run onboarding")
 	}
 	lb, err := oauth.Listen(oauth.SpotifyLoopbackPort, "")
 	if err != nil {
@@ -148,7 +148,7 @@ func (c *Client) AuthSpotify(ctx context.Context) error {
 		return res.Err
 	}
 	if res.State != state {
-		return errors.New("state nonce mismatch — possible CSRF")
+		return errors.New("state nonce mismatch: possible CSRF")
 	}
 	tok, err := oauth.SpotifyExchangeCode(ctx, c.spotify, lb.URL, res.Code)
 	if err != nil {

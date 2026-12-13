@@ -10,19 +10,19 @@ import (
 // Artwork probe (MUS-34): replay the kitty-graphics artwork pipeline outside
 // Bubble Tea with terminal responses ENABLED, and report the verdict.
 //
-// The app has to transmit covers with q=2 — suppressing the OK and any ERROR
+// The app has to transmit covers with q=2; suppressing the OK and any ERROR
 // response alike, because a reply would land in Bubble Tea's input stream and
 // be parsed as keystrokes. That safety means a terminal rejecting a specific
 // cover rejects it silently: the panel just stays empty, and the terminal's
 // own explanation (EFBIG, ENODATA, a quota, …) is thrown away. This probe is
 // the counterpart that gets the explanation back out: the same PNG encode,
-// the same chunking, the same escapes and image id — but verbose, on a quiet
+// the same chunking, the same escapes and image id; but verbose, on a quiet
 // raw tty where the reply can be read directly (the same trick
 // internal/termcap's Detect uses), before any event loop exists.
 
 const (
 	// probePanelCols/Rows: a nominal artwork panel for the probe's virtual
-	// placement — acceptance doesn't depend on the exact size, it only has to
+	// placement: acceptance doesn't depend on the exact size, it only has to
 	// exercise the same grid math the app runs. 24×12 fits any sane terminal
 	// and maps a square cover to a 24×12 placeholder grid.
 	probePanelCols = 24
@@ -35,7 +35,7 @@ const (
 	probeReplyTimeout = 4 * time.Second
 )
 
-// ProbeTTY is the raw-terminal transport the probe runs over — implemented by
+// ProbeTTY is the raw-terminal transport the probe runs over; implemented by
 // termcap.ProbeSession. done receives every byte read so far in this exchange.
 type ProbeTTY interface {
 	RoundTrip(payload string, done func([]byte) bool, timeout time.Duration) ([]byte, error)
@@ -51,7 +51,7 @@ type KittyProbeReport struct {
 	Chunks     int
 
 	// The APC-G reply payloads, e.g. "i=123;OK" or "i=123;EFBIG:…".
-	// Empty when no reply arrived — a terminal without kitty graphics
+	// Empty when no reply arrived; a terminal without kitty graphics
 	// ignores the commands entirely.
 	TransmitReply  string
 	PlacementReply string
@@ -59,7 +59,7 @@ type KittyProbeReport struct {
 	// Raw is every byte the terminal sent back, unparsed ground truth.
 	Raw string
 
-	// EncodeErr set means png.Encode failed and nothing was sent — in the app
+	// EncodeErr set means png.Encode failed and nothing was sent; in the app
 	// this cover falls back to block art (the "chunky blocks" symptom).
 	EncodeErr error
 	// WriteErr set means the escapes couldn't be written to the terminal.
@@ -74,7 +74,7 @@ func (r KittyProbeReport) PlacementOK() bool { return kittyReplyOK(r.PlacementRe
 
 // PlaceholderGrid renders the Unicode-placeholder grid for the probed image,
 // exactly as the app would print it. On a working pipeline the terminal draws
-// the image over these cells — making "transmit accepted but placeholders
+// the image over these cells; making "transmit accepted but placeholders
 // don't render" (a text/color-layer fault) visibly distinct from "transmit
 // rejected" (a payload fault).
 func (r KittyProbeReport) PlaceholderGrid() string {
@@ -109,8 +109,8 @@ func kittyGraphicsReplies(buf []byte) []string {
 }
 
 // ProbeKittyArtwork transmits img over tty exactly as the app's kitty tier
-// would — same id derivation from src, same PNG encode, chunking and virtual
-// placement — but verbose, and returns what the terminal said about it.
+// would (same id derivation from src, same PNG encode, chunking and virtual
+// placement), but verbose, and returns what the terminal said about it.
 // It cleans up after itself by deleting the transmitted image.
 func ProbeKittyArtwork(src string, img image.Image, tty ProbeTTY) KittyProbeReport {
 	bounds := img.Bounds()
@@ -153,7 +153,7 @@ func ProbeKittyArtwork(src string, img image.Image, tty ProbeTTY) KittyProbeRepo
 
 	// Deliberately NO delete here. Freeing the image (a=d,d=I) would take its
 	// virtual placement with it, and the placeholder grid the caller prints
-	// next would reference an image the terminal no longer has — rendering as
+	// next would reference an image the terminal no longer has; rendering as
 	// literal placeholder glyphs and framing a working terminal as broken.
 	// The image stays in the terminal's storage until the window closes; a
 	// re-probe of the same source reuses the same id and replaces it.

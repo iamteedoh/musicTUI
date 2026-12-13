@@ -81,7 +81,7 @@ func repoRoot() (string, error) {
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return "", errors.New("no go.mod found — run this from inside the repository")
+			return "", errors.New("no go.mod found; run this from inside the repository")
 		}
 		dir = parent
 	}
@@ -91,7 +91,7 @@ func repoRoot() (string, error) {
 // an "executable file not found in $PATH" a few frames down.
 func requireTool(name, why, install string) error {
 	if _, err := exec.LookPath(name); err != nil {
-		return fmt.Errorf("%s not found on PATH — needed to %s\n  install: %s", name, why, install)
+		return fmt.Errorf("%s not found on PATH (needed to %s)\n  install: %s", name, why, install)
 	}
 	return nil
 }
@@ -130,7 +130,7 @@ const msvcHint = `Rust's default Windows target (x86_64-pc-windows-msvc) links w
     rustup default stable-gnu`
 
 // rustTargetsMSVC reports whether rustc will link with link.exe. Unknown means
-// "don't block the build" — a wrong guess here must never stop a working setup.
+// "don't block the build": a wrong guess here must never stop a working setup.
 func rustTargetsMSVC() bool {
 	out, err := exec.Command("rustc", "-vV").Output()
 	if err != nil {
@@ -145,7 +145,7 @@ func rustTargetsMSVC() bool {
 }
 
 // msvcAvailable reports whether the MSVC C++ toolchain can be located. rustc
-// finds it through the VS Installer's vswhere, not $PATH — except inside a
+// finds it through the VS Installer's vswhere, not $PATH; except inside a
 // Developer Prompt, where link.exe is on PATH directly.
 func msvcAvailable() bool {
 	if _, err := exec.LookPath("link.exe"); err == nil {
@@ -278,7 +278,7 @@ func build(gui bool) error {
 
 // warnStaleRootBinary flags a musicTUI[.exe] left in the repo root by a bare
 // `go build`. It is gitignored, so it lurks invisibly, and running it instead
-// of dist/ reports version "dev" and "No audio engine available" — the two
+// of dist/ reports version "dev" and "No audio engine available"; the two
 // symptoms of a build that skipped the Rust bridge.
 func warnStaleRootBinary(out string) {
 	stale := appName + exeSuffix()
@@ -298,7 +298,7 @@ func test() error {
 		return err
 	}
 	if _, err := exec.LookPath("cargo"); err != nil {
-		fmt.Println("\ncargo not found — skipping the Rust bridge tests")
+		fmt.Println("\ncargo not found; skipping the Rust bridge tests")
 		return nil
 	}
 	fmt.Println("\n==> cargo test (bridge)")
@@ -307,7 +307,7 @@ func test() error {
 
 // clean removes build output but keeps bridge-bin/.gitkeep, which //go:embed
 // needs in order to match at all on a fresh clone. The root-level binaries a
-// bare `go build` leaves behind go too — they're gitignored build output, and
+// bare `go build` leaves behind go too; they're gitignored build output, and
 // leaving them lets a stale, engine-less binary shadow dist/.
 func clean() error {
 	if err := os.RemoveAll("dist"); err != nil {

@@ -20,7 +20,7 @@ import (
 // block art even though the terminal fully supports pixel graphics (MUS-20).
 //
 // Safety guarantees (so this can never regress a working setup):
-//   - Only probes a real TTY — returns zero Caps when stdin/stdout are
+//   - Only probes a real TTY: returns zero Caps when stdin/stdout are
 //     redirected (pipes, CI, tests).
 //   - Skips multiplexers (tmux/screen), which need APC passthrough.
 //   - Never blocks past the timeout (poll(2)-bounded reads, no leaked goroutine).

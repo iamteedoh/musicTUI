@@ -137,7 +137,7 @@ func (p Playlists) emptyStateHint(th theme.Theme, width, height int) string {
 		step.Render("  3. Remove your email, then re-add it"),
 		step.Render("  4. Back here, press ") + accent.Render("Ctrl+L") + step.Render(" to re-auth"),
 		"",
-		body.Render("Saved songs and recent plays may still load —"),
+		body.Render("Saved songs and recent plays may still load;"),
 		body.Render("those endpoints are less strict about the sync."),
 		"",
 		muted.Render("If you genuinely have no playlists yet, ignore this."),

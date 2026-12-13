@@ -11,8 +11,8 @@ import (
 )
 
 // Tier buckets a theme by the terminal background brightness it is designed
-// for. musicTUI never paints the full screen — panels use the terminal's own
-// background — so a palette only reads well when its foregrounds match the
+// for. musicTUI never paints the full screen (panels use the terminal's own
+// background), so a palette only reads well when its foregrounds match the
 // brightness of the background underneath it. Auto-detection picks the tier
 // from the terminal's reported background color; the settings picker walks
 // the list dark → medium → light.
@@ -28,7 +28,7 @@ type Theme struct {
 	controls      *ControlColors
 	Name          string
 	Tier          Tier
-	BaseBg        lipgloss.Color // Darkest background — outer frame and panel gaps
+	BaseBg        lipgloss.Color // Darkest background: outer frame and panel gaps
 	Bg            lipgloss.Color
 	Fg            lipgloss.Color
 	FgDim         lipgloss.Color
@@ -422,15 +422,15 @@ func MonokaiPro() Theme {
 }
 
 // ── Light tier ──────────────────────────────────────────────────────────────
-// Dark foregrounds and deeper accents for light terminal backgrounds — the
+// Dark foregrounds and deeper accents for light terminal backgrounds; the
 // case the dark-only palette made illegible (MUS-32). Surface stays light so
 // text-on-accent and the search cursor keep their inverse-video contrast.
 //
 // FgMuted matters more here than the name suggests: it is not decoration, it
 // renders track numbers, durations and column headers. Each scheme's canonical
 // "comment" gray (Solarized base1, Latte overlay0, GitHub fg.subtle) sits near
-// 2.6:1 on a white terminal — fainter than any dark theme's muted text is on
-// black — so the light tier steps one tone darker, staying inside each
+// 2.6:1 on a white terminal (fainter than any dark theme's muted text is on
+// black), so the light tier steps one tone darker, staying inside each
 // scheme's own palette.
 
 func SolarizedLight() Theme {
@@ -619,7 +619,7 @@ func (t Theme) VisualizerPalette() [5]string {
 }
 
 // FromName resolves an explicit theme key (or alias). Unknown names fall back
-// to Nord, the historical default — auto-detection lives in Resolve, not here.
+// to Nord, the historical default; auto-detection lives in Resolve, not here.
 func FromName(name string) Theme {
 	key := strings.ToLower(strings.TrimSpace(name))
 	if alias, ok := aliases[key]; ok {
@@ -650,13 +650,13 @@ func tierDefault(t Tier) Theme {
 // termBg is the terminal's reported background color ("#rrggbb" from the termcap
 // probe, empty when it didn't answer), with the COLORFGBG environment variable
 // as a coarse fallback for terminals the probe can't reach (e.g. under tmux). No
-// signal at all means dark — the assumption the app has always made.
+// signal at all means dark; the assumption the app has always made.
 //
 // Either way, the resolved palette is contrast-adapted to termBg (MUS-36):
 // legibility must not depend on how the theme was chosen. adaptToBackground is a
 // no-op when the palette already reads well on termBg (or termBg is unknown), so
 // an explicit theme that matches its terminal is returned exactly as authored;
-// only a mismatch — e.g. an explicit light theme on a dark terminal — is rescued
+// only a mismatch (e.g. an explicit light theme on a dark terminal) is rescued
 // so its text stays readable.
 func Resolve(name, termBg string) Theme {
 	key := strings.ToLower(strings.TrimSpace(name))
@@ -674,7 +674,7 @@ func Resolve(name, termBg string) Theme {
 
 // TierForBackground classifies a terminal background color ("#rrggbb") into
 // the tier whose palettes are designed for it. The boundaries are on CIELAB
-// lightness (L*, 0 black — 100 white): below 40 is dark territory, 65 and
+// lightness (L*, 0 black: 100 white): below 40 is dark territory, 65 and
 // above is light, and the band between gets the softened medium palettes.
 func TierForBackground(hex string) (Tier, bool) {
 	r, g, b, ok := parseHexColor(hex)
@@ -723,8 +723,8 @@ func parseHexColor(s string) (r, g, b uint8, ok bool) {
 	return uint8(v >> 16), uint8(v >> 8), uint8(v), true
 }
 
-// lstar converts sRGB to CIELAB lightness L* (0–100). Perceptually uniform,
-// unlike raw luminance — mid-gray #808080 lands near 54, not 22.
+// lstar converts sRGB to CIELAB lightness L* (0 to 100). Perceptually uniform,
+// unlike raw luminance: mid-gray #808080 lands near 54, not 22.
 func lstar(r, g, b uint8) float64 {
 	y := 0.2126*srgbToLinear(r) + 0.7152*srgbToLinear(g) + 0.0722*srgbToLinear(b)
 	if y <= 216.0/24389.0 {
@@ -747,7 +747,7 @@ func srgbToLinear(c uint8) float64 {
 // background, so body text rides directly on the TERMINAL's own background.
 // Tier selection alone is not enough: the dark tier's muted gray was tuned
 // against pure black, and a terminal whose background is a dark navy (Ghostty,
-// One Dark, Tokyo Night — L* ≈ 10–18, not #000000) collapses its contrast below
+// One Dark, Tokyo Night: L* ≈ 10 to 18, not #000000) collapses its contrast below
 // legibility. adaptToBackground closes that gap by nudging the body-text roles
 // until each clears a WCAG floor against the background actually detected.
 
@@ -755,11 +755,11 @@ func srgbToLinear(c uint8) float64 {
 // the real terminal background. They descend Fg > FgDim > FgMuted so the
 // hierarchy cap below can always satisfy them: FgMuted sits just under the
 // muted-gray-on-black contrast the tier-default dark palettes (Nord) ship, so a
-// role only moves when it actually falls below its floor on the current terminal
-// — a navy is lifted back to that readability, while a palette already clearing
+// role only moves when it actually falls below its floor on the current terminal;
+// a navy is lifted back to that readability, while a palette already clearing
 // every floor is returned unchanged. (A muted floor above FgDim's would be
 // unreachable under the cap, so muted stays the least-demanding role on every
-// tier — on pure white the raw light palettes already clear it and no-op.)
+// tier; on pure white the raw light palettes already clear it and no-op.)
 const (
 	fgFloor      = 4.5
 	fgDimFloor   = 3.0
@@ -774,7 +774,7 @@ const (
 	// terminal background; selectionTextFloor / selectionDimTextFloor are how
 	// legible the Accent / AccentDim selection text must stay on that block. All
 	// are set so a near-black terminal (Nord's block sep 2.09, Accent 5.03,
-	// AccentDim 2.50) already passes — the block is only re-seated when a
+	// AccentDim 2.50) already passes: the block is only re-seated when a
 	// mid-tone terminal lets it fade into the surrounding rows (MUS-36). The
 	// separation cannot always reach the black baseline (~2.1) because two dark
 	// tones can only differ so much, so it targets the most a same-hue block can
@@ -795,12 +795,12 @@ const (
 //
 // Fg/FgDim/FgMuted (body text) and SurfaceBright (the selected-row highlight)
 // are the roles that fade against a mismatched terminal background; those are
-// adapted. Surface/Accent/Border and the rest are left as authored — Surface is
+// adapted. Surface/Accent/Border and the rest are left as authored; Surface is
 // also used as a foreground elsewhere so it must not shift, and for an
 // auto-chosen (tier-matched) theme the accents are always legible. For an
 // explicit theme deliberately mismatched to the terminal (e.g. a dark theme on a
 // white terminal) the unadapted accent/border/progress colors can wash out even
-// while the body text stays readable — a known limitation left as a follow-up.
+// while the body text stays readable; a known limitation left as a follow-up.
 // Runs for both auto and explicit choices; only ever changes a role whose
 // contrast has left the [floor, brighter-role − gap] band, so a palette that
 // already matches its terminal is returned byte-for-byte unchanged.
@@ -829,8 +829,8 @@ func adaptToBackground(base Theme, bgHex string) Theme {
 		// Clamp this role's contrast into [floor, brighter role − gap]. The floor
 		// keeps it legible; the ceiling keeps it below the brighter role so the
 		// Fg > FgDim > FgMuted order holds. When the palette's own luminance order
-		// is inverted for this terminal — e.g. a light theme's muted gray is its
-		// LIGHTEST role, which on a dark terminal makes it the highest-contrast —
+		// is inverted for this terminal (e.g. a light theme's muted gray is its
+		// LIGHTEST role, which on a dark terminal makes it the highest-contrast),
 		// the ceiling pulls the over-bright role back DOWN, not just up. If floor
 		// and ceiling cross (a role above can't reach its own floor), the ceiling
 		// wins so ordering never inverts.
@@ -858,7 +858,7 @@ func adaptToBackground(base Theme, bgHex string) Theme {
 	// the selected-row block. On a mid-tone terminal it can fade into the
 	// surrounding rows; re-seat it so the block stays distinct from the terminal
 	// background while accent text on it stays legible. Only the dark/medium
-	// tiers use this dark-block-with-bright-accents model — the light tier's
+	// tiers use this dark-block-with-bright-accents model; the light tier's
 	// selection is a light block with mid-tone accents whose contrasts are
 	// deliberately low, so adapting it here would misread the palette as broken
 	// and invert it. A light terminal's selection-fade is left as future work.
@@ -894,7 +894,7 @@ type textReq struct {
 // stands out from the terminal background bg (contrast >= sepFloor) while every
 // text color painted on it stays legible (contrast >= its floor). It keeps sb's
 // hue and walks only its CIELAB lightness, returning the shade CLOSEST to the
-// original that satisfies all constraints — so on a near-black/near-white
+// original that satisfies all constraints; so on a near-black/near-white
 // terminal, where the palette already passes, it returns sb unchanged. Because
 // the accent-text floors rule out lightening the block into the accents' own
 // tone, the feasible region on a dark terminal is the darker side, which is also
@@ -945,12 +945,12 @@ func fitSelectionSurface(sb, bg colorful.Color, texts []textReq, sepFloor float6
 
 // raiseContrast returns fg unchanged if it already meets target contrast against
 // bg; otherwise it walks fg's CIELAB lightness (keeping hue and chroma) toward
-// whichever pole — white or black — gains contrast fastest, and returns the
+// whichever pole (white or black) gains contrast fastest, and returns the
 // nearest shade that reaches target. Contrast is measured on the 8-bit color
 // actually emitted (colorAtL round-trips through hex), so the result provably
 // clears target after rounding. If even the pole cannot reach target (the
 // background sits too close to this hue's luminance, e.g. a mid-gray terminal),
-// it returns pure white or black — the maximum achievable separation.
+// it returns pure white or black; the maximum achievable separation.
 func raiseContrast(fg, bg colorful.Color, target float64) colorful.Color {
 	if wcagContrast(fg, bg) >= target {
 		return fg
@@ -993,7 +993,7 @@ func raiseContrast(fg, bg colorful.Color, target float64) colorful.Color {
 }
 
 // lowerContrast moves fg toward the background's own lightness (keeping hue)
-// until its contrast against bg drops to about target — the opposite of
+// until its contrast against bg drops to about target; the opposite of
 // raiseContrast. It is how a dimmer role is pulled back UNDER a brighter one
 // when the palette's luminance order is inverted for this terminal (a light
 // theme's muted gray, its lightest role, would otherwise out-contrast FgDim on a
@@ -1015,8 +1015,8 @@ func lowerContrast(fg, bg colorful.Color, target float64) colorful.Color {
 	return colorAtL(lo, a, b)
 }
 
-// colorAtL sets CIELAB lightness to l (0–1, keeping a and b), clamps into the
-// sRGB gamut, and round-trips through the 8-bit hex the theme will emit — so
+// colorAtL sets CIELAB lightness to l (0 to 1, keeping a and b), clamps into the
+// sRGB gamut, and round-trips through the 8-bit hex the theme will emit; so
 // callers measure the color as actually rendered, not an unrepresentable ideal.
 func colorAtL(l, a, b float64) colorful.Color {
 	c := colorful.Lab(l, a, b).Clamped()

@@ -22,7 +22,7 @@ func TestMain(m *testing.M) {
 }
 
 // fakeBridge returns the path to a minimal executable that consumes stdin
-// until EOF — enough to stand in for player-bridge in lifecycle tests. The
+// until EOF: enough to stand in for player-bridge in lifecycle tests. The
 // engine inherits our environment, so the child sees fakeBridgeEnv and takes
 // the branch in TestMain above.
 func fakeBridge(t *testing.T) string {
@@ -87,7 +87,7 @@ func TestSetTokenThenImmediatePlay(t *testing.T) {
 	}
 
 	// Give the old bridge's readEvents goroutine time to observe the kill
-	// and run its exit cleanup — it must NOT mark the new bridge stopped.
+	// and run its exit cleanup; it must NOT mark the new bridge stopped.
 	time.Sleep(500 * time.Millisecond)
 	if !e.Started() {
 		t.Fatal("old bridge's cleanup goroutine clobbered the new bridge's state (identity-guard regression)")

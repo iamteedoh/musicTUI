@@ -33,7 +33,7 @@ jobs:
 
       # Build the way a contributor does, so the documented command is the one
       # CI proves works.
-      - name: Build (tools/build — bridge + app)
+      - name: Build (tools/build: bridge + app)
         run: go run ./tools/build
 
       - name: Check formatting (gofmt)
@@ -89,14 +89,14 @@ jobs:
         with:
           workspaces: bridge
 
-      - name: Build (tools/build — bridge + app)
+      - name: Build (tools/build: bridge + app)
         run: go run ./tools/build
 
       - name: Smoke-check the binary
         run: |
           .\dist\musicTUI.exe --version
           if (-not (Test-Path .\bridge-bin\player-bridge.exe)) {
-            Write-Error "player-bridge.exe was not embedded — the Windows build would ship without audio"
+            Write-Error "player-bridge.exe was not embedded; the Windows build would ship without audio"
             exit 1
           }
 

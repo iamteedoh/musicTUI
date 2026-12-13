@@ -18,7 +18,7 @@ const (
 	// yet (Import.GoogleClientID is empty). Show config instructions
 	// instead of the normal flow.
 	ImportStageNotConfigured ImportStage = iota
-	// ImportStageIdle: ready to start — show the intro + Enter prompt.
+	// ImportStageIdle: ready to start; show the intro + Enter prompt.
 	ImportStageIdle
 	// ImportStageEnsuringSession: hitting POST /api/session on first
 	// run, or validating a cached session_id on relaunch.
@@ -49,7 +49,7 @@ type Import struct {
 	// Auth phase
 	YouTubeConnected     bool
 	SpotifyConnected     bool
-	AuthBrowserOpenedFor string // "youtube" | "spotify" | "" — last service we triggered for
+	AuthBrowserOpenedFor string // "youtube" | "spotify" | "": last service we triggered for
 
 	// Library phase
 	Playlists  []importbackend.PlaylistSummary
@@ -93,7 +93,7 @@ func (i *Import) MarkNotConfigured() {
 	i.Stage = ImportStageNotConfigured
 }
 
-// Reset clears everything back to the idle state — called when the
+// Reset clears everything back to the idle state; called when the
 // user presses Enter from a terminal state to run another import, and
 // when they navigate away.
 func (i *Import) Reset() { *i = Import{Stage: ImportStageIdle} }
@@ -104,7 +104,7 @@ func (i *Import) Reset() { *i = Import{Stage: ImportStageIdle} }
 func (i Import) BothConnected() bool { return i.YouTubeConnected && i.SpotifyConnected }
 
 // NextServiceToConnect names the service the user still needs to
-// auth — drives which URL we open in their browser. Returns "" if
+// auth: drives which URL we open in their browser. Returns "" if
 // both are connected.
 func (i Import) NextServiceToConnect() string {
 	if !i.YouTubeConnected {
@@ -164,12 +164,12 @@ func (i Import) viewNotConfigured(th theme.Theme, w int) string {
 	accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
 
 	var b strings.Builder
-	b.WriteString(" " + accent.Render("Import — first-time setup") + "\n\n")
-	b.WriteString(" " + body.Render("The library import feature needs OAuth credentials for Google Cloud (YouTube) and Spotify. Each user creates their own free OAuth apps — no tokens ever leave your machine, no shared quota, no signup."))
+	b.WriteString(" " + accent.Render("Import: first-time setup") + "\n\n")
+	b.WriteString(" " + body.Render("The library import feature needs OAuth credentials for Google Cloud (YouTube) and Spotify. Each user creates their own free OAuth apps: no tokens ever leave your machine, no shared quota, no signup."))
 	b.WriteString("\n\n")
 	b.WriteString(" " + body.Render("Press Enter to launch a step-by-step setup wizard. It takes about 10 minutes and walks you through every click."))
 	b.WriteString("\n\n")
-	b.WriteString(" " + muted.Render("You can press Esc to cancel the wizard at any point — partial progress is preserved."))
+	b.WriteString(" " + muted.Render("You can press Esc to cancel the wizard at any point; partial progress is preserved."))
 	b.WriteString("\n\n " + RenderHints(th, []Hint{
 		{"Enter", "start setup wizard"},
 		{"Esc", "back"},
@@ -193,7 +193,7 @@ func (i Import) viewIdle(th theme.Theme, w int) string {
 	} {
 		b.WriteString(" " + muted.Render(line) + "\n")
 	}
-	b.WriteString("\n " + muted.Render("Runs entirely on your machine — no hosted backend. Tokens are stored locally under the musicTUI config dir."))
+	b.WriteString("\n " + muted.Render("Runs entirely on your machine with no hosted backend. Tokens are stored locally under the musicTUI config dir."))
 	b.WriteString("\n\n " + RenderHints(th, []Hint{
 		{"Enter", "begin"},
 		{"c", "reconfigure"},
@@ -260,7 +260,7 @@ func (i Import) viewLibraryLoaded(th theme.Theme, w int) string {
 	b.WriteString(" " + accent.Render("Library found:") + "\n\n")
 	b.WriteString(fmt.Sprintf("   %s  %d YouTube playlists\n",
 		accent.Render("♪"), len(i.Playlists)))
-	b.WriteString("\n " + muted.Render("This counts EVERY playlist on your YouTube account — including regular video playlists — so it may be far more than your music playlists. Don't worry: each playlist is checked track by track and only actual music (YouTube's Music category) is imported. Playlists with no music are skipped entirely and never reach Spotify."))
+	b.WriteString("\n " + muted.Render("This counts EVERY playlist on your YouTube account (including regular video playlists), so it may be far more than your music playlists. Don't worry: each playlist is checked track by track and only actual music (YouTube's Music category) is imported. Playlists with no music are skipped entirely and never reach Spotify."))
 	b.WriteString("\n\n " + muted.Render("Each imported playlist becomes a new Spotify playlist with the same name. Existing Spotify playlists are not touched. Tracks that can't be confidently matched are reported as unmatched rather than replaced with a wrong version."))
 	b.WriteString("\n\n " + RenderHints(th, []Hint{
 		{"Enter", "start import"},
@@ -301,7 +301,7 @@ func (i Import) viewImporting(th theme.Theme, width int) string {
 				Render(fmt.Sprintf("%d / %d", i.ProgressDone, i.ProgressTotal)))
 	}
 	b.WriteString("\n\n " + dim.Render(
-		fmt.Sprintf("running tally — matched: %d  unmatched: %d  errors: %d",
+		fmt.Sprintf("running tally: matched: %d  unmatched: %d  errors: %d",
 			i.Matched, i.Unmatched, i.Errors)))
 	// Show the most recent / most common error mid-import so the user
 	// can tell whether to let it run or Esc out and investigate. 100%

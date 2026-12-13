@@ -15,10 +15,10 @@ import (
 // Artwork debug log (MUS-34).
 //
 // The kitty tier must send its graphics escapes with responses suppressed
-// (q=2 — a terminal reply would land in Bubble Tea's input stream as
+// (q=2: a terminal reply would land in Bubble Tea's input stream as
 // keystrokes), so when a terminal rejects a cover it does so silently and the
 // panel just stays empty. This log is the app-side half of the diagnosis: an
-// append-only trace of every decision the artwork pipeline makes — which
+// append-only trace of every decision the artwork pipeline makes; which
 // renderer was chosen and why, what was transmitted (size, chunk count, image
 // id, grid), and whether a PNG encode failed and fell back to block art. The
 // terminal-side half is `musicTUI --artwork-probe`, which replays the same
@@ -81,7 +81,7 @@ func artworkDebugf(format string, args ...any) {
 }
 
 // artworkDebugReset closes the log and re-reads MUSICTUI_ARTWORK_DEBUG on the
-// next call — tests only.
+// next call: tests only.
 func artworkDebugReset() {
 	artworkDebugMu.Lock()
 	defer artworkDebugMu.Unlock()

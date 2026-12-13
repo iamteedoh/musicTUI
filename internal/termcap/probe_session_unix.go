@@ -12,7 +12,7 @@ import (
 )
 
 // ProbeSession holds the terminal in raw mode for a sequence of write-then-read
-// exchanges — the transport for `musicTUI --artwork-probe`, which replays the
+// exchanges: the transport for `musicTUI --artwork-probe`, which replays the
 // artwork pipeline's graphics escapes with responses enabled and captures what
 // the terminal says about them (MUS-34).
 //
@@ -35,7 +35,7 @@ func OpenProbeSession() (*ProbeSession, error) {
 		return nil, errors.New("stdin and stdout must be a terminal (not redirected)")
 	}
 	if os.Getenv("TMUX") != "" || strings.HasPrefix(os.Getenv("TERM"), "screen") {
-		return nil, errors.New("running inside tmux/screen — graphics escapes would need passthrough wrapping")
+		return nil, errors.New("running inside tmux/screen; graphics escapes would need passthrough wrapping")
 	}
 	old, err := term.MakeRaw(inFd)
 	if err != nil {
@@ -46,7 +46,7 @@ func OpenProbeSession() (*ProbeSession, error) {
 
 // RoundTrip writes payload to the terminal, then reads the reply until done
 // reports the bytes collected so far complete or the timeout elapses. An empty
-// payload just reads — for grace-waiting on a reply that trails an exchange.
+// payload just reads: for grace-waiting on a reply that trails an exchange.
 func (s *ProbeSession) RoundTrip(payload string, done func([]byte) bool, timeout time.Duration) ([]byte, error) {
 	if payload != "" {
 		if _, err := os.Stdout.WriteString(payload); err != nil {

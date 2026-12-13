@@ -38,10 +38,10 @@ func TestBoxScaleAverages(t *testing.T) {
 	}
 }
 
-// Every artwork cell must be painted — dark pixels included. The old braille
+// Every artwork cell must be painted; dark pixels included. The old braille
 // renderer emitted a bare space for dark regions, which read as holes in the
 // cover; the quadrant renderer paints every cell (a uniform cell renders as
-// a full block in its own color) — MUS-15.
+// a full block in its own color) (MUS-15).
 func TestArtworkRendersSolidCells(t *testing.T) {
 	th := theme.FromName("")
 	var a Artwork
@@ -106,7 +106,7 @@ func TestBlocksGlyphSelection(t *testing.T) {
 // Regression for the resize crash: uniform (and near-uniform) covers used to
 // hit an integer divide-by-zero in the braille renderer when floating-point
 // rounding left the bright cluster empty. Render flat and noisy covers at
-// many panel sizes in both character styles — must not panic.
+// many panel sizes in both character styles; must not panic.
 func TestArtworkNoPanicAcrossSizes(t *testing.T) {
 	th := theme.FromName("")
 	imgs := []image.Image{
@@ -138,7 +138,7 @@ func TestArtworkNoPanicAcrossSizes(t *testing.T) {
 }
 
 // Hi-res mode must render a placeholder grid and queue the kitty-graphics
-// escapes exactly once per image/size — never on every frame (a re-queue per
+// escapes exactly once per image/size; never on every frame (a re-queue per
 // frame would retransmit the full PNG 60×/second).
 func TestArtworkHiResQueuesOncePerImage(t *testing.T) {
 	th := theme.FromName("")

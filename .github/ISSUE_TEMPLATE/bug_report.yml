@@ -8,7 +8,7 @@ body:
       value: |
         Thanks for reporting a bug!
         - **Looking for a new feature or enhancement?** Please use [GitHub Discussions (Ideas)](https://github.com/iamteedoh/musicTUI/discussions/categories/ideas) instead.
-        - **Planning to submit a PR?** Wait for the maintainer to add the `confirmed` label before writing code — unsolicited PRs are closed automatically.
+        - **Planning to submit a PR?** Wait for the maintainer to add the `confirmed` label before writing code; unsolicited PRs are closed automatically.
         - **Never paste** secrets, tokens, passwords, SSH keys, kubeconfigs, or private host details.
 
   - type: input

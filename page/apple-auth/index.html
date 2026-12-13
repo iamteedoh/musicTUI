@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>musicTUI — Apple Music sign-in</title>
+<title>musicTUI: Apple Music sign-in</title>
 <script src="https://js-cdn.music.apple.com/musickit/v3/musickit.js" data-web-components async></script>
 <style>
   :root {
@@ -88,7 +88,7 @@
   }
 
   if (!dev || !cb || !state) {
-    show('Missing dev/cb/state query parameters — open this page from musicTUI.', 'err');
+    show('Missing dev/cb/state query parameters; open this page from musicTUI.', 'err');
     return;
   }
 
@@ -121,7 +121,7 @@
         const text = await resp.text();
         throw new Error('local callback rejected: ' + resp.status + ' ' + text);
       }
-      show('All set — you can close this tab and return to musicTUI.', 'ok');
+      show('All set. You can close this tab and return to musicTUI.', 'ok');
       btn.textContent = 'Done';
     } catch (e) {
       show('Sign-in failed: ' + (e.message || e), 'err');

@@ -170,11 +170,11 @@ func (t *Telemetry) View(th theme.Theme, width int, queueRemainingMs int64) stri
 	val := lipgloss.NewStyle().Foreground(th.Fg).Bold(true)
 	accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
 
-	bpmStr := "—"
+	bpmStr := "0"
 	if t.bpm > 0 {
 		bpmStr = fmt.Sprintf("%d", t.bpm)
 	}
-	remStr := "—"
+	remStr := "0:00"
 	if queueRemainingMs > 0 {
 		remStr = formatTelemetryDuration(queueRemainingMs)
 	}
