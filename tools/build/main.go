@@ -96,6 +96,113 @@ func requireTool(name, why, install string) error {
 	return nil
 }
 
+// requireWorkingTool verifies both that a tool is on PATH and that invoking it
+// succeeds. Version managers such as mise place shims on PATH that pass
+// LookPath but fail at runtime when no default version is configured.
+func requireWorkingTool(name, versionArg, why, install, miseTool string) error {
+	if err := requireTool(name, why, install); err != nil {
+		return err
+	}
+	out, err := exec.Command(name, versionArg).CombinedOutput()
+	if err == nil {
+		return nil
+	}
+	msg := strings.TrimSpace(string(out))
+	if strings.Contains(msg, "mise ERROR") {
+		return fmt.Errorf("%s is shimmed by mise, but no version is active:\n  %s\n\n  fix with: mise use -g %s\n  or run:   ./install.sh", name, msg, miseTool)
+	}
+	if msg != "" {
+		return fmt.Errorf("%s failed (%s %s):\n  %s\n  install: %s", name, name, versionArg, msg, install)
+	}
+	return fmt.Errorf("%s failed (%s %s): %w\n  install: %s", name, name, versionArg, err, install)
+}
+
+func detectLinuxDistroFamily(osRelease string) string {
+	var id, idLike string
+	for _, line := range strings.Split(osRelease, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "ID=") {
+			id = strings.ToLower(strings.Trim(strings.TrimPrefix(line, "ID="), `"'`))
+		} else if strings.HasPrefix(line, "ID_LIKE=") {
+			idLike = strings.ToLower(strings.Trim(strings.TrimPrefix(line, "ID_LIKE="), `"'`))
+		}
+	}
+	combined := " " + id + " " + idLike + " "
+	switch {
+	case strings.Contains(combined, " arch ") || strings.Contains(combined, " omarchy ") || strings.Contains(combined, " manjaro ") || strings.Contains(combined, " endeavouros ") || strings.Contains(combined, " cachyos "):
+		return "arch"
+	case strings.Contains(combined, " debian ") || strings.Contains(combined, " ubuntu ") || strings.Contains(combined, " pop ") || strings.Contains(combined, " linuxmint "):
+		return "debian"
+	case strings.Contains(combined, " fedora ") || strings.Contains(combined, " rhel ") || strings.Contains(combined, " centos ") || strings.Contains(combined, " rocky ") || strings.Contains(combined, " alma "):
+		return "fedora"
+	default:
+		return ""
+	}
+}
+
+func linuxDepsHint(family string, gui bool) string {
+	archCmd := "sudo pacman -S --needed base-devel pkgconf alsa-lib"
+	debCmd := "sudo apt-get update && sudo apt-get install -y build-essential pkg-config libasound2-dev"
+	fedCmd := "sudo dnf install -y gcc gcc-c++ make pkgconf-pkg-config alsa-lib-devel"
+	if gui {
+		archCmd += " gtk3 webkit2gtk-4.1"
+		debCmd += " libgtk-3-dev libwebkit2gtk-4.1-dev"
+		fedCmd += " gtk3-devel webkit2gtk4.1-devel"
+	}
+	switch family {
+	case "arch":
+		return fmt.Sprintf("  Arch / Omarchy: %s\n  Or run the guided installer: ./install.sh", archCmd)
+	case "debian":
+		return fmt.Sprintf("  Debian / Ubuntu: %s\n  Or run the guided installer: ./install.sh", debCmd)
+	case "fedora":
+		return fmt.Sprintf("  Fedora: %s\n  Or run the guided installer: ./install.sh", fedCmd)
+	default:
+		return fmt.Sprintf("  Arch / Omarchy:  %s\n  Debian / Ubuntu: %s\n  Fedora:          %s\n  Or run the guided installer: ./install.sh", archCmd, debCmd, fedCmd)
+	}
+}
+
+func checkLinuxDeps(gui bool) error {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	var missing []string
+	if _, err := exec.LookPath("cc"); err != nil {
+		if _, err2 := exec.LookPath("gcc"); err2 != nil {
+			if _, err3 := exec.LookPath("clang"); err3 != nil {
+				missing = append(missing, "C compiler (cc / gcc / clang)")
+			}
+		}
+	}
+	hasPkgConfig := false
+	if _, err := exec.LookPath("pkg-config"); err != nil {
+		missing = append(missing, "pkg-config")
+	} else {
+		hasPkgConfig = true
+	}
+	if hasPkgConfig {
+		pkgs := []string{"alsa"}
+		if gui {
+			pkgs = append(pkgs, "gtk+-3.0", "webkit2gtk-4.1")
+		}
+		for _, pkg := range pkgs {
+			if err := exec.Command("pkg-config", "--exists", pkg).Run(); err != nil {
+				missing = append(missing, pkg+" (pkg-config)")
+			}
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	osRelease, _ := os.ReadFile("/etc/os-release")
+	family := detectLinuxDistroFamily(string(osRelease))
+	target := "musicTUI"
+	if gui {
+		target = "musicGUI"
+	}
+	return fmt.Errorf("missing Linux build dependencies for %s: %s\n\n%s",
+		target, strings.Join(missing, ", "), linuxDepsHint(family, gui))
+}
+
 func run(dir, name string, args ...string) error {
 	return runTee(dir, nil, name, args...)
 }
@@ -197,8 +304,8 @@ func copyFile(src, dst string) error {
 }
 
 func buildBridge() error {
-	if err := requireTool("cargo", "build the Rust audio engine",
-		"https://rustup.rs  (Windows also needs the Visual Studio C++ build tools)"); err != nil {
+	if err := requireWorkingTool("cargo", "--version", "build the Rust audio engine",
+		"https://rustup.rs  (Windows also needs the Visual Studio C++ build tools)", "rust@latest"); err != nil {
 		return err
 	}
 
@@ -217,7 +324,9 @@ func buildBridge() error {
 		case strings.Contains(out, "link.exe") || strings.Contains(out, "msvc linker"):
 			return fmt.Errorf("%w\n\n  %s", err, msvcHint)
 		case runtime.GOOS == "linux":
-			return fmt.Errorf("%w\n  on Linux this usually means the ALSA headers are missing: sudo apt-get install libasound2-dev", err)
+			osRelease, _ := os.ReadFile("/etc/os-release")
+			family := detectLinuxDistroFamily(string(osRelease))
+			return fmt.Errorf("%w\n  on Linux this usually means ALSA headers are missing:\n%s", err, linuxDepsHint(family, false))
 		}
 		return err
 	}
@@ -236,7 +345,10 @@ func buildBridge() error {
 }
 
 func build(gui bool) error {
-	if err := requireTool("go", "compile musicTUI", "https://go.dev/dl/"); err != nil {
+	if err := requireWorkingTool("go", "version", "compile musicTUI", "https://go.dev/dl/", "go@latest"); err != nil {
+		return err
+	}
+	if err := checkLinuxDeps(gui); err != nil {
 		return err
 	}
 	if err := buildBridge(); err != nil {

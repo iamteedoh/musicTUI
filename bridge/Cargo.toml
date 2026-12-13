@@ -10,13 +10,24 @@ tracing = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ratatui = "0.29"
-librespot = { git = "https://github.com/librespot-org/librespot.git", default-features = false, features = ["rodio-backend", "native-tls"] }
+librespot = { git = "https://github.com/librespot-org/librespot.git", default-features = false, features = ["rodio-backend"] }
 rustfft = "6"
 rodio = { version = "0.21.1", features = ["symphonia-alac", "symphonia-mpa"] }
-reqwest = { version = "0.12", default-features = false, features = ["native-tls", "blocking"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking"] }
 ringbuf = "0.4"
 dirs = "5"
 env_logger = "0.11"
+
+# Use pure-Rust TLS with system CA roots on Linux so builds and release binaries
+# never depend on a specific system OpenSSL ABI (for example, OpenSSL 3 vs 4).
+[target.'cfg(target_os = "linux")'.dependencies]
+librespot = { git = "https://github.com/librespot-org/librespot.git", default-features = false, features = ["rustls-tls-native-roots"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "tls12", "std"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+librespot = { git = "https://github.com/librespot-org/librespot.git", default-features = false, features = ["native-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
 
 [[bin]]
 name = "player-bridge"

@@ -33,6 +33,7 @@ Play Plex, Spotify, Radio, Podcasts, YouTube Music, and SoundCloud from the term
 - [Features](#features)
 - [What You Need Before Starting](#what-you-need-before-starting)
 - [Installation](#installation)
+  - [One-Command Installer (Linux / macOS)](#one-command-installer-linux--macos)
   - [Download (Recommended)](#download-recommended)
   - [Build from Source](#build-from-source)
 - [musicGUI on Linux](#musicgui-on-linux)
@@ -109,33 +110,54 @@ That's it. No programming experience needed.
 
 ## Installation
 
+### One-Command Installer (Linux / macOS)
+
+Run the guided installer to install prebuilt releases (or build from a cloned repository automatically, including checking system libraries, `mise`, Go, and Rust):
+
+```bash
+# Download and install the latest release (musicGUI + musicTUI on Linux, musicTUI on macOS)
+curl -fsSL https://raw.githubusercontent.com/iamteedoh/musicTUI/main/install.sh | bash
+
+# Install musicGUI only (Linux desktop app, launcher entry, and icon)
+curl -fsSL https://raw.githubusercontent.com/iamteedoh/musicTUI/main/install.sh | bash -s -- --gui
+
+# Or from a cloned repository (builds from source and installs)
+./install.sh
+```
+
+Run `./install.sh --help` for all options (`--gui`, `--tui`, `--all`, `--with-extras`, `--uninstall`).
+
 ### Download (Recommended)
 
-This is the easiest way. You download the app and run it, with no compiling and no setup tools.
+You can also download release archives directly with no compiling and no setup tools.
 
 1. Go to the [Releases page](https://github.com/iamteedoh/musicTUI/releases/latest).
 2. Download the file for your system:
-   - **Linux (Intel/AMD, most PCs)**: `musicTUI-linux-amd64.tar.gz`
-   - **Linux (ARM: Raspberry Pi 4/5, ARM servers)**: `musicTUI-linux-arm64.tar.gz`
-   - **Mac (Apple Silicon / M1-M4)**: `musicTUI-darwin-arm64.tar.gz`
-   - **Mac (Intel)**: `musicTUI-darwin-amd64.tar.gz`
-   - **Windows**: `musicTUI-windows-amd64.zip`
+   - **Linux Terminal (Intel/AMD, most PCs)**: `musicTUI-<tag>-linux-amd64.tar.gz`
+   - **Linux Terminal (ARM: Raspberry Pi 4/5, ARM servers)**: `musicTUI-<tag>-linux-arm64.tar.gz`
+   - **Linux Desktop GUI (Intel/AMD)**: `musicGUI-<tag>-linux-amd64.tar.gz`
+   - **Linux Desktop GUI (ARM)**: `musicGUI-<tag>-linux-arm64.tar.gz`
+   - **Mac (Apple Silicon / M1-M4)**: `musicTUI-<tag>-darwin-arm64.tar.gz`
+   - **Mac (Intel)**: `musicTUI-<tag>-darwin-amd64.tar.gz`
+   - **Windows**: `musicTUI-<tag>-windows-amd64.zip`
 
 3. Extract the downloaded file:
 
    **Linux / Mac:** open a terminal and run:
-   ```
+   ```bash
    tar xzf musicTUI-*.tar.gz
+   # For musicGUI on Linux:
+   tar xzf musicGUI-*.tar.gz && ./install.sh
    ```
 
    **Windows:** right-click the `.zip` file and select "Extract All."
 
 4. You will have a single file: `musicTUI` (or `musicTUI.exe` on Windows). The audio engine is embedded inside, so no extra files are needed.
 
-5. (Optional) Move it to a folder in your system PATH so you can run `musicTUI` from anywhere:
+5. (Optional) Move `musicTUI` to a folder in your system PATH so you can run it from anywhere:
 
    **Linux / Mac**:
-   ```
+   ```bash
    mkdir -p ~/.local/bin
    mv musicTUI ~/.local/bin/
    ```
@@ -150,17 +172,46 @@ If you prefer to build the app yourself, see [Building from Source (Detailed)](#
 
 ## musicGUI on Linux
 
-The desktop player is a separate source build. The default build still produces
-musicTUI and requires no desktop libraries. For musicGUI, install a current Go
-toolchain (see `go.mod`), stable Rust with Cargo, Make, a C compiler, pkg-config,
-ALSA, OpenSSL, GTK 3 and WebKitGTK 4.1 development files. On Arch or Omarchy the
-native packages are `base-devel alsa-lib openssl gtk3 webkit2gtk-4.1`. On Debian
-or Ubuntu use `build-essential pkg-config libasound2-dev libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev`.
+### Quick Install (Recommended)
+
+From a cloned repository, run the guided installer. It checks your Linux desktop libraries, activates or installs Go and Rust (including `mise` on Omarchy), builds the binary with the embedded audio engine, installs the launcher entry and icon, refreshes desktop caches, and checks your `PATH`:
+
+```bash
+./install.sh --gui          # install musicGUI only
+./install.sh --all          # install both musicGUI and musicTUI
+./install.sh --with-extras  # also set up optional streaming helpers (ytmusicapi, ffmpeg, yt-dlp)
+```
+
+To install a prebuilt Linux release without compiling from source:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/iamteedoh/musicTUI/main/install.sh | bash -s -- --gui
+```
+
+### Manual Source Build
+
+If you prefer manual steps, install a current Go toolchain (see `go.mod`), stable Rust with Cargo, Make, a C compiler, pkg-config, ALSA, GTK 3, and WebKitGTK 4.1 development files:
+
+- **Arch / Omarchy:**
+  ```bash
+  sudo pacman -S --needed base-devel pkgconf alsa-lib gtk3 webkit2gtk-4.1
+  ```
+  If you use `mise` (default on Omarchy) and see `No version is set for shim: go`, activate Go and Rust with `mise use -g go@latest rust@latest` (or install via `pacman -S --needed go rust`).
+- **Debian / Ubuntu:**
+  ```bash
+  sudo apt-get update && sudo apt-get install -y build-essential pkg-config libasound2-dev libgtk-3-dev libwebkit2gtk-4.1-dev
+  ```
+- **Fedora:**
+  ```bash
+  sudo dnf install -y gcc gcc-c++ make pkgconf-pkg-config alsa-lib-devel gtk3-devel webkit2gtk4.1-devel
+  ```
+
+Then build and install:
 
 ```bash
 make gui             # or go run ./tools/build gui
 ./dist/musicGUI
-make install-gui     # optional per-user binary, launcher and icon
+make install-gui     # per-user binary, launcher entry, icon, and cache refresh
 make build           # matching terminal player in dist/musicTUI
 make test-gui        # desktop and shared Go tests
 ```
@@ -175,8 +226,9 @@ On Linux with a session D-Bus, opening the second player asks the first to save
 its current queue and playlist selection. Use matching builds for this feature.
 Otherwise quit the first player normally to save before switching. Changes
 made after both windows open are independent. Edit the queue in one window at
-a time. Both players accept `--config-dir` for separate profiles. Rebuild the
-GUI to update it. The built-in release updater is for the terminal player.
+a time. Both players accept `--config-dir` for separate profiles. Re-run
+`./install.sh --gui` (or rebuild from source) to update musicGUI. The built-in
+release updater is for the terminal player.
 
 ### Desktop & Terminal Listening Tools (1:1 Parity)
 
@@ -864,12 +916,15 @@ Media keys only work on Linux with D-Bus. On macOS and Windows, use the in-app k
 
 ### Prerequisites
 
-- **Go** 1.22 or newer: [Download Go](https://go.dev/dl/)
-- **Rust** 1.70 or newer: [Install Rust](https://rustup.rs/)
-- **Linux only**: `libasound2-dev` package (for audio support)
-  ```
-  sudo apt install libasound2-dev    # Debian/Ubuntu
-  sudo dnf install alsa-lib-devel    # Fedora
+On Linux and macOS, `./install.sh` checks and helps install these automatically. For manual builds:
+
+- **Go**: the version in [`go.mod`](go.mod) or newer ([Download Go](https://go.dev/dl/), or `mise use -g go@latest`)
+- **Rust**: stable toolchain ([Install Rust](https://rustup.rs/), or `mise use -g rust@latest`)
+- **Linux only**: ALSA development headers (add GTK 3 and WebKitGTK 4.1 for `musicGUI`)
+  ```bash
+  sudo pacman -S --needed base-devel pkgconf alsa-lib                  # Arch / Omarchy
+  sudo apt-get install -y build-essential pkg-config libasound2-dev    # Debian / Ubuntu
+  sudo dnf install -y gcc gcc-c++ make pkgconf-pkg-config alsa-lib-devel # Fedora
   ```
 - **Windows only**: the Visual Studio C++ build tools. Rust's default Windows
   target links with MSVC's `link.exe`, and `rustup` does **not** install it:

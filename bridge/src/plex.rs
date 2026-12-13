@@ -35,6 +35,9 @@ struct Part {
 
 impl Part {
     fn open(url: String, token: String) -> Result<Self, &'static str> {
+        #[cfg(target_os = "linux")]
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
         // Use connect + read timeouts instead of a total-request timeout so
         // long tracks throttled by ring-buffer backpressure never expire mid-song.
         let client = Client::builder()

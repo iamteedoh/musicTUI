@@ -126,8 +126,81 @@ jobs:
           path: musicTUI-${{ inputs.tag }}-${{ matrix.suffix }}.*
           retention-days: 1
 
+  build-gui:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            goos: linux
+            goarch: amd64
+            suffix: linux-amd64
+          - os: ubuntu-24.04-arm
+            goos: linux
+            goarch: arm64
+            suffix: linux-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bridge
+
+      - name: Install Linux desktop and audio deps
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libgtk-3-dev libwebkit2gtk-4.1-dev
+
+      - name: Build player-bridge (Rust)
+        working-directory: bridge
+        run: cargo build --bin player-bridge --release
+
+      - name: Embed bridge into Go binary
+        shell: bash
+        run: |
+          mkdir -p bridge-bin
+          cp bridge/target/release/player-bridge bridge-bin/
+
+      - name: Build musicGUI (Go desktop app with embedded bridge)
+        shell: bash
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "1"
+          VERSION: ${{ inputs.tag }}
+        run: |
+          go build -tags musicgui,desktop,production,webkit2_41 -ldflags "-s -w -X main.Version=${VERSION}" -o musicGUI .
+          ./musicGUI --version
+
+      - name: Package musicGUI (Linux)
+        shell: bash
+        env:
+          VERSION: ${{ inputs.tag }}
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          mkdir -p pkg
+          cp musicGUI desktop/musicGUI.desktop desktop/musicGUI.svg install.sh pkg/
+          chmod +x pkg/musicGUI pkg/install.sh
+          cd pkg && tar czf "../musicGUI-${VERSION}-${SUFFIX}.tar.gz" *
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: musicGUI-${{ inputs.tag }}-${{ matrix.suffix }}
+          path: musicGUI-${{ inputs.tag }}-${{ matrix.suffix }}.tar.gz
+          retention-days: 1
+
   publish:
-    needs: build
+    needs: [build, build-gui]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -144,3 +217,5 @@ jobs:
             musicTUI-${{ inputs.tag }}-darwin-arm64.tar.gz
             musicTUI-${{ inputs.tag }}-darwin-amd64.tar.gz
             musicTUI-${{ inputs.tag }}-windows-amd64.zip
+            musicGUI-${{ inputs.tag }}-linux-amd64.tar.gz
+            musicGUI-${{ inputs.tag }}-linux-arm64.tar.gz
