@@ -777,7 +777,7 @@ function importing() {
   if (!spotifyTransfer)
     return box(
       'Import from YouTube Music',
-      'Open a saved playlist, add a new link or bring in songs from Google Takeout.',
+      'Connect your YouTube account to pick playlists, paste a link, or import songs from Google Takeout.',
       btn('importMusic', 'Import to musicGUI', 'import', 'Start the import guide', 'primary') +
         (hiddenSources.has('spotify') ? '' : btn('transfer', 'Transfer to Spotify')),
     )

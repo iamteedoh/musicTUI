@@ -18,6 +18,7 @@ import (
 	"runtime"
 
 	"github.com/iamteedoh/musicTUI/internal/importcore/importer"
+	"github.com/iamteedoh/musicTUI/internal/importcore/match"
 	"github.com/iamteedoh/musicTUI/internal/importcore/oauth"
 	"github.com/iamteedoh/musicTUI/internal/importcore/services/spotify"
 	"github.com/iamteedoh/musicTUI/internal/importcore/services/youtube"
@@ -224,4 +225,18 @@ func (c *Client) YouTubePlaylists(ctx context.Context) ([]youtube.Playlist, erro
 		return nil, err
 	}
 	return youtube.NewClient(c.gmgr.AccessToken).ListPlaylists(ctx)
+}
+
+// YouTubePlaylistTracks fetches tracks for a specific playlist (including
+// private playlists owned by the signed-in user) using the read-only YouTube
+// OAuth grant. When limit > 0, pagination stops once limit items are collected.
+func (c *Client) YouTubePlaylistTracks(ctx context.Context, playlistID string, limit int) ([]match.Track, error) {
+	token, err := c.store.Load("youtube")
+	if err != nil {
+		return nil, err
+	}
+	if token == nil {
+		return nil, errors.New("no youtube token; sign in first")
+	}
+	return youtube.NewClient(c.gmgr.AccessToken).ListPlaylistItemsLimit(ctx, playlistID, limit)
 }

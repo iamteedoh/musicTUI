@@ -28,8 +28,15 @@ const Services = (() => {
     if (!data.Broadcast || !data.Buffering) return ''
     return activity(data.StreamStatus || (data.Live ? 'Tuning in…' : 'Loading audio…'))
   }
-  const shelfItems = () => [...pins, ...lists.filter((t) => !pins.some((p) => p.ID === t.ID))]
-  const remoteLists = () => shelfItems().filter((t) => t.Kind !== 'localPlaylist')
+  const shelfItems = () => pins
+  const remoteLists = () =>
+    [...pins, ...lists.filter((t) => !pins.some((p) => p.ID === t.ID))].filter((t) => t.Kind !== 'localPlaylist')
+  const sourcePlaylistID = (t) =>
+    t.Kind === 'localPlaylist'
+      ? t.ID?.startsWith('copy_yt_')
+        ? t.ID.slice('copy_yt_'.length)
+        : ''
+      : t.ID
   function renderPins(result) {
     if (result.Error) return notify(result.Error)
     pins = result.Rows || []
@@ -51,17 +58,20 @@ const Services = (() => {
     return (
       group(
         'Your playlists',
-        action('service:refresh', 'refresh-cw', 'Refresh playlists') + btnFor('add', 'Add playlist', 'plus'),
+        action('service:refresh', 'refresh-cw', 'Refresh playlists') +
+          btnFor('account', 'From account', 'circle-user-round') +
+          btnFor('add', 'Add link', 'plus'),
       ) +
       (tags
-        .map(
-          (
-            t,
-          ) => `<div class="row mediaRow"><button class="listen" data-do="service:playlist:${esc(t.ID)}"><span class="dial">${icon('list-music')}</span><div class="summary"><b>${esc(t.Title)}</b><span>${esc(t.Detail)}</span></div>${icon('chevron-right')}</button>
-      ${t.Kind === 'localPlaylist' ? '' : action('service:openPlaylist:' + esc(t.ID), 'external-link', 'Open playlist in YouTube Music')}${action('service:playPlaylist:' + esc(t.ID), 'play', 'Play playlist')}${t.Detail === 'Pinned' || t.Kind === 'localPlaylist' ? action('service:unpin:' + esc(t.ID), 'x', 'Remove from musicGUI') : ''}</div>`,
-        )
+        .map((t) => {
+          const extID = sourcePlaylistID(t)
+          const removable =
+            t.Kind === 'localPlaylist' || (typeof t.Detail === 'string' && t.Detail.startsWith('Pinned'))
+          return `<div class="row mediaRow"><button class="listen" data-do="service:playlist:${esc(t.ID)}"><span class="dial">${icon('list-music')}</span><div class="summary"><b>${esc(t.Title)}</b><span>${esc(t.Detail)}</span></div>${icon('chevron-right')}</button>
+      ${extID ? action('service:openPlaylist:' + esc(extID), 'external-link', 'Open playlist in YouTube Music') : ''}${action('service:playPlaylist:' + esc(t.ID), 'play', 'Play playlist')}${removable ? action('service:unpin:' + esc(t.ID), 'x', 'Remove from musicGUI') : ''}</div>`
+        })
         .join('') ||
-        '<p class="shelfNote">New here? Choose Import music for a step-by-step guide to bringing in your playlists and songs.</p>')
+        '<p class="shelfNote">No playlists imported yet. Choose <b>From account</b> to browse and import playlists from your YouTube account, or paste a playlist link.</p>')
     )
   }
   function start(items, index) {
@@ -199,9 +209,11 @@ const Services = (() => {
   }
   function guide(op) {
     const entry = catalogs.youtube
-    const id = op !== 'add' && entry.playlistID
+    const id = op !== 'add' && op !== 'account' && entry.playlistID
     const known = id && remoteLists().find((t) => t.ID === id)
     const initial = {}
+    if (op === 'account') initial.mode = 'account'
+    else if (op === 'add') initial.mode = 'playlist'
     if (id && (known || entry.access)) {
       initial.current = known || { ID: id, Title: entry.label }
       initial.failed = !!entry.access
@@ -236,7 +248,7 @@ const Services = (() => {
   }
   function run(op, id) {
     if (op === 'openPlaylist') return openYouTubePlaylist(id)
-    if (op === 'guide' || op === 'add' || op === 'help') return guide(op)
+    if (op === 'guide' || op === 'add' || op === 'help' || op === 'account') return guide(op)
     if (op === 'unpin') return window.go.main.Player.Discover('unpin', id).then(renderPins)
     if (op === 'refresh') return refresh()
     if (op === 'playlist' || op === 'playPlaylist') {

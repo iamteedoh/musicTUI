@@ -144,6 +144,161 @@ func localCopy(title string, ids []string, data []byte) (record, error) {
 	return record{Item: Item{ID: key, Title: title, Kind: "localPlaylist", Detail: detail}, Tracks: tracks}, nil
 }
 
+// AccountTrack carries track metadata fetched from the user's authenticated
+// YouTube Data API v3 account so private playlists can be saved as local copies
+// without making them public or unlisted.
+type AccountTrack struct {
+	VideoID string
+	Title   string
+	Artist  string
+	Seconds int
+}
+
+const maxPlaylistTracks = 250
+
+// YouTubeLocalPlaylistID returns the deterministic shelf ID used for a local
+// copy of a private YouTube account playlist.
+func YouTubeLocalPlaylistID(key string) string {
+	if !playlistID.MatchString(key) {
+		return ""
+	}
+	return "copy_yt_" + key
+}
+
+// YouTubeSourcePlaylistID extracts the underlying YouTube playlist ID from a
+// shelf item ID (either a direct playlist ID or a "copy_yt_<id>" local copy).
+func YouTubeSourcePlaylistID(key string) string {
+	if strings.HasPrefix(key, "copy_yt_") {
+		raw := strings.TrimPrefix(key, "copy_yt_")
+		if playlistID.MatchString(raw) {
+			return raw
+		}
+		return ""
+	}
+	if playlistID.MatchString(key) {
+		return key
+	}
+	return ""
+}
+
+func clampPlaylistTitle(title, fallbackID string) string {
+	label := strings.TrimSpace(title)
+	if label == "" {
+		label = "YouTube playlist · " + fallbackID
+	}
+	runes := []rune(label)
+	return string(runes[:min(160, len(runes))])
+}
+
+func isUnavailableTrackTitle(title string) bool {
+	switch strings.TrimSpace(title) {
+	case "", "Deleted video", "Private video", "[Deleted video]", "[Private video]":
+		return true
+	}
+	return false
+}
+
+// PinYouTubePlaylist saves a public or unlisted YouTube account playlist on the
+// shelf as a live-refreshing pin, replacing any prior pin or local copy for the
+// same playlist ID.
+func (c *Catalog) PinYouTubePlaylist(key, title string, trackCount int) (Item, []Item, error) {
+	if !playlistID.MatchString(key) {
+		return Item{}, nil, errors.New("invalid YouTube playlist ID")
+	}
+	label := clampPlaylistTitle(title, key)
+	detail := "Pinned"
+	if trackCount == 1 {
+		detail = "Pinned · 1 track"
+	} else if trackCount > 1 {
+		detail = fmt.Sprintf("Pinned · %d tracks", trackCount)
+	}
+	pin := record{Item: Item{ID: key, Title: label, Kind: "playlist", Detail: detail}}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ctx.Err() != nil {
+		return Item{}, nil, errors.New("Library closed")
+	}
+	rows, err := c.updateShelfReplacing([]string{key, YouTubeLocalPlaylistID(key)}, pin)
+	if err != nil {
+		return Item{}, nil, err
+	}
+	items := make([]Item, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, c.present(r))
+	}
+	return c.present(pin), items, nil
+}
+
+// SaveYouTubePrivatePlaylist stores tracks fetched via the user's YouTube Data
+// API grant as a local playlist copy so private playlists remain private on
+// YouTube. Re-importing the same playlist updates it in place.
+func (c *Catalog) SaveYouTubePrivatePlaylist(key, title string, totalCount int, raw []AccountTrack) (Item, []Item, error) {
+	localID := YouTubeLocalPlaylistID(key)
+	if localID == "" {
+		return Item{}, nil, errors.New("invalid YouTube playlist ID")
+	}
+	label := clampPlaylistTitle(title, key)
+	seen := make(map[string]bool, min(len(raw), maxPlaylistTracks))
+	tracks := make([]playlistTrack, 0, min(len(raw), maxPlaylistTracks))
+	missed := 0
+	truncated := totalCount > maxPlaylistTracks
+	for _, t := range raw {
+		if len(tracks) >= maxPlaylistTracks {
+			truncated = true
+			break
+		}
+		if !videoKey.MatchString(t.VideoID) {
+			missed++
+			continue
+		}
+		if seen[t.VideoID] {
+			continue
+		}
+		seen[t.VideoID] = true
+		if isUnavailableTrackTitle(t.Title) || t.Seconds <= 0 || t.Seconds > 86400 {
+			missed++
+			continue
+		}
+		tracks = append(tracks, playlistTrack{
+			VideoID: t.VideoID,
+			Title:   strings.TrimSpace(t.Title),
+			Artist:  strings.TrimSuffix(strings.TrimSpace(t.Artist), " - Topic"),
+			Seconds: t.Seconds,
+		})
+	}
+	if len(tracks) == 0 {
+		return Item{}, nil, errors.New("no playable tracks found in this private playlist")
+	}
+	detail := "Private copy · 1 track"
+	if len(tracks) != 1 {
+		detail = fmt.Sprintf("Private copy · %d tracks", len(tracks))
+	}
+	if missed > 0 {
+		detail += fmt.Sprintf(" · %d unavailable", missed)
+	}
+	if truncated {
+		detail += " · first 250"
+	}
+	pin := record{
+		Item:   Item{ID: localID, Title: label, Kind: "localPlaylist", Detail: detail},
+		Tracks: tracks,
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ctx.Err() != nil {
+		return Item{}, nil, errors.New("Library closed")
+	}
+	rows, err := c.updateShelfReplacing([]string{localID, key}, pin)
+	if err != nil {
+		return Item{}, nil, err
+	}
+	items := make([]Item, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, c.present(r))
+	}
+	return c.present(pin), items, nil
+}
+
 // Caller holds c.mu. Rebuild canonical watch links only from validated IDs.
 func (c *Catalog) localPlaylist(key string) ([]record, error) {
 	for _, pin := range c.lib.Pins {

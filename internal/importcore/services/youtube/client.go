@@ -36,6 +36,7 @@ type Playlist struct {
 	Name        string
 	TrackCount  int
 	Description string
+	Privacy     string // "public", "unlisted", or "private"
 }
 
 // APIError wraps a non-2xx response. Body is preserved for diagnosis.
@@ -72,7 +73,7 @@ func (c *Client) ListPlaylists(ctx context.Context) ([]Playlist, error) {
 	pageToken := ""
 	for {
 		params := url.Values{
-			"part":       []string{"snippet,contentDetails"},
+			"part":       []string{"snippet,contentDetails,status"},
 			"mine":       []string{"true"},
 			"maxResults": []string{"50"},
 		}
@@ -89,6 +90,7 @@ func (c *Client) ListPlaylists(ctx context.Context) ([]Playlist, error) {
 				Name:        item.Snippet.Title,
 				Description: item.Snippet.Description,
 				TrackCount:  item.ContentDetails.ItemCount,
+				Privacy:     item.Status.PrivacyStatus,
 			})
 		}
 		if body.NextPageToken == "" {
@@ -104,6 +106,12 @@ func (c *Client) ListPlaylists(ctx context.Context) ([]Playlist, error) {
 // categoryId metadata. Videos missing from /videos (deleted, private,
 // region-locked) fall back to the playlist-snippet title and owner.
 func (c *Client) ListPlaylistItems(ctx context.Context, playlistID string) ([]match.Track, error) {
+	return c.ListPlaylistItemsLimit(ctx, playlistID, 0)
+}
+
+// ListPlaylistItemsLimit is like ListPlaylistItems, stopping pagination once
+// at least `limit` video IDs have been collected when limit > 0.
+func (c *Client) ListPlaylistItemsLimit(ctx context.Context, playlistID string, limit int) ([]match.Track, error) {
 	var videoIDs []string
 	fallbackArtists := map[string]string{}
 	fallbackTitles := map[string]string{}
@@ -132,8 +140,11 @@ func (c *Client) ListPlaylistItems(ctx context.Context, playlistID string) ([]ma
 			if item.Snippet.VideoOwnerChannelTitle != "" {
 				fallbackArtists[vid] = item.Snippet.VideoOwnerChannelTitle
 			}
+			if limit > 0 && len(videoIDs) >= limit {
+				break
+			}
 		}
-		if body.NextPageToken == "" {
+		if body.NextPageToken == "" || (limit > 0 && len(videoIDs) >= limit) {
 			break
 		}
 		pageToken = body.NextPageToken
@@ -423,6 +434,9 @@ type playlistItem struct {
 	ContentDetails struct {
 		ItemCount int `json:"itemCount"`
 	} `json:"contentDetails"`
+	Status struct {
+		PrivacyStatus string `json:"privacyStatus"`
+	} `json:"status"`
 }
 
 type playlistItemsResp struct {

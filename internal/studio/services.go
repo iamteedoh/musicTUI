@@ -100,13 +100,25 @@ func (c *Catalog) shelf(op, key string) ([]record, error) {
 
 // Caller holds c.mu. A zero-valued pin removes just the specified entry.
 func (c *Catalog) updateShelf(key string, pin record) ([]record, error) {
+	return c.updateShelfReplacing([]string{key}, pin)
+}
+
+// Caller holds c.mu. Removes any entries whose ID appears in removeIDs and
+// prepends pin when pin.ID != "".
+func (c *Catalog) updateShelfReplacing(removeIDs []string, pin record) ([]record, error) {
 	previous := c.lib.Pins
 	c.lib.Pins = nil
 	if pin.ID != "" {
 		c.lib.Pins = []record{pin}
 	}
+	drop := make(map[string]bool, len(removeIDs))
+	for _, id := range removeIDs {
+		if id != "" {
+			drop[id] = true
+		}
+	}
 	for _, row := range previous {
-		if row.ID != key {
+		if !drop[row.ID] {
 			c.lib.Pins = append(c.lib.Pins, row)
 		}
 	}

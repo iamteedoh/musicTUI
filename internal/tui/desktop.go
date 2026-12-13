@@ -10,6 +10,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -60,13 +61,21 @@ type Desktop struct {
 	volumeReactive  bool
 	stopOutputWatch context.CancelFunc
 	outputWatchers  sync.WaitGroup
+	ytMu            sync.Mutex
+	ytImportCfg     config.ImportConfig
+	ytAuthCancel    context.CancelFunc
+}
+
+type ytGoogleCredsMsg struct {
+	clientID     string
+	clientSecret string
 }
 
 func NewDesktop(cfg config.Config, path, version string) *Desktop {
 	a := newPlayer(cfg, path, version, termcap.Caps{})
 	a.desktop = true
 	a.onboard.Close()
-	return &Desktop{a: a, Covers: newCovers(), done: make(chan error, 1)}
+	return &Desktop{a: a, Covers: newCovers(), done: make(chan error, 1), ytImportCfg: cfg.Import}
 }
 func (d *Desktop) Start(emit func(string, any)) {
 	d.emit = emit
@@ -82,6 +91,7 @@ func (d *Desktop) Start(emit func(string, any)) {
 		if d.stopOutputWatch != nil {
 			d.stopOutputWatch()
 		}
+		d.cancelYouTubeAuth()
 		d.outputWatchers.Wait()
 		a := d.a
 		if a.engine != nil {
@@ -133,6 +143,24 @@ func (d *Desktop) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return d, nil
 	}
+	if creds, ok := msg.(ytGoogleCredsMsg); ok {
+		d.a.config.Import.GoogleClientID = creds.clientID
+		d.a.config.Import.GoogleClientSecret = creds.clientSecret
+		d.syncYouTubeImportConfig(d.a.config.Import)
+		spotifyID := d.a.config.SpotifyImportClientID()
+		if creds.clientID != "" && creds.clientSecret != "" && spotifyID != "" && d.a.config.Import.SpotifyClientSecret != "" {
+			if dir, err := config.ConfigDir(); err == nil && dir != "" {
+				if c, err := importbackend.NewClient(
+					filepath.Join(dir, "import"),
+					oauth.GoogleConfig{ClientID: creds.clientID, ClientSecret: creds.clientSecret},
+					oauth.SpotifyConfig{ClientID: spotifyID, ClientSecret: d.a.config.Import.SpotifyClientSecret},
+				); err == nil {
+					d.a.importClient = c
+				}
+			}
+		}
+		return d, nil
+	}
 	if ok, cmd := d.handleStream(msg); ok {
 		d.syncOutputWatch()
 		return d, cmd
@@ -178,6 +206,9 @@ func (d *Desktop) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	d.a = a
+	if a.config.Import != old.config.Import {
+		d.syncYouTubeImportConfig(a.config.Import)
+	}
 	if !d.mix.matches(a.plex) {
 		d.mix = mixIndex{}
 	}
@@ -594,6 +625,125 @@ func (d *Desktop) Discover(op, key string) studio.Result {
 		return studio.Result{Error: "Cannot open the listening library"}
 	}
 	return d.catalog.Query(op, key)
+}
+
+func (d *Desktop) syncYouTubeImportConfig(cfg config.ImportConfig) {
+	d.ytMu.Lock()
+	d.ytImportCfg = cfg
+	d.ytMu.Unlock()
+}
+
+func (d *Desktop) getYouTubeImportConfig() config.ImportConfig {
+	d.ytMu.Lock()
+	cfg := d.ytImportCfg
+	d.ytMu.Unlock()
+	return cfg
+}
+
+func (d *Desktop) cancelYouTubeAuth() {
+	d.ytMu.Lock()
+	cancel := d.ytAuthCancel
+	d.ytAuthCancel = nil
+	d.ytMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (d *Desktop) YouTubeAccount(op, payload string) YTAccountResult {
+	cfg := d.getYouTubeImportConfig()
+	pins := []studio.Item(nil)
+	if d.catalog != nil {
+		pins = d.catalog.Query("pins", "").Rows
+	}
+	switch op {
+	case "status":
+		return youtubeAccountStatus(cfg)
+	case "saveCreds":
+		var in struct {
+			ClientID     string
+			ClientSecret string
+		}
+		if json.Unmarshal([]byte(payload), &in) != nil {
+			return YTAccountResult{Error: "Invalid Google credentials payload"}
+		}
+		fullCfg := config.Load()
+		fullCfg.Import = cfg
+		if err := saveGoogleCredentials(&fullCfg, in.ClientID, in.ClientSecret); err != nil {
+			res := youtubeAccountStatus(cfg)
+			res.Error = err.Error()
+			return res
+		}
+		d.syncYouTubeImportConfig(fullCfg.Import)
+		if d.program != nil {
+			d.program.Send(ytGoogleCredsMsg{
+				clientID:     fullCfg.Import.GoogleClientID,
+				clientSecret: fullCfg.Import.GoogleClientSecret,
+			})
+		}
+		return youtubeAccountStatus(fullCfg.Import)
+	case "cancelAuth":
+		d.cancelYouTubeAuth()
+		return youtubeAccountStatus(cfg)
+	case "disconnect":
+		d.cancelYouTubeAuth()
+		if client, err := googleOnlyClient(cfg); err == nil {
+			_ = client.DeleteServiceToken("youtube")
+		}
+		return youtubeAccountStatus(cfg)
+	case "auth":
+		client, err := googleOnlyClient(cfg)
+		if err != nil {
+			res := youtubeAccountStatus(cfg)
+			res.Error = err.Error()
+			return res
+		}
+		d.cancelYouTubeAuth()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		d.ytMu.Lock()
+		d.ytAuthCancel = cancel
+		d.ytMu.Unlock()
+		defer func() {
+			cancel()
+			d.ytMu.Lock()
+			d.ytAuthCancel = nil
+			d.ytMu.Unlock()
+		}()
+		if err := client.AuthYouTube(ctx); err != nil {
+			msg, reauth := formatYouTubeAccountError(err)
+			res := youtubeAccountStatus(cfg)
+			res.Error = msg
+			res.NeedsReauth = reauth
+			return res
+		}
+		listCtx, listCancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer listCancel()
+		return listYouTubeAccountPlaylists(listCtx, cfg, pins)
+	case "playlists":
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		return listYouTubeAccountPlaylists(ctx, cfg, pins)
+	case "import":
+		var selected []YTAccountPlaylist
+		if json.Unmarshal([]byte(payload), &selected) != nil {
+			res := youtubeAccountStatus(cfg)
+			res.Error = "Invalid playlist selection"
+			return res
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		return importYouTubeAccountPlaylists(ctx, cfg, d.catalog, selected, func(done, total int, title string) {
+			if d.emit != nil {
+				d.emit("youtubeImportProgress", map[string]any{
+					"Done":  done,
+					"Total": total,
+					"Title": title,
+				})
+			}
+		})
+	default:
+		return YTAccountResult{Error: "Unknown YouTube account request"}
+	}
 }
 
 func (d *Desktop) youtubeShelf() tea.Cmd {
