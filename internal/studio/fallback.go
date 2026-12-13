@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -25,16 +26,24 @@ func isRestrictedYouTubeError(stderr string) bool {
 	low := strings.ToLower(stderr)
 	for _, marker := range []string{
 		"music premium",
+		"premium members",
 		"members-only",
 		"members only",
 		"join this channel",
+		"available to this channel",
 		"video unavailable",
+		"this video is not available",
+		"this video is unavailable",
+		"this video has been removed",
+		"video has been removed",
 		"private video",
 		"not available in your country",
+		"blocked it in your country",
 		"has not made this video available",
 		"sign in to confirm your age",
 		"account associated with this video has been terminated",
 		"copyright claim",
+		"requested format is not available",
 	} {
 		if strings.Contains(low, marker) {
 			return true
@@ -58,9 +67,56 @@ func youtubeVideoID(raw string) string {
 	return ""
 }
 
+func foldDiacritic(r rune) rune {
+	switch r {
+	case 'á', 'à', 'â', 'ä', 'ã', 'å', 'ā', 'ă', 'ą':
+		return 'a'
+	case 'é', 'è', 'ê', 'ë', 'ē', 'ĕ', 'ė', 'ę', 'ě':
+		return 'e'
+	case 'í', 'ì', 'î', 'ï', 'ĩ', 'ī', 'ĭ', 'į', 'ı':
+		return 'i'
+	case 'ó', 'ò', 'ô', 'ö', 'õ', 'ø', 'ō', 'ŏ', 'ő':
+		return 'o'
+	case 'ú', 'ù', 'û', 'ü', 'ũ', 'ū', 'ŭ', 'ů', 'ű', 'ų':
+		return 'u'
+	case 'ñ', 'ń', 'ņ', 'ň':
+		return 'n'
+	case 'ç', 'ć', 'ĉ', 'ċ', 'č':
+		return 'c'
+	case 'ý', 'ÿ', 'ŷ':
+		return 'y'
+	case 'ś', 'ŝ', 'ş', 'š':
+		return 's'
+	case 'ź', 'ż', 'ž':
+		return 'z'
+	case 'ł', 'ĺ', 'ļ', 'ľ':
+		return 'l'
+	case 'ř', 'ŕ', 'ŗ':
+		return 'r'
+	case 'ď', 'đ':
+		return 'd'
+	case 'ť', 'ţ', 'ŧ':
+		return 't'
+	default:
+		return r
+	}
+}
+
+func foldText(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range strings.ToLower(s) {
+		if unicode.Is(unicode.Mn, r) {
+			continue
+		}
+		b.WriteRune(foldDiacritic(r))
+	}
+	return b.String()
+}
+
 func normalizeTokens(s string) []string {
 	var b strings.Builder
-	for _, r := range strings.ToLower(s) {
+	for _, r := range foldText(s) {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			b.WriteRune(r)
 		} else {
@@ -96,16 +152,18 @@ var unwantedVariants = []string{
 }
 
 type scoredCandidate struct {
-	url   string
-	score float64
+	url            string
+	score          float64
+	artistMismatch bool
+	musicSource    bool
 }
 
-// rankYouTubeFallbacks scores flat-playlist yt-dlp JSON lines against the
-// original track's title, artist, and duration, returning up to 2 best public
-// watch URLs (excluding the original failed video ID).
-func rankYouTubeFallbacks(orig record, rawJSON []byte) []string {
+// scoreYouTubeFallbacks scores flat-playlist yt-dlp or ytmusicapi JSON lines
+// against the original track's title, artist, and duration, returning up to 2
+// best public watch candidates (excluding the original failed video ID).
+func scoreYouTubeFallbacks(orig record, rawJSON []byte, musicSource bool) []scoredCandidate {
 	origID := youtubeVideoID(orig.URL)
-	origTitleLow := strings.ToLower(orig.Title)
+	origTitleLow := foldText(orig.Title)
 	titleTokens := normalizeTokens(orig.Title)
 	if len(titleTokens) == 0 {
 		return nil
@@ -143,8 +201,8 @@ func rankYouTubeFallbacks(orig record, rawJSON []byte) []string {
 			continue
 		}
 
-		candTitleLow := strings.ToLower(e.Title)
-		candCombined := candTitleLow + " " + strings.ToLower(e.Artist+" "+e.Channel+" "+e.Uploader)
+		candTitleLow := foldText(e.Title)
+		candCombined := candTitleLow + " " + foldText(e.Artist+" "+e.Channel+" "+e.Uploader)
 		candTokens := map[string]bool{}
 		for _, tok := range normalizeTokens(candTitleLow) {
 			candTokens[tok] = true
@@ -165,7 +223,8 @@ func rankYouTubeFallbacks(orig record, rawJSON []byte) []string {
 			score += 15.0
 		}
 
-		// Artist match bonus
+		// Artist match bonus and mismatch tracking
+		artistMismatch := false
 		if len(artistTokens) > 0 {
 			matchedArtist := 0
 			for _, tok := range artistTokens {
@@ -174,6 +233,7 @@ func rankYouTubeFallbacks(orig record, rawJSON []byte) []string {
 				}
 			}
 			score += 20.0 * (float64(matchedArtist) / float64(len(artistTokens)))
+			artistMismatch = matchedArtist == 0
 		}
 
 		// Closest duration bonus (up to +25 pts)
@@ -191,17 +251,31 @@ func rankYouTubeFallbacks(orig record, rawJSON []byte) []string {
 
 		if score >= 35.0 {
 			cands = append(cands, scoredCandidate{
-				url:   "https://www.youtube.com/watch?v=" + e.ID,
-				score: score,
+				url:            "https://www.youtube.com/watch?v=" + e.ID,
+				score:          score,
+				artistMismatch: artistMismatch,
+				musicSource:    musicSource,
 			})
 		}
 	}
 
-	sort.Slice(cands, func(i, j int) bool { return cands[i].score > cands[j].score })
-	n := min(2, len(cands))
-	out := make([]string, n)
-	for i := range n {
-		out[i] = cands[i].url
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].artistMismatch != cands[j].artistMismatch {
+			return !cands[i].artistMismatch
+		}
+		return cands[i].score > cands[j].score
+	})
+	return cands[:min(2, len(cands))]
+}
+
+// rankYouTubeFallbacks scores flat-playlist yt-dlp JSON lines against the
+// original track's title, artist, and duration, returning up to 2 best public
+// watch URLs (excluding the original failed video ID).
+func rankYouTubeFallbacks(orig record, rawJSON []byte) []string {
+	cands := scoreYouTubeFallbacks(orig, rawJSON, false)
+	out := make([]string, len(cands))
+	for i, c := range cands {
+		out[i] = c.url
 	}
 	return out
 }
@@ -230,21 +304,86 @@ func (c *Catalog) setFallback(trackID, rawURL string) {
 	c.fallbacks[trackID] = rawURL
 }
 
+// mergeScoredFallbacks deduplicates candidates from YouTube Music and yt-dlp,
+// keeping artist-matched candidates ahead of artist mismatches and preferring
+// YouTube Music matches among equally verified candidates.
+func mergeScoredFallbacks(musicCands, searchCands []scoredCandidate, limit int) []string {
+	byURL := make(map[string]scoredCandidate, len(musicCands)+len(searchCands))
+	for _, list := range [][]scoredCandidate{musicCands, searchCands} {
+		for _, c := range list {
+			if c.url == "" {
+				continue
+			}
+			prev, ok := byURL[c.url]
+			if !ok {
+				byURL[c.url] = c
+				continue
+			}
+			// Preserve best artist evidence, highest score, and Music source flag.
+			merged := prev
+			merged.artistMismatch = prev.artistMismatch && c.artistMismatch
+			merged.musicSource = prev.musicSource || c.musicSource
+			if c.score > merged.score {
+				merged.score = c.score
+			}
+			byURL[c.url] = merged
+		}
+	}
+	all := make([]scoredCandidate, 0, len(byURL))
+	for _, c := range byURL {
+		all = append(all, c)
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].artistMismatch != all[j].artistMismatch {
+			return !all[i].artistMismatch
+		}
+		if all[i].musicSource != all[j].musicSource {
+			return all[i].musicSource
+		}
+		if all[i].score != all[j].score {
+			return all[i].score > all[j].score
+		}
+		return all[i].url < all[j].url
+	})
+	n := min(limit, len(all))
+	out := make([]string, n)
+	for i := range n {
+		out[i] = all[i].url
+	}
+	return out
+}
+
 func (c *Catalog) findPublicYouTubeFallbacks(ctx context.Context, orig record) []string {
 	query := strings.TrimSpace(orig.Title)
-	if artist := strings.TrimSpace(orig.Detail); artist != "" && !strings.Contains(strings.ToLower(query), strings.ToLower(artist)) {
+	if artist := strings.TrimSpace(orig.Detail); artist != "" && !strings.Contains(foldText(query), foldText(artist)) {
 		query = artist + " " + query
 	}
 	if query == "" {
 		return nil
 	}
-	searchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	cmd := sourceCommand(searchCtx, "ytsearch8:"+query, "--flat-playlist", "--dump-json")
-	var out limitedOutput
-	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil && len(out.buf.Bytes()) == 0 {
-		return nil
-	}
-	return rankYouTubeFallbacks(orig, out.buf.Bytes())
+	var (
+		wg          sync.WaitGroup
+		musicCands  []scoredCandidate
+		searchCands []scoredCandidate
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		if data, err := musicLookup(ctx, "search", query, 6*time.Second); err == nil && len(data) > 0 {
+			musicCands = scoreYouTubeFallbacks(orig, data, true)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		searchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		cmd := sourceCommand(searchCtx, "ytsearch8:"+query, "--flat-playlist", "--dump-json")
+		var out limitedOutput
+		cmd.Stdout = &out
+		if err := cmd.Run(); err == nil || len(out.buf.Bytes()) > 0 {
+			searchCands = scoreYouTubeFallbacks(orig, out.buf.Bytes(), false)
+		}
+	}()
+	wg.Wait()
+	return mergeScoredFallbacks(musicCands, searchCands, 4)
 }

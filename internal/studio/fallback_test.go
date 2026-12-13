@@ -12,8 +12,10 @@ func TestRestrictedYouTubeErrorDetection(t *testing.T) {
 	for _, sample := range []string{
 		"ERROR: [youtube] _gtoxSc4Wbs: This video is only available to Music Premium members",
 		"ERROR: [youtube] abc12345678: Video unavailable",
+		"ERROR: [youtube] ffnvCRAc_Mo: This video is not available",
 		"ERROR: [youtube] abc12345678: Private video",
 		"ERROR: [youtube] abc12345678: The uploader has not made this video available in your country",
+		"ERROR: [youtube] abc12345678: Requested format is not available",
 	} {
 		if !isRestrictedYouTubeError(sample) {
 			t.Errorf("expected restricted error for %q", sample)
@@ -53,5 +55,50 @@ func TestRankYouTubeFallbacksPicksExactPublicCopy(t *testing.T) {
 	}
 	if got[1] != "https://www.youtube.com/watch?v=F2GwnEi1vck" {
 		t.Fatalf("second fallback = %q, want F2GwnEi1vck (140s exact title)", got[1])
+	}
+}
+
+func TestRankYouTubeFallbacksFoldsDiacriticsAndMergesSources(t *testing.T) {
+	orig := record{
+		Item: Item{ID: "orig", Kind: "youtube", Title: "Super Jon-Z (Residente Challenge)", Detail: "Jon Z", MS: 488000},
+		URL:  "https://www.youtube.com/watch?v=ffnvCRAc_Mo",
+	}
+	musicRaw := []byte(
+		`{"id":"W86ShJrShdM","title":"Super Jon-Z (Residente Challenge)","artist":"Jon Z, Duran The Coach","duration":487}` + "\n",
+	)
+	searchRaw := []byte(
+		`{"id":"ffnvCRAc_Mo","title":"Super Jon-Z (Residente Challenge)","channel":"Jon Z","duration":488}` + "\n" +
+			`{"id":"W86ShJrShdM","title":"Super Jon-Z (Residente Challenge)","channel":"Jon Z","duration":487}` + "\n" +
+			`{"id":"J-WZG4xDO2g","title":"Súper Jon.Z (Residente Challenge) Prod by Duran The Coach","channel":"Jon Z","duration":487}` + "\n",
+	)
+	merged := mergeScoredFallbacks(scoreYouTubeFallbacks(orig, musicRaw, true), scoreYouTubeFallbacks(orig, searchRaw, false), 4)
+	if len(merged) != 2 {
+		t.Fatalf("expected 2 deduplicated fallbacks, got %v", merged)
+	}
+	if merged[0] != "https://www.youtube.com/watch?v=W86ShJrShdM" {
+		t.Fatalf("expected official YouTube Music candidate first, got %q", merged[0])
+	}
+	if merged[1] != "https://www.youtube.com/watch?v=J-WZG4xDO2g" {
+		t.Fatalf("expected accented secondary candidate second, got %q", merged[1])
+	}
+}
+
+func TestMergeScoredFallbacksRequiresArtistMatchForMusicPriority(t *testing.T) {
+	orig := record{
+		Item: Item{ID: "orig", Kind: "youtube", Title: "Hello", Detail: "Adele", MS: 295000},
+		URL:  "https://www.youtube.com/watch?v=orig1234567",
+	}
+	musicRaw := []byte(
+		`{"id":"wrongArt123","title":"Hello","artist":"Someone Else","duration":295}` + "\n",
+	)
+	searchRaw := []byte(
+		`{"id":"adeleExact1","title":"Adele - Hello","channel":"Adele","duration":295}` + "\n",
+	)
+	merged := mergeScoredFallbacks(scoreYouTubeFallbacks(orig, musicRaw, true), scoreYouTubeFallbacks(orig, searchRaw, false), 4)
+	if len(merged) != 2 {
+		t.Fatalf("expected 2 fallbacks, got %v", merged)
+	}
+	if merged[0] != "https://www.youtube.com/watch?v=adeleExact1" {
+		t.Fatalf("expected artist-verified search match ahead of mismatched Music candidate, got %v", merged)
 	}
 }
