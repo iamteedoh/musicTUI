@@ -130,8 +130,9 @@ func (o Onboard) View(th theme.Theme, width, height int) string {
 		dim := lipgloss.NewStyle().Foreground(th.FgDim)
 		logo := SpectrumMark(th)
 		rows := []string{logo, "", bright.Render("musicTUI"), dim.Render("Choose your music source"), "",
-			accent.Render(" Enter  ") + bright.Render("Spotify Premium"),
-			accent.Render("     P  ") + bright.Render("Plex Music     "), "", dim.Render("Esc  Explore the player")}
+			accent.Render(" Enter  ") + bright.Render("Spotify Premium (own app, recommended)"),
+			accent.Render("     D  ") + dim.Render("Spotify quick sign-in (shared ID, rate-limited)"),
+			accent.Render("     P  ") + bright.Render("Plex Music"), "", dim.Render("Esc  Explore the player")}
 		return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, lipgloss.NewStyle().Align(lipgloss.Center).Width(min(width, 58)).Render(strings.Join(rows, "\n")))
 	}
 	title := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).

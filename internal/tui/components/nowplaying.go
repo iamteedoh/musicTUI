@@ -15,27 +15,23 @@ import (
 
 // ShortcutStrip drops whole key/label pairs on small terminals. A clipped
 // shortcut can suggest the wrong operation, especially for shifted keys.
+// Uses clean bold keys + muted labels (no filled keycap pills) for calm visual hierarchy.
 func ShortcutStrip(th theme.Theme, width int, hints []Hint) string {
-	colors := th.Controls()
-	k := lipgloss.NewStyle().Foreground(colors.KeyFg).Background(colors.KeyBg).Bold(true)
-	label := lipgloss.NewStyle().Foreground(colors.Label)
+	k := lipgloss.NewStyle().Foreground(th.Fg).Bold(true)
+	label := lipgloss.NewStyle().Foreground(th.FgMuted)
 	pairs := make([]string, 0, len(hints))
 	used := 0
 	for _, hint := range hints {
-		key := hint.Key
-		if width >= 56 {
-			key = " " + key + " "
-		}
-		n := lipgloss.Width(key) + 1 + lipgloss.Width(hint.Desc)
+		n := lipgloss.Width(hint.Key) + 1 + lipgloss.Width(hint.Desc)
 		if used+n+2*len(pairs) > width {
 			break
 		}
-		pairs = append(pairs, k.Render(key)+" "+label.Render(hint.Desc))
+		pairs = append(pairs, k.Render(hint.Key)+" "+label.Render(hint.Desc))
 		used += n
 	}
-	// Spend spare cells between actions without dropping a useful shortcut.
-	gap := min(4, (width-used)/max(1, len(pairs)-1))
-	return strings.Join(pairs, strings.Repeat(" ", max(0, gap)))
+	// Spend spare cells cleanly between actions without stretching too wide.
+	gap := min(3, max(2, (width-used)/max(1, len(pairs)-1)))
+	return strings.Join(pairs, strings.Repeat(" ", gap))
 }
 
 func TrackHints(th theme.Theme, width int) string {

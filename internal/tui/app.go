@@ -141,14 +141,20 @@ type App struct {
 	// musicGUI-parity features (shared studio catalog, native streaming,
 	// audio telemetry, 10-band graphic EQ, live theme picker, DJ Automix,
 	// right-panel tab state, and mute memory).
-	studio      *tuiStudio
-	telemetry   *components.Telemetry
-	eq          components.Equalizer
-	eqFocused   bool
-	themePicker components.ThemePicker
-	mix         *tuiMix
-	rightTab    int // 0=Queue, 1=Lyrics
-	lastVolume  int
+	studio           *tuiStudio
+	telemetry        *components.Telemetry
+	eq               components.Equalizer
+	eqFocused        bool
+	themePicker      components.ThemePicker
+	mix              *tuiMix
+	rightTab         int // 0=Queue, 1=Lyrics
+	lastVolume       int
+	marqueeTick      int
+	marqueeTitle     string
+	soloist          *sp.SoloistController
+	soloistPCM       *audio.Engine
+	soloistActive    bool
+	soloistListening bool
 }
 
 func NewApp(cfg config.Config, bridgePath string, version string) App {
@@ -195,6 +201,7 @@ func newPlayer(cfg config.Config, bridgePath, version string, caps termcap.Caps)
 		lastVolume:  max(1, cfg.Volume),
 	}
 	app.sidebar.SetHiddenSources(cfg.HiddenSourceList())
+	app.studio.setCookiesFrom(config.NormalizeCookiesBrowser(cfg.YTDLPCookiesFrom))
 	app.viz.Background = caps.Bg
 	app.syncVizConfig()
 	art := components.NewArtwork()
@@ -479,6 +486,24 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.mix.settle(msg, a.plex)
 		}
 		return a, nil
+	case soloistEventMsg:
+		a.soloistListening = false
+		var nextListen tea.Cmd
+		if a.soloist != nil {
+			a.soloistListening = true
+			nextListen = listenSoloistCmd(a.soloist)
+		}
+		if !a.soloistActive {
+			return a, nextListen
+		}
+		m, cmd := a.Update(AudioEventMsg{Event: msg.Event})
+		if nextListen != nil && cmd != nil {
+			return m, tea.Batch(cmd, nextListen)
+		}
+		if cmd != nil {
+			return m, cmd
+		}
+		return m, nextListen
 	case tuiStreamEventMsg:
 		cmd := a.handleStreamEvent(msg)
 		watchCmd := a.syncOutputWatchTUI()
@@ -569,6 +594,12 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, func() tea.Msg { return PlayTrackMsg{Track: track} })
 			} else if a.resumePending {
 				cmds = append(cmds, func() tea.Msg { return PlayTrackMsg{Track: *a.playback.Track} })
+			} else if a.soloistActive && a.soloist != nil {
+				if a.playback.IsPlaying {
+					_ = a.soloist.Pause()
+				} else {
+					_ = a.soloist.Resume()
+				}
 			} else if a.engine != nil {
 				if a.playback.IsPlaying {
 					_ = a.engine.Pause()
@@ -585,7 +616,9 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, func() tea.Msg { return PlayTrackMsg{Track: *prev} })
 			}
 		case mpris.CmdStop:
-			if a.engine != nil {
+			if a.soloistActive && a.soloist != nil {
+				_ = a.soloist.Stop()
+			} else if a.engine != nil {
 				_ = a.engine.Stop()
 			}
 		}
@@ -631,6 +664,13 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 	case TickMsg:
 		playing := a.activePlaying()
+		title := a.activeTrackTitle()
+		if title != a.marqueeTitle {
+			a.marqueeTitle = title
+			a.marqueeTick = 0
+		} else if playing {
+			a.marqueeTick++
+		}
 		a.viz.Update(playing)
 		if a.telemetry != nil {
 			a.telemetry.SyncPlayback(playing, a.activeTrackTitle())
@@ -1238,8 +1278,10 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.Track.PlexPart != "" {
 			a.pendingRetryTrack = nil
+			a.stopSoloistPlayback()
 		}
-		if a.engine != nil {
+		canSoloist := msg.Track.PlexPart == "" && a.useSoloist()
+		if a.engine != nil || canSoloist {
 			a.viz.Reset()
 			a.viz.Update(false)
 			a.positionAt = time.Time{}
@@ -1271,6 +1313,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.viz.SetCover(a.artwork)
 			a.artwork.SetAlbumInfo(albumName, msg.Track.ArtistNames())
 			var artCmd tea.Cmd
+			var soloistCmd tea.Cmd
 			var err error
 			if msg.Track.PlexPart != "" {
 				artCmd, err = a.playPlex(msg.Track, fetchArt, start)
@@ -1279,7 +1322,12 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if fetchArt {
 					artCmd = FetchArtworkCmd(artURL)
 				}
-				err = a.engine.PlayTrackAt(msg.Track.ID, start)
+				if canSoloist {
+					soloistCmd, err = a.playSpotifySoloist(msg.Track, start)
+				} else {
+					a.stopSoloistPlayback()
+					err = a.engine.PlayTrackAt(msg.Track.ID, start)
+				}
 			}
 			if err != nil {
 				a.lyrics.Loading = false
@@ -1290,7 +1338,10 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if artCmd != nil {
 				cmds = append(cmds, artCmd)
 			}
-			if !a.audioListening {
+			if soloistCmd != nil {
+				cmds = append(cmds, soloistCmd)
+			}
+			if a.engine != nil && !a.audioListening {
 				a.audioListening = true
 				cmds = append(cmds, ListenForAudioEvents(a.engine))
 			}
@@ -1380,6 +1431,10 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				a.pendingRetryTrack = &retry
 				a.status = "Session expired; refreshing and retrying..."
 				return a, a.tryCachedAuthCmd()
+			}
+			if strings.Contains(strings.ToLower(errMsg), "aes key") || strings.Contains(strings.ToLower(errMsg), "audio key") {
+				a.status = "Spotify refused audio key under librespot — switch to Soloist backend in Settings or run musicTUI --soloist-install"
+				return a, nil
 			}
 			a.status = "Playback error: " + errMsg + "  (see " + audio.LogPath() + ")"
 		case "loading":
@@ -1692,6 +1747,20 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return a, nil
 		}
+	case "F":
+		if !a.isSearchInputFocused() && !a.immersive {
+			a.config.HideSidebar = !a.config.HideSidebar
+			if a.config.HideSidebar && a.focus == model.FocusSidebar {
+				a.focus = model.FocusContent
+			}
+			_ = config.Save(a.config)
+			if a.config.HideSidebar {
+				a.notice("Focus layout · F to show sidebar")
+			} else {
+				a.notice("Sidebar visible")
+			}
+			return a, nil
+		}
 	}
 	// Arrow keys for panel switching (unless typing in search). Focused
 	// Settings, Equalizer, and DJ Automix panels keep ←/→ for adjusting values.
@@ -1726,6 +1795,10 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "left":
 			switch a.focus {
 			case model.FocusContent:
+				if a.width >= 112 && a.config.HideSidebar {
+					a.config.HideSidebar = false
+					_ = config.Save(a.config)
+				}
 				a.focus = model.FocusSidebar
 				a.sidebar.SelectView(a.view)
 				return a, nil
@@ -1769,7 +1842,18 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					a.notice("Select a song to play")
 					return a, nil
 				}
-				if a.engine != nil {
+				if a.soloistActive && a.soloist != nil {
+					if a.playback.IsPlaying {
+						_ = a.soloist.Pause()
+					} else if a.playback.Track.Duration > 0 && a.playback.Position >= a.playback.Track.Duration {
+						if a.queue.Index+1 < a.queue.Len() {
+							return a.playAt(a.queue.Index + 1)
+						}
+						return a.playAt(a.queue.Index)
+					} else {
+						_ = a.soloist.Resume()
+					}
+				} else if a.engine != nil {
 					if a.playback.IsPlaying {
 						_ = a.engine.Pause()
 					} else if a.playback.Track.Duration > 0 && a.playback.Position >= a.playback.Track.Duration {
@@ -1969,8 +2053,21 @@ func (a App) handleOnboardKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// Non-final steps: advance on enter / right, open browser on 'o'.
+	// Non-final steps: advance on enter / right, open browser on 'o', quick default Spotify on 'D' (step 0).
 	switch s {
+	case "d", "D":
+		if a.onboard.Step == 0 {
+			a.config.Spotify.ClientID = sp.DefaultClientID
+			if err := config.Save(a.config); err != nil {
+				a.onboard.Error = "Failed to save config: " + err.Error()
+				return a, nil
+			}
+			a.auth = sp.NewAuth(sp.DefaultClientID)
+			a.onboard.Close()
+			a.status = "Opening browser for quick Spotify sign-in (shared Client ID)..."
+			return a, a.startInteractiveAuthCmd()
+		}
+		return a, nil
 	case "enter", "right", "l":
 		a.onboard.Next()
 		if a.onboard.OnFinalStep() {
@@ -2595,6 +2692,44 @@ func (a *App) changeSetting(delta int) {
 	case "side_panel":
 		a.config.HideSidePanel = !a.config.HideSidePanel
 		_ = config.Save(a.config)
+	case "sidebar":
+		a.config.HideSidebar = !a.config.HideSidebar
+		if a.config.HideSidebar && a.focus == model.FocusSidebar {
+			a.focus = model.FocusContent
+		}
+		_ = config.Save(a.config)
+	case "spotify_backend":
+		if strings.EqualFold(strings.TrimSpace(a.config.Spotify.Backend), "soloist") {
+			a.config.Spotify.Backend = "librespot"
+			a.notice("Spotify backend · librespot (built-in)")
+		} else {
+			a.config.Spotify.Backend = "soloist"
+			a.notice("Spotify backend · Soloist (run musicTUI --soloist-status for setup)")
+		}
+		_ = config.Save(a.config)
+	case "yt_dlp_cookies":
+		choices := config.CookiesBrowserChoices
+		cur := config.NormalizeCookiesBrowser(a.config.YTDLPCookiesFrom)
+		idx := 0
+		for i, c := range choices {
+			if c == cur {
+				idx = i
+				break
+			}
+		}
+		step := 1
+		if delta < 0 {
+			step = -1
+		}
+		next := choices[(idx+step+len(choices))%len(choices)]
+		a.config.YTDLPCookiesFrom = next
+		a.studio.setCookiesFrom(next)
+		_ = config.Save(a.config)
+		if next == "" {
+			a.notice("Browser cookies disabled (anonymous public streams only)")
+		} else {
+			a.notice("Browser cookies · " + next + " (opt-in; see README for trade-offs)")
+		}
 	case "lyrics_offset":
 		if delta >= 0 {
 			a.adjustLyricTiming("]", true)

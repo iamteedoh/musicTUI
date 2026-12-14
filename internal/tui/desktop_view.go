@@ -207,7 +207,10 @@ type desktopPalette struct {
 }
 
 func desktopThemes() []desktopPalette {
-	choices := []desktopPalette{{theme.Auto, "Auto", "#111a2c", [5]string{"#28ffd5", "#20dfff", "#4e94ff", "#9164ff", "#f06cfb"}}}
+	choices := []desktopPalette{
+		{theme.Auto, "Auto", "#111a2c", [5]string{"#28ffd5", "#20dfff", "#4e94ff", "#9164ff", "#f06cfb"}},
+		{theme.Terminal, "Terminal", "#11151c", [5]string{"#5eead4", "#38bdf8", "#60a5fa", "#a78bfa", "#f472b6"}},
+	}
 	for _, key := range theme.AllThemes {
 		t := theme.FromName(key)
 		p := desktopPalette{Key: key, Name: t.Name, Surface: string(t.NowPlayingBg)}

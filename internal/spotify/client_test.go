@@ -55,3 +55,41 @@ func TestNoRemovedUsersEndpoints(t *testing.T) {
 		t.Fatalf("CreatePlaylist must not depend on a user id: %v", err)
 	}
 }
+
+func TestRateLimitRetryRespectsRetryAfterAndFailsFastOnLongWait(t *testing.T) {
+	// 1. Short Retry-After (1s) succeeds on retry.
+	attempts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "ok", "name": "Retried"})
+	}))
+	defer srv.Close()
+
+	c := &Client{httpClient: wrapRateLimitClient(srv.Client()), baseURL: srv.URL}
+	pl, err := c.CreatePlaylist(context.Background(), "Retried", "", false)
+	if err != nil {
+		t.Fatalf("expected retry to succeed, got: %v", err)
+	}
+	if attempts != 2 || pl.ID != "ok" {
+		t.Fatalf("attempts=%d id=%q, want 2 and ok", attempts, pl.ID)
+	}
+
+	// 2. Multi-hour Retry-After fails immediately instead of hanging the TUI.
+	longSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "86400")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer longSrv.Close()
+
+	c2 := &Client{httpClient: wrapRateLimitClient(longSrv.Client()), baseURL: longSrv.URL}
+	_, err = c2.CreatePlaylist(context.Background(), "Blocked", "", false)
+	if err == nil {
+		t.Fatal("expected immediate rate-limit error for Retry-After=86400")
+	}
+}

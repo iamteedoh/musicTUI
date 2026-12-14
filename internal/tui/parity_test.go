@@ -462,10 +462,10 @@ func TestParitySpatialNavigationGridAndSceneKeys(t *testing.T) {
 	app.playback.Track = &app.plex.all[0]
 	app.playback.IsPlaying = true
 
-	// Sidebar focus shows glowing MENU rail, SIDEBAR badge, and vertical grid dividers
+	// Sidebar focus shows active ▸ MENU hairline header and SIDEBAR badge (borderless gutters)
 	sideFrame := ansi.Strip(app.View())
-	if !strings.Contains(sideFrame, "● MENU") || !strings.Contains(sideFrame, "SIDEBAR") || !strings.Contains(sideFrame, "┃") {
-		t.Fatalf("sidebar focus grid/badge missing:\n%s", sideFrame)
+	if !strings.Contains(sideFrame, "▸ MENU") || !strings.Contains(sideFrame, "SIDEBAR") {
+		t.Fatalf("sidebar focus rail/badge missing:\n%s", sideFrame)
 	}
 
 	// Pressing Right from wide vertical sidebar enters Center (Now Playing)
@@ -475,9 +475,27 @@ func TestParitySpatialNavigationGridAndSceneKeys(t *testing.T) {
 		t.Fatalf("→ from wide sidebar should enter FocusContent(ViewHome), got focus=%v view=%v", app.focus, app.view)
 	}
 	centerFrame := ansi.Strip(app.View())
-	if !strings.Contains(centerFrame, "● NOW PLAYING") || !strings.Contains(centerFrame, "b/B") {
+	if !strings.Contains(centerFrame, "▸ NOW PLAYING") || !strings.Contains(centerFrame, "b/B") {
 		t.Fatalf("center focus rail or scene hint missing:\n%s", centerFrame)
 	}
+
+	// Pressing F toggles Focus layout (hiding sidebar) and ← restores it cleanly
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'F'}})
+	app = m.(App)
+	if !app.config.HideSidebar {
+		t.Fatal("F did not enable Focus layout (HideSidebar)")
+	}
+	focusFrame := ansi.Strip(app.View())
+	if strings.Contains(focusFrame, "MENU ──") {
+		t.Fatalf("MENU header should be hidden in Focus layout:\n%s", focusFrame)
+	}
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	app = m.(App)
+	if app.config.HideSidebar || app.focus != model.FocusSidebar {
+		t.Fatalf("← in Focus layout should restore and focus sidebar, got hide=%v focus=%v", app.config.HideSidebar, app.focus)
+	}
+	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRight})
+	app = m.(App)
 
 	// Pressing b on Now Playing cycles visualizer scene immediately
 	beforeScene := app.viz.Style()

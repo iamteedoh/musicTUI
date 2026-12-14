@@ -514,11 +514,11 @@ func TestSettingsThemeCyclingAppliesAndPersists(t *testing.T) {
 			app.config.Theme, app.theme.Name)
 	}
 
-	// → on the Theme row (row 0): Auto steps to the first built-in.
+	// → on the Theme row (row 0): Auto steps to Terminal (next option in theme.Options()).
 	m, _ := app.Update(tea.KeyMsg{Type: tea.KeyRight})
 	app = m.(App)
-	if app.config.Theme != theme.AllThemes[0] {
-		t.Fatalf("after →: config theme %q, want %q", app.config.Theme, theme.AllThemes[0])
+	if app.config.Theme != theme.Options()[1] {
+		t.Fatalf("after →: config theme %q, want %q", app.config.Theme, theme.Options()[1])
 	}
 
 	// ← back to Auto, ← again wraps to the last option.
@@ -684,7 +684,7 @@ func TestSettingsKeysDoNotLeakToGlobalBindings(t *testing.T) {
 	if app.showLyrics != lyricsBefore {
 		t.Fatal("l inside Settings toggled lyrics: the global binding swallowed it")
 	}
-	if app.config.Theme != theme.AllThemes[0] {
+	if app.config.Theme != theme.Options()[1] {
 		t.Fatalf("l inside Settings should cycle the theme, config = %q", app.config.Theme)
 	}
 

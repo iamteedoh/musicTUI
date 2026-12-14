@@ -67,7 +67,7 @@ func (e Equalizer) View(th theme.Theme, cfg config.Config, width, height int, fo
 		stateBadge = muted.Render("○ BYPASSED")
 	}
 	presetName := cfg.Equalizer.Name()
-	presetChip := lipgloss.NewStyle().Foreground(th.Accent).Background(th.SurfaceBright).Bold(true).Render(" " + presetName + " ")
+	presetChip := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Render(presetName)
 
 	headLeft := " " + accent.Render("⫴ ") + titleStyle.Render("Equalizer") + "  " + stateBadge
 	headRight := presetChip + "  " + dim.Render("b Bypass  p Preset  R Flat")

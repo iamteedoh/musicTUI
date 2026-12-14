@@ -9,8 +9,10 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	spotifylib "github.com/zmb3/spotify/v2"
 
@@ -18,9 +20,85 @@ import (
 )
 
 const (
-	maxPageSize    = 50
-	spotifyBaseURL = "https://api.spotify.com/v1"
+	maxPageSize      = 50
+	maxSearchLimit   = 10 // Feb 2026 Development Mode caps /v1/search limit at 10 per type
+	maxRateLimitWait = 60 * time.Second
+	maxRateRetries   = 5
+	spotifyBaseURL   = "https://api.spotify.com/v1"
 )
+
+// ErrRateLimited indicates Spotify returned HTTP 429 with a Retry-After window
+// too long to wait interactively (or retries were exhausted).
+var ErrRateLimited = errors.New("Spotify rate-limited this app; try again later or configure your own Spotify Developer App client_id")
+
+// rateLimitTransport retries HTTP 429 Too Many Requests responses honoring
+// Retry-After (up to maxRateLimitWait). Requests with bodies are buffered so
+// retries resend cleanly.
+type rateLimitTransport struct {
+	base http.RoundTripper
+}
+
+func wrapRateLimitClient(hc *http.Client) *http.Client {
+	if hc == nil {
+		return &http.Client{Transport: &rateLimitTransport{base: http.DefaultTransport}}
+	}
+	if _, ok := hc.Transport.(*rateLimitTransport); ok {
+		return hc
+	}
+	base := hc.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	cloned := *hc
+	cloned.Transport = &rateLimitTransport{base: base}
+	return &cloned
+}
+
+func (t *rateLimitTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	var bodyBytes []byte
+	if req.Body != nil {
+		var err error
+		bodyBytes, err = io.ReadAll(req.Body)
+		_ = req.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	for attempt := 0; attempt < maxRateRetries; attempt++ {
+		clone := req.Clone(req.Context())
+		if bodyBytes != nil {
+			clone.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+			clone.ContentLength = int64(len(bodyBytes))
+		}
+		resp, err := t.base.RoundTrip(clone)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusTooManyRequests {
+			return resp, nil
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+
+		wait := time.Duration(1<<uint(attempt)) * time.Second
+		if ra := strings.TrimSpace(resp.Header.Get("Retry-After")); ra != "" {
+			if secs, parseErr := strconv.ParseInt(ra, 10, 64); parseErr == nil && secs > 0 {
+				wait = time.Duration(secs) * time.Second
+			}
+		}
+		if wait > maxRateLimitWait || attempt == maxRateRetries-1 {
+			return nil, fmt.Errorf("%w (Retry-After %v)", ErrRateLimited, wait)
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-req.Context().Done():
+			timer.Stop()
+			return nil, req.Context().Err()
+		case <-timer.C:
+		}
+	}
+	return nil, ErrRateLimited
+}
 
 // Client wraps the zmb3/spotify client with our domain models.
 type Client struct {
@@ -32,9 +110,13 @@ type Client struct {
 	mu         sync.RWMutex
 }
 
-// NewClient creates an authenticated Spotify client.
+// NewClient creates an authenticated Spotify client with 429 Retry-After backoff.
 func NewClient(sp *spotifylib.Client, httpClient *http.Client) *Client {
-	return &Client{sp: sp, httpClient: httpClient, baseURL: spotifyBaseURL}
+	wrapped := wrapRateLimitClient(httpClient)
+	if sp == nil && wrapped != nil {
+		sp = spotifylib.New(wrapped)
+	}
+	return &Client{sp: sp, httpClient: wrapped, baseURL: spotifyBaseURL}
 }
 
 // isHTTPSuccess reports whether code is any 2xx status. Spotify's write
@@ -389,7 +471,9 @@ func (c *Client) GetAlbumTracks(ctx context.Context, albumID string, offset, lim
 	}, nil
 }
 
-// Search searches Spotify across all types with pagination support.
+// Search searches Spotify across all types with automatic Development Mode
+// pagination: Spotify's Feb 2026 limits cap /v1/search at 10 results per
+// request, so Search fetches up to two pages of 10 (20 results) transparently.
 func (c *Client) Search(ctx context.Context, query string, offset ...int) (model.SearchResults, uint32, error) {
 	results := model.SearchResults{PrimaryType: "track"}
 	off := 0
@@ -397,30 +481,68 @@ func (c *Client) Search(ctx context.Context, query string, offset ...int) (model
 		off = offset[0]
 	}
 
-	searchLimit := 10 // Feb 2026 Development Mode caps search limit at 10 per type
-	sr, err := c.sp.Search(ctx, query,
-		spotifylib.SearchTypeTrack|spotifylib.SearchTypeAlbum|spotifylib.SearchTypeArtist|spotifylib.SearchTypePlaylist,
-		spotifylib.Limit(searchLimit), spotifylib.Offset(off),
-	)
+	types := spotifylib.SearchTypeTrack | spotifylib.SearchTypeAlbum | spotifylib.SearchTypeArtist | spotifylib.SearchTypePlaylist
+	sr, err := c.sp.Search(ctx, query, types, spotifylib.Limit(maxSearchLimit), spotifylib.Offset(off))
 	if err != nil {
 		return results, 0, err
+	}
+
+	// Fetch a second 10-item page to deliver up to 20 tracks/albums while
+	// honoring the 10-per-request Dev Mode ceiling. Degrade gracefully on error.
+	var sr2 *spotifylib.SearchResult
+	hasMoreTracks := sr.Tracks != nil && len(sr.Tracks.Tracks) == maxSearchLimit && int(sr.Tracks.Total) > off+maxSearchLimit
+	hasMoreAlbums := sr.Albums != nil && len(sr.Albums.Albums) == maxSearchLimit && int(sr.Albums.Total) > off+maxSearchLimit
+	if hasMoreTracks || hasMoreAlbums {
+		if next, err2 := c.sp.Search(ctx, query, types, spotifylib.Limit(maxSearchLimit), spotifylib.Offset(off+maxSearchLimit)); err2 == nil {
+			sr2 = next
+		}
 	}
 
 	queryLower := strings.ToLower(strings.TrimSpace(query))
 	queryWords := strings.Fields(queryLower)
 
 	var total uint32
-	if sr.Tracks != nil {
-		for _, t := range sr.Tracks.Tracks {
-			results.Tracks = append(results.Tracks, mapTrack(t))
+	seenTracks := map[string]bool{}
+	appendTracks := func(page *spotifylib.FullTrackPage) {
+		if page == nil {
+			return
 		}
-		total = uint32(sr.Tracks.Total)
+		for _, t := range page.Tracks {
+			mt := mapTrack(t)
+			if seenTracks[mt.ID] {
+				continue
+			}
+			seenTracks[mt.ID] = true
+			results.Tracks = append(results.Tracks, mt)
+		}
+		if uint32(page.Total) > total {
+			total = uint32(page.Total)
+		}
+	}
+	appendTracks(sr.Tracks)
+	if sr2 != nil {
+		appendTracks(sr2.Tracks)
 	}
 
-	if sr.Albums != nil {
-		for _, a := range sr.Albums.Albums {
-			results.Albums = append(results.Albums, mapAlbum(a))
+	seenAlbums := map[string]bool{}
+	appendAlbums := func(page *spotifylib.SimpleAlbumPage) {
+		if page == nil {
+			return
 		}
+		for _, a := range page.Albums {
+			ma := mapAlbum(a)
+			if seenAlbums[ma.ID] {
+				continue
+			}
+			seenAlbums[ma.ID] = true
+			results.Albums = append(results.Albums, ma)
+		}
+	}
+	appendAlbums(sr.Albums)
+	if sr2 != nil {
+		appendAlbums(sr2.Albums)
+	}
+	if len(results.Albums) > 0 {
 		// Sort search result albums: Newest first
 		sort.Slice(results.Albums, func(i, j int) bool {
 			return results.Albums[i].ReleaseDate > results.Albums[j].ReleaseDate
@@ -471,10 +593,23 @@ func (c *Client) Search(ctx context.Context, query string, offset ...int) (model
 		}
 	}
 
-	if sr.Playlists != nil {
-		for _, p := range sr.Playlists.Playlists {
-			results.Playlists = append(results.Playlists, mapPlaylist(p))
+	seenPlaylists := map[string]bool{}
+	appendPlaylists := func(page *spotifylib.SimplePlaylistPage) {
+		if page == nil {
+			return
 		}
+		for _, p := range page.Playlists {
+			mp := mapPlaylist(p)
+			if seenPlaylists[mp.ID] {
+				continue
+			}
+			seenPlaylists[mp.ID] = true
+			results.Playlists = append(results.Playlists, mp)
+		}
+	}
+	appendPlaylists(sr.Playlists)
+	if sr2 != nil {
+		appendPlaylists(sr2.Playlists)
 	}
 
 	return results, total, nil

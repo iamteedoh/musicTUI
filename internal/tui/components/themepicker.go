@@ -66,9 +66,12 @@ func (p ThemePicker) CurrentKey() string {
 
 func renderThemeSwatches(key string) string {
 	var cols [5]string
-	if key == theme.Auto {
+	switch key {
+	case theme.Auto:
 		cols = [5]string{"#28FFD5", "#20DFFF", "#4E94FF", "#9164FF", "#F06CFB"}
-	} else {
+	case theme.Terminal:
+		cols = [5]string{"2", "6", "4", "5", "1"}
+	default:
 		cols = theme.FromName(key).VisualizerPalette()
 	}
 	var b strings.Builder
@@ -96,7 +99,12 @@ func (p ThemePicker) View(th theme.Theme, termBg string, width, height int) stri
 		key := p.Options[i]
 		name := "Auto (" + theme.Resolve(theme.Auto, termBg).Name + ")"
 		tier := "auto"
-		if key != theme.Auto {
+		switch key {
+		case theme.Auto:
+		case theme.Terminal:
+			name = "Terminal (Omarchy / ANSI)"
+			tier = "native"
+		default:
 			t := theme.FromName(key)
 			name = t.Name
 			tier = string(t.Tier)

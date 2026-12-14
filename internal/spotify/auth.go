@@ -20,8 +20,15 @@ import (
 )
 
 const (
-	redirectURI  = "http://127.0.0.1:8888/callback"
-	callbackPort = "8888"
+	redirectURI         = "http://127.0.0.1:8888/callback"
+	fallbackRedirectURI = "http://127.0.0.1:8888/login"
+	callbackPort        = "8888"
+
+	// DefaultClientID is the public librespot keymaster client ID shared by
+	// open-source Spotify clients. Bring-your-own Developer App client_id is
+	// still recommended because Spotify shares rate-limit quotas across all
+	// clients using this ID.
+	DefaultClientID = "65b708073fc0480ea92a077233ca87bd"
 )
 
 // requiredScopes is the minimum set we need for the Web API surface the
@@ -57,9 +64,13 @@ type Auth struct {
 }
 
 func NewAuth(clientID string) *Auth {
+	redir := redirectURI
+	if clientID == DefaultClientID {
+		redir = fallbackRedirectURI
+	}
 	a := spotifyauth.New(
 		spotifyauth.WithClientID(clientID),
-		spotifyauth.WithRedirectURL(redirectURI),
+		spotifyauth.WithRedirectURL(redir),
 		spotifyauth.WithScopes(requiredScopes...),
 	)
 
@@ -112,7 +123,7 @@ func (a *Auth) WaitForCallback(ctx context.Context) (*oauth2.Token, error) {
 		Handler: mux,
 	}
 
-	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
+	callbackHandler := func(w http.ResponseWriter, r *http.Request) {
 		tok, err := a.auth.Token(r.Context(), state, r,
 			oauth2.SetAuthURLParam("code_verifier", verifier),
 		)
@@ -132,7 +143,9 @@ func (a *Auth) WaitForCallback(ctx context.Context) (*oauth2.Token, error) {
 
 		fmt.Fprintf(w, `<html><body><h2>Login Successful!</h2><p>You can close this window and return to musicTUI.</p></body></html>`)
 		tokenCh <- tok
-	})
+	}
+	mux.HandleFunc("/callback", callbackHandler)
+	mux.HandleFunc("/login", callbackHandler)
 
 	go func() {
 		if err := server.ListenAndServe(); err != http.ErrServerClosed {

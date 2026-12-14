@@ -50,6 +50,7 @@ var helpGroups = []helpGroup{
 		{"E", "Toggle / focus 10-band Equalizer"},
 		{"T", "Toggle Audio Telemetry meters"},
 		{"W", "Toggle right side panel (Queue / Lyrics)"},
+		{"F", "Toggle Focus layout (collapse/expand left sidebar)"},
 		{"? / F1", "Toggle shortcuts reference"},
 		{"Esc", "Back or cancel"},
 		{"q / Ctrl+C", "Quit"},

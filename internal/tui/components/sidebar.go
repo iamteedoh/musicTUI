@@ -96,7 +96,7 @@ func (s Sidebar) BuildRows(th theme.Theme, activeView model.View, focused bool, 
 		pad := strings.Repeat(" ", max(0, width-3-lipgloss.Width(label)))
 		switch {
 		case isSel:
-			return lipgloss.NewStyle().Foreground(th.Bg).Background(th.Accent).Bold(true).Render("▸ " + label + pad + " ")
+			return lipgloss.NewStyle().Foreground(th.Accent).Background(ctrl.RowBg).Bold(true).Render("▸ " + label + pad + " ")
 		case isActive:
 			// Unfocused active view: sleek accent bar + bold text without a solid fill,
 			// so focus state is unmistakable at a glance.
@@ -111,7 +111,6 @@ func (s Sidebar) BuildRows(th theme.Theme, activeView model.View, focused bool, 
 		}
 	}
 
-	_ = ctrl
 	for i, it := range s.Items {
 		if it.Section == "Bottom" {
 			bottomRows = append(bottomRows, SidebarRow{ItemIdx: i, Text: renderItem(i, it)})

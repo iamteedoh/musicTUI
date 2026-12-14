@@ -82,6 +82,9 @@ func (d *Desktop) Start(emit func(string, any)) {
 	d.emit = emit
 	dir, _ := config.ConfigDir()
 	d.catalog, _ = studio.New(dir, func() { emit("subscriptions", true) })
+	if d.catalog != nil {
+		d.catalog.SetCookiesFrom(config.NormalizeCookiesBrowser(d.a.config.YTDLPCookiesFrom))
+	}
 	d.program = tea.NewProgram(d, tea.WithoutRenderer(), tea.WithInput(nil), tea.WithOutput(io.Discard), tea.WithoutSignalHandler())
 	go func() {
 		_, err := d.program.Run()

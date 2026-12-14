@@ -81,6 +81,42 @@ func (a App) connectionBadge() (online bool, text string) {
 	}
 }
 
+// marqueeText scrolls a title that exceeds maxWidth through a "   ·   " gap,
+// holding at index 0 for marqueeHoldSteps so the beginning stays readable.
+func marqueeText(s string, maxWidth int, tick int) string {
+	if maxWidth <= 0 || lipgloss.Width(s) <= maxWidth {
+		return s
+	}
+	const (
+		gap            = "   ·   "
+		ticksPerStep   = 6 // ~200ms per rune at 33ms tick rate
+		marqueeHoldLen = 10
+	)
+	runes := []rune(s + gap)
+	if len(runes) == 0 {
+		return ""
+	}
+	step := tick / ticksPerStep
+	cycle := marqueeHoldLen + len(runes)
+	pos := step % cycle
+	offset := 0
+	if pos > marqueeHoldLen {
+		offset = pos - marqueeHoldLen
+	}
+	var b strings.Builder
+	w := 0
+	for i := 0; i < len(runes); i++ {
+		r := runes[(offset+i)%len(runes)]
+		rw := lipgloss.Width(string(r))
+		if w+rw > maxWidth {
+			break
+		}
+		b.WriteRune(r)
+		w += rw
+	}
+	return b.String()
+}
+
 func (a App) titleBar() string {
 	th := a.theme
 	online, connLabel := a.connectionBadge()
@@ -89,11 +125,11 @@ func (a App) titleBar() string {
 		themeLabel = th.Name
 	}
 
-	// Wide mode (>= 112 cols) uses the musicGUI-style left sidebar, so the top
-	// header mirrors musicGUI's <header>: brand, search bar, connection dot,
-	// theme pill, and quick telemetry/EQ/side-panel indicators!
+	// Wide mode (>= 112 cols) uses a calm, pared-back header: brand, quiet
+	// inline search trigger, connection dot, theme label, and plain F/T/E/W
+	// indicators (bold accent when active, muted when off — no pill clutter).
 	if a.width >= 112 {
-		key := fmt.Sprintf("wide/%s/%d/%t/%s/%s/%t/%t/%t/%v", th.Name, a.width, online, connLabel, themeLabel, a.config.TelemetryEnabled(), a.config.ShowEQ, !a.config.HideSidePanel, a.view)
+		key := fmt.Sprintf("wide/%s/%d/%t/%s/%s/%t/%t/%t/%t/%v", th.Name, a.width, online, connLabel, themeLabel, !a.config.HideSidebar, a.config.TelemetryEnabled(), a.config.ShowEQ, !a.config.HideSidePanel, a.view)
 		return a.cache.title.get(key, func() string {
 			accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
 			dim := lipgloss.NewStyle().Foreground(th.FgDim)
@@ -107,24 +143,24 @@ func (a App) titleBar() string {
 			} else if a.view == model.ViewSearch || (a.plex.client == nil && a.client != nil) {
 				searchPrompt = "Search Spotify"
 			}
-			searchBox := lipgloss.NewStyle().Foreground(th.FgDim).Background(th.SurfaceBright).
-				Render(" ⌕ " + ansi.Truncate(searchPrompt, 28, "…") + "  / ")
+			searchBox := muted.Render("⌕ ") + dim.Render(ansi.Truncate(searchPrompt, 26, "…")) + "  " + muted.Render("/")
 
 			dot := muted.Render("○ ")
 			if online {
 				dot = lipgloss.NewStyle().Foreground(th.Success).Render("● ")
 			}
-			pill := func(lbl string, active bool) string {
+			toggle := func(lbl string, active bool) string {
 				if active {
-					return lipgloss.NewStyle().Foreground(th.Accent).Background(th.SurfaceBright).Bold(true).Render(" " + lbl + " ")
+					return accent.Render(" " + lbl + " ")
 				}
 				return muted.Render(" " + lbl + " ")
 			}
-			right := dot + dim.Render(ansi.Truncate(connLabel, 24, "…")) + "  " +
-				lipgloss.NewStyle().Foreground(th.Accent).Background(th.SurfaceBright).Render(" ◆ "+ansi.Truncate(themeLabel, 14, "…")+" ") + " " +
-				pill("T", a.config.TelemetryEnabled()) +
-				pill("E", a.config.ShowEQ) +
-				pill("W", !a.config.HideSidePanel) + "   "
+			right := dot + dim.Render(ansi.Truncate(connLabel, 24, "…")) + "   " +
+				accent.Render("◆ ") + dim.Render(ansi.Truncate(themeLabel, 14, "…")) + "   " +
+				toggle("F", !a.config.HideSidebar) +
+				toggle("T", a.config.TelemetryEnabled()) +
+				toggle("E", a.config.ShowEQ) +
+				toggle("W", !a.config.HideSidePanel) + "   "
 
 			left := logo + "     " + searchBox
 			return components.StatusBar(left, right, a.width, th)

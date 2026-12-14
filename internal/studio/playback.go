@@ -149,7 +149,8 @@ func (c *Catalog) runProducerOnce(ctx context.Context, r record, start int64, ou
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	producer := audioCommand(runCtx, r)
+	cookiesFrom := c.CookiesFrom()
+	producer := audioCommandWithCookies(runCtx, cookiesFrom, r)
 	producer.Dir = dir
 	var prodErr limitedOutput
 	producer.Stderr = &prodErr
@@ -185,6 +186,9 @@ func (c *Catalog) runProducerOnce(ctx context.Context, r record, start int64, ou
 	sourceErr := producer.Wait()
 	diag := prodErr.buf.String()
 	if sourceErr != nil || decodeErr != nil {
+		if cookiesFrom != "" && isCookieAccessError(diag) {
+			return diag, errors.New("could not read browser cookies from " + cookiesFrom + " (close the browser, install python-secretstorage on Linux, or turn off browser cookies in Settings)")
+		}
 		return diag, errors.New("cannot play this public track. Check availability and update yt-dlp")
 	}
 	return diag, nil

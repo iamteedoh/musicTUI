@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"embed"
 	"fmt"
@@ -8,12 +9,15 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/iamteedoh/musicTUI/internal/config"
+	sp "github.com/iamteedoh/musicTUI/internal/spotify"
 	"github.com/iamteedoh/musicTUI/internal/termcap"
 	"github.com/iamteedoh/musicTUI/internal/theme"
 	"github.com/iamteedoh/musicTUI/internal/tui"
@@ -118,6 +122,9 @@ func usage() {
 	fmt.Println("                             enabled, and report the terminal's verdict")
 	fmt.Println("  musicTUI --config-dir DIR  Use DIR for config, credentials and")
 	fmt.Println("                             import tokens instead of the default")
+	fmt.Println("  musicTUI --soloist-status  Show optional Spotify Soloist setup & status")
+	fmt.Println("  musicTUI --soloist-install Download/update the official Spotify Soloist binary")
+	fmt.Println("  musicTUI --soloist-pair    Pair Soloist once via Spotify Connect")
 	fmt.Println("\nPoint --config-dir at an empty directory to get a clean first run")
 	fmt.Println("(the setup wizard) without touching your real configuration. The")
 	fmt.Println("MUSICTUI_CONFIG_DIR environment variable does the same thing.")
@@ -320,6 +327,18 @@ func parseArgs(args []string) (run bool) {
 			printCaps()
 			return false
 
+		case arg == "--soloist-status":
+			runSoloistStatus()
+			return false
+
+		case arg == "--soloist-install":
+			runSoloistInstall()
+			return false
+
+		case arg == "--soloist-pair":
+			runSoloistPair()
+			return false
+
 		// Replay the artwork pipeline for one image with responses enabled.
 		// The optional source is a cover URL (from the artwork debug log) or
 		// a local image file; without one, a generated test image is sent.
@@ -402,4 +421,81 @@ func runTerminal(cfg config.Config, bridgePath string) {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func soloistOptsFromConfig() sp.SoloistOptions {
+	cfg := config.Load()
+	return sp.SoloistOptions{
+		APIKey:     cfg.Spotify.SoloistAPIKey,
+		BinaryPath: cfg.Spotify.SoloistPath,
+		DeviceName: cfg.Spotify.SoloistDevice,
+		Quality:    cfg.Spotify.SoloistQuality,
+		NoCapture:  cfg.Spotify.SoloistNoCapture,
+	}
+}
+
+func runSoloistStatus() {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st := sp.SoloistStatus(ctx, soloistOptsFromConfig())
+	fmt.Printf("musicTUI %s: Spotify Soloist status\n\n", Version)
+	fmt.Printf("  Platform supported  %t (%s/%s)\n", st.SupportedPlatform, runtime.GOOS, runtime.GOARCH)
+	if st.BinaryErr != nil {
+		fmt.Printf("  Binary              not installed (%v)\n", st.BinaryErr)
+	} else {
+		fmt.Printf("  Binary              %s\n", st.BinaryPath)
+		if st.BuildInfo.Raw != "" {
+			fmt.Printf("  Version             %s\n", st.BuildInfo.Raw)
+		}
+		if !st.BuildInfo.ExpiresAt.IsZero() {
+			if st.BuildInfo.Expired {
+				fmt.Println("  Build lifetime      EXPIRED (run `musicTUI --soloist-install` to update)")
+			} else {
+				fmt.Printf("  Build lifetime      %d day(s) remaining (expires %s)\n", st.BuildInfo.DaysLeft, st.BuildInfo.ExpiresAt.Format("2006-01-02"))
+			}
+		}
+	}
+	if st.APIKeySource == "" {
+		fmt.Printf("  API key             missing (get one at %s)\n", sp.SoloistDashboardURL)
+	} else {
+		fmt.Printf("  API key             configured (%s)\n", st.APIKeySource)
+	}
+	fmt.Printf("  Connect paired      %t (device %q)\n", st.Paired, st.DeviceName)
+	fmt.Printf("  Quality             %s\n", st.Quality)
+	fmt.Printf("  Audio mode          %s\n", st.AudioMode)
+}
+
+func runSoloistInstall() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	fmt.Println("Downloading official Spotify Soloist binary...")
+	path, err := sp.InstallSoloist(ctx, func(done, total int64) {
+		if total > 0 {
+			fmt.Printf("\r  %.1f / %.1f MiB", float64(done)/(1<<20), float64(total)/(1<<20))
+		}
+	})
+	fmt.Println()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("Installed Soloist to %s\n", path)
+	fmt.Printf("\nNext steps:\n  1. Generate a personal Soloist API key at %s\n", sp.SoloistDashboardURL)
+	fmt.Println("  2. Add `soloist_api_key = \"...\"` and `backend = \"soloist\"` under [spotify] in config.toml (or export SOLOIST_API_KEY)")
+	fmt.Println("  3. Run `musicTUI --soloist-pair` once and select the device in your Spotify app")
+}
+
+func runSoloistPair() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	err := sp.PairSoloist(ctx, soloistOptsFromConfig(), func(device string) {
+		fmt.Printf("Soloist is waiting for Spotify Connect pairing...\n")
+		fmt.Printf("Open the Spotify app on the same local network and select device %q.\n", device)
+		fmt.Println("Press Ctrl+C to cancel.")
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Println("Paired successfully! You can now stream lossless Spotify through Soloist in musicTUI.")
 }
