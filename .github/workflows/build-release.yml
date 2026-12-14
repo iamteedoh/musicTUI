@@ -100,12 +100,16 @@ jobs:
         if: matrix.goos != 'windows'
         shell: bash
         env:
+          GOOS: ${{ matrix.goos }}
           VERSION: ${{ inputs.tag }}
           SUFFIX: ${{ matrix.suffix }}
         run: |
           mkdir -p pkg
           cp musicTUI pkg/
           chmod +x pkg/musicTUI
+          if [ "${GOOS}" = "linux" ]; then
+            cp desktop/musicTUI.desktop desktop/musicTUI.svg pkg/
+          fi
           cd pkg && tar czf "../musicTUI-${VERSION}-${SUFFIX}.tar.gz" *
 
       - name: Package (Windows)

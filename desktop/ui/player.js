@@ -268,6 +268,7 @@ const sources = {
 const hiddenSources = new Set(
   (localStorage.hiddenSources || '').split(',').filter((k) => Object.hasOwn(sources, k)),
 )
+if (localStorage.focusMode === '1') body.classList.add('focusmode')
 function updateSources() {
   for (const [id, [, ...items]] of Object.entries(sources)) {
     for (const item of items) $(`nav [data-go="${item}"]`).hidden = hiddenSources.has(id)
@@ -767,9 +768,10 @@ function spotify() {
     'Spotify',
     state.Waiting
       ? 'Waiting for authorization in your browser.'
-      : 'Create a Web API app in the Spotify dashboard, add your Spotify account, and set the redirect URI to http://127.0.0.1:8888/callback. Playback requires Premium.',
+      : 'Create a Web API app in the Spotify dashboard (recommended for dedicated quota), add your Spotify account, and set redirect URI http://127.0.0.1:8888/callback — or try Quick sign-in with the shared open-source ID (may hit rate limits). Playback requires Premium.',
     (state.Client ? primary('reauth', 'Sign in') : '') +
       btn('login', 'Enter client ID') +
+      btn('quickauth', 'Quick sign-in (shared ID)') +
       btn('dashboard', 'Dashboard', 'external-link'),
   )
 }
@@ -857,8 +859,29 @@ function page() {
       ) +
       option(
         a.User ? 'Spotify · ' + a.User : 'Spotify',
-        (a.Client ? btn('reauth', 'Sign in') : '') + btn('login', a.Client ? 'Change client ID' : 'Connect'),
+        (a.Client ? btn('reauth', 'Sign in') : '') +
+          btn('login', a.Client ? 'Change client ID' : 'Connect') +
+          (!a.Client ? btn('quickauth', 'Quick sign-in') : ''),
       ) +
+      `<div class="setting">
+        <div class="settingCopy"><label>Spotify playback backend</label>
+        <small>${
+          a.SpotifyBackend === 'soloist'
+            ? 'Official Spotify Soloist (24-bit lossless FLAC; avoids librespot audio-key errors' +
+              (a.SoloistPipeWire ? '; PipeWire EQ & visualizers active' : '; direct audio output') +
+              '). Setup via musicTUI --soloist-install & --soloist-pair.'
+            : 'Built-in librespot (320 kbps Ogg Vorbis, zero external binaries). Switch to Soloist for lossless FLAC or if Spotify refuses audio keys.'
+        }</small></div>
+        <div class="toolbar">${btn(
+          'spotifyBackend',
+          a.SpotifyBackend === 'soloist' ? 'Soloist (lossless)' : 'librespot (built-in)',
+        )}</div>
+      </div>` +
+      `<div class="setting">
+        <div class="settingCopy"><label>YT Music / SoundCloud browser cookies (opt-in)</label>
+        <small>Off by default (anonymous public streams). Opting in unlocks private playlists, Music Premium tracks, and fewer bot checks, but reads your local browser cookie store (may require closing Chromium or installing python-secretstorage on Linux) and carries YouTube automated-access ToS risk.</small></div>
+        <div class="toolbar">${btn('cookies', a.CookiesFrom ? a.CookiesFrom : 'Off (public only)')}</div>
+      </div>` +
       option(
         'Equalizer',
         btn('presets', a.Bypass ? 'Bypassed' : $('#preset').textContent) +
@@ -886,6 +909,7 @@ function page() {
       'Queue / playlists': 'Q / F2',
       'Plex / Spotify': 'Shift P / Ctrl L',
       'Visualizer / scene only': 'V / F',
+      'Focus mode (collapse sidebar)': 'Shift F',
       'Blend / Vocal focus / Rhythm only / Beats only / Original': 'Shift V',
       'Change scene in visualizer': 'M / Shift M',
       'Mariposa in visualizer': 'B',
@@ -1045,6 +1069,9 @@ function run(cmd, el) {
       return body.classList.toggle('showeq')
     case 'side':
       return body.classList.toggle('wide')
+    case 'focus':
+      localStorage.focusMode = body.classList.toggle('focusmode') ? '1' : ''
+      return
     case 'fullscreen':
       return window.runtime
         .WindowIsFullscreen()
@@ -1139,6 +1166,13 @@ function run(cmd, el) {
       return send('setting', name, 0, { Text: id || '' })
     case 'duplicates':
       return send('setting', name)
+    case 'spotifyBackend':
+      return send('setting', 'spotifyBackend')
+    case 'cookies':
+      return send('setting', 'cookies', 0, { Text: '__cycle__' })
+    case 'quickauth':
+      cancel()
+      return send('login', 'quick')
     case 'cancel':
       return cancel()
     case 'choose':
@@ -1149,9 +1183,9 @@ function run(cmd, el) {
       return showDialog(
         'login',
         'Spotify login',
-        '<p>Register http://127.0.0.1:8888/callback with the Web API in your Spotify app and add your account in User Management.</p>' +
+        '<p>Register http://127.0.0.1:8888/callback with the Web API in your Spotify app and add your account in User Management (recommended), or use Quick sign-in with the shared ID (may hit shared rate limits).</p>' +
           field('first', 'Spotify client ID'),
-        btn('cancel', 'Cancel') + btn('dashboard', 'Dashboard') + primary('auth', 'Sign in'),
+        btn('cancel', 'Cancel') + btn('quickauth', 'Quick sign-in') + btn('dashboard', 'Dashboard') + primary('auth', 'Sign in'),
       )
     case 'auth': {
       const client = fields(dialog)
@@ -1389,6 +1423,11 @@ document.addEventListener('keydown', (e) => {
       send(op, k, +idx)
       return
     }
+  }
+  if (k === 'F' && !body.classList.contains('immersive')) {
+    e.preventDefault()
+    run('focus')
+    return
   }
   if (k === 'Escape') {
     if (body.classList.contains('only')) {

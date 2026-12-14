@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=musicTUI
+GenericName=Terminal Music Player
+Comment=Play Plex, Spotify, Radio, Podcasts, YouTube Music, and SoundCloud in the terminal
+Exec=musicTUI
+Icon=musicTUI
+Terminal=true
+Type=Application
+Categories=AudioVideo;Audio;Music;Player;ConsoleOnly;
+Keywords=music;audio;player;terminal;tui;spotify;plex;radio;podcast;youtube;soundcloud;equalizer;visualizer;
+StartupNotify=false

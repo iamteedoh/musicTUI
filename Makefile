@@ -31,16 +31,27 @@ test-go: check-go
 test-bridge:
 	cd bridge && cargo test
 
-# ── Install to ~/.local/bin ──────────────────────────────
+# ── Install to ~/.local/bin (+ Linux desktop launcher) ───
 install: build
 	@mkdir -p $(HOME)/.local/bin
 	install -m755 $(DIST)/$(APP_NAME) $(HOME)/.local/bin/$(APP_NAME)
-	@echo "Installed to ~/.local/bin/$(APP_NAME)"
+	@if [ "$$(uname -s)" = "Linux" ]; then \
+		install -Dm644 desktop/musicTUI.desktop $(HOME)/.local/share/applications/musicTUI.desktop; \
+		install -Dm644 desktop/musicTUI.svg $(HOME)/.local/share/icons/hicolor/scalable/apps/musicTUI.svg; \
+		if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database $(HOME)/.local/share/applications >/dev/null 2>&1 || true; fi; \
+		if command -v gtk-update-icon-cache >/dev/null 2>&1; then gtk-update-icon-cache -f -t $(HOME)/.local/share/icons/hicolor >/dev/null 2>&1 || true; fi; \
+		echo "Installed musicTUI to ~/.local/bin/$(APP_NAME) (launcher entry and icon refreshed)"; \
+	else \
+		echo "Installed to ~/.local/bin/$(APP_NAME)"; \
+	fi
 	@case ":$$PATH:" in *":$(HOME)/.local/bin:"*) ;; *) echo "Note: add ~/.local/bin to your PATH to run $(APP_NAME) directly.";; esac
 
 uninstall:
 	rm -f $(HOME)/.local/bin/$(APP_NAME)
-	@echo "Removed ~/.local/bin/$(APP_NAME)"
+	rm -f $(HOME)/.local/share/applications/musicTUI.desktop $(HOME)/.local/share/icons/hicolor/scalable/apps/musicTUI.svg
+	@if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database $(HOME)/.local/share/applications >/dev/null 2>&1 || true; fi
+	@if command -v gtk-update-icon-cache >/dev/null 2>&1; then gtk-update-icon-cache -f -t $(HOME)/.local/share/icons/hicolor >/dev/null 2>&1 || true; fi
+	@echo "Removed $(APP_NAME) binary, launcher entry, and icon"
 
 clean: check-go
 	go run ./tools/build clean

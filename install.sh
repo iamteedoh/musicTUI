@@ -196,7 +196,9 @@ do_uninstall() {
     "${BIN_DIR}/musicGUI" \
     "${BIN_DIR}/musicTUI" \
     "${APP_DIR}/musicGUI.desktop" \
-    "${ICON_DIR}/musicGUI.svg"; do
+    "${ICON_DIR}/musicGUI.svg" \
+    "${APP_DIR}/musicTUI.desktop" \
+    "${ICON_DIR}/musicTUI.svg"; do
     if [[ -e "$path" || -L "$path" ]]; then
       rm -f "$path"
       ok "Removed $path"
@@ -547,9 +549,38 @@ install_gui_files() {
 
 install_tui_files() {
   local bin_src="$1"
+  local desktop_src="${2:-}"
+  local icon_src="${3:-}"
   mkdir -p "$BIN_DIR"
   install -m755 "$bin_src" "${BIN_DIR}/musicTUI"
   ok "Installed musicTUI to ${BIN_DIR}/musicTUI"
+
+  if [[ "$OS" == "linux" ]]; then
+    mkdir -p "$APP_DIR" "$ICON_DIR"
+    if [[ -n "$desktop_src" && -f "$desktop_src" ]]; then
+      install -m644 "$desktop_src" "${APP_DIR}/musicTUI.desktop"
+    else
+      cat > "${APP_DIR}/musicTUI.desktop" <<'EOF'
+[Desktop Entry]
+Name=musicTUI
+GenericName=Terminal Music Player
+Comment=Play Plex, Spotify, Radio, Podcasts, YouTube Music, and SoundCloud in the terminal
+Exec=musicTUI
+Icon=musicTUI
+Terminal=true
+Type=Application
+Categories=AudioVideo;Audio;Music;Player;ConsoleOnly;
+Keywords=music;audio;player;terminal;tui;spotify;plex;radio;podcast;youtube;soundcloud;equalizer;visualizer;
+StartupNotify=false
+EOF
+      chmod 644 "${APP_DIR}/musicTUI.desktop"
+    fi
+    if [[ -n "$icon_src" && -f "$icon_src" ]]; then
+      install -m644 "$icon_src" "${ICON_DIR}/musicTUI.svg"
+    fi
+    refresh_desktop_caches
+    ok "Installed launcher entry to ${APP_DIR}/musicTUI.desktop"
+  fi
 }
 
 install_from_source() {
@@ -570,7 +601,7 @@ install_from_source() {
     if want_tui; then
       info "Building musicTUI (Rust audio bridge + Go terminal app)"
       go run ./tools/build
-      install_tui_files "dist/musicTUI"
+      install_tui_files "dist/musicTUI" "desktop/musicTUI.desktop" "desktop/musicTUI.svg"
     fi
   )
 }
@@ -644,7 +675,7 @@ install_prebuilt() {
     download_file "$tui_url" "${tmpdir}/${tui_tar}" || die "Failed to download ${tui_url}"
     mkdir -p "${tmpdir}/tui"
     tar xzf "${tmpdir}/${tui_tar}" -C "${tmpdir}/tui"
-    install_tui_files "${tmpdir}/tui/musicTUI"
+    install_tui_files "${tmpdir}/tui/musicTUI" "${tmpdir}/tui/musicTUI.desktop" "${tmpdir}/tui/musicTUI.svg"
   fi
 }
 
@@ -736,7 +767,11 @@ verify_install() {
     printf '  Launch musicGUI from your app menu or run: musicGUI\n'
   fi
   if want_tui; then
-    printf '  Launch musicTUI from your terminal:        musicTUI\n'
+    if [[ "$OS" == "linux" ]]; then
+      printf '  Launch musicTUI from your app menu or run: musicTUI\n'
+    else
+      printf '  Launch musicTUI from your terminal:        musicTUI\n'
+    fi
   fi
 }
 
