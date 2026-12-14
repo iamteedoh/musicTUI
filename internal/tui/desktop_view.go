@@ -225,6 +225,18 @@ func desktopThemes() []desktopPalette {
 	return choices
 }
 
+var (
+	soloistPipeWireOnce sync.Once
+	soloistPipeWireOK   bool
+)
+
+func cachedSoloistPipeWire() bool {
+	soloistPipeWireOnce.Do(func() {
+		soloistPipeWireOK = sp.CanPipeWireCapture()
+	})
+	return soloistPipeWireOK
+}
+
 func (d *Desktop) snapshot() data {
 	a := d.a
 	b := a.plex
@@ -245,7 +257,7 @@ func (d *Desktop) snapshot() data {
 		"Plex": b.client != nil, "Library": b.profile.Library.Title, "PlexCount": len(b.all), "PlexStage": b.stage,
 		"Busy": b.cancel != nil, "Pin": b.pin.Code, "PlexError": b.err, "Password": b.password, "Filter": b.query,
 		"Spotify": a.client != nil, "User": a.home.Username, "Client": a.auth != nil, "Waiting": a.home.AuthURL != "",
-		"SpotifyBackend": spotifyBackend, "SoloistPipeWire": sp.CanPipeWireCapture(),
+		"SpotifyBackend": spotifyBackend, "SoloistPipeWire": cachedSoloistPipeWire(),
 		"CookiesFrom": config.NormalizeCookiesBrowser(a.config.YTDLPCookiesFrom), "CookieChoices": config.CookiesBrowserChoices,
 		"EQ": a.config.Equalizer, "Bypass": a.config.Bypass, "Presets": config.Presets, "Theme": a.config.Theme, "Check": a.config.CheckDuplicates,
 		"Offset": a.config.LyricOffset, "LineOffset": a.config.LyricLines, "Delay": a.lyricPosition() - a.playback.Position.Milliseconds(),

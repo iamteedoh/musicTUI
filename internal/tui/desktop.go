@@ -101,9 +101,6 @@ func (d *Desktop) Start(emit func(string, any)) {
 		d.outputWatchers.Wait()
 		a := d.a
 		a.Close()
-		if a.mprisServer != nil {
-			a.mprisServer.Close()
-		}
 		if a.plex.cancel != nil {
 			a.plex.cancel()
 		}

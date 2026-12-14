@@ -40,6 +40,19 @@ func CanPipeWireCapture() bool {
 			return false
 		}
 	}
+	// Fast-path headless hosts/CI: if neither PULSE_SERVER nor a local runtime
+	// socket exists, skip spawning pactl (which can otherwise try to autospawn).
+	if strings.TrimSpace(os.Getenv("PULSE_SERVER")) == "" {
+		xdg := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR"))
+		if xdg == "" {
+			return false
+		}
+		_, hasPulse := os.Stat(xdg + "/pulse/native")
+		_, hasPW := os.Stat(xdg + "/pipewire-0")
+		if hasPulse != nil && hasPW != nil {
+			return false
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "pactl", "info")
