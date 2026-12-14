@@ -768,7 +768,7 @@ function spotify() {
     'Spotify',
     state.Waiting
       ? 'Waiting for authorization in your browser.'
-      : 'Create a Web API app in the Spotify dashboard (recommended for dedicated quota), add your Spotify account, and set redirect URI http://127.0.0.1:8888/callback — or try Quick sign-in with the shared open-source ID (may hit rate limits). Playback requires Premium.',
+      : 'Create a Web API app in the Spotify dashboard (recommended for dedicated quota), add your Spotify account, and set redirect URI http://127.0.0.1:8888/callback, or try Quick sign-in with the shared open-source ID (may hit rate limits). Playback requires Premium.',
     (state.Client ? primary('reauth', 'Sign in') : '') +
       btn('login', 'Enter client ID') +
       btn('quickauth', 'Quick sign-in (shared ID)') +

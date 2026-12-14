@@ -127,7 +127,7 @@ func (a App) titleBar() string {
 
 	// Wide mode (>= 112 cols) uses a calm, pared-back header: brand, quiet
 	// inline search trigger, connection dot, theme label, and plain F/T/E/W
-	// indicators (bold accent when active, muted when off — no pill clutter).
+	// indicators (bold accent when active, muted when off, with no pill clutter).
 	if a.width >= 112 {
 		key := fmt.Sprintf("wide/%s/%d/%t/%s/%s/%t/%t/%t/%t/%v", th.Name, a.width, online, connLabel, themeLabel, !a.config.HideSidebar, a.config.TelemetryEnabled(), a.config.ShowEQ, !a.config.HideSidePanel, a.view)
 		return a.cache.title.get(key, func() string {

@@ -1433,7 +1433,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return a, a.tryCachedAuthCmd()
 			}
 			if strings.Contains(strings.ToLower(errMsg), "aes key") || strings.Contains(strings.ToLower(errMsg), "audio key") {
-				a.status = "Spotify refused audio key under librespot — switch to Soloist backend in Settings or run musicTUI --soloist-install"
+				a.status = "Spotify refused audio key under librespot. Switch to Soloist backend in Settings or run musicTUI --soloist-install"
 				return a, nil
 			}
 			a.status = "Playback error: " + errMsg + "  (see " + audio.LogPath() + ")"
