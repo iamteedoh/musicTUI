@@ -141,20 +141,22 @@ type App struct {
 	// musicGUI-parity features (shared studio catalog, native streaming,
 	// audio telemetry, 10-band graphic EQ, live theme picker, DJ Automix,
 	// right-panel tab state, and mute memory).
-	studio           *tuiStudio
-	telemetry        *components.Telemetry
-	eq               components.Equalizer
-	eqFocused        bool
-	themePicker      components.ThemePicker
-	mix              *tuiMix
-	rightTab         int // 0=Queue, 1=Lyrics
-	lastVolume       int
-	marqueeTick      int
-	marqueeTitle     string
-	soloist          *sp.SoloistController
-	soloistPCM       *audio.Engine
-	soloistActive    bool
-	soloistListening bool
+	studio              *tuiStudio
+	telemetry           *components.Telemetry
+	eq                  components.Equalizer
+	eqFocused           bool
+	themePicker         components.ThemePicker
+	mix                 *tuiMix
+	rightTab            int // 0=Queue, 1=Lyrics
+	lastVolume          int
+	marqueeTick         int
+	marqueeTitle        string
+	soloist             *sp.SoloistController
+	soloistPCM          *audio.Engine
+	soloistActive       bool
+	soloistListening    bool
+	soloistPCMListening bool
+	soloistGen          uint64
 }
 
 func NewApp(cfg config.Config, bridgePath string, version string) App {
@@ -493,7 +495,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.soloistListening = true
 			nextListen = listenSoloistCmd(a.soloist)
 		}
-		if !a.soloistActive {
+		if !a.soloistActive || (msg.Gen != 0 && msg.Gen != a.soloistGen) {
 			return a, nextListen
 		}
 		m, cmd := a.Update(AudioEventMsg{Event: msg.Event})
@@ -504,6 +506,30 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		return m, nextListen
+	case soloistPCMEventMsg:
+		a.soloistPCMListening = false
+		if msg.Engine == nil || msg.Engine != a.soloistPCM {
+			return a, nil
+		}
+		// Never advance the Spotify queue on PCM completion; only handle
+		// asynchronous PCM audio output failures so playback never goes silent.
+		switch msg.Event.Kind {
+		case "error", "stopped":
+			wasPlaying := a.soloistActive
+			a.closeSoloist()
+			if wasPlaying {
+				a.playback.IsPlaying = false
+				if msg.Event.Error != "" {
+					a.status = "Soloist audio output error: " + msg.Event.Error
+				} else {
+					a.status = "Soloist audio bridge stopped unexpectedly"
+				}
+			}
+			return a, nil
+		default:
+			a.soloistPCMListening = true
+			return a, listenSoloistPCMCmd(a.soloistPCM)
+		}
 	case tuiStreamEventMsg:
 		cmd := a.handleStreamEvent(msg)
 		watchCmd := a.syncOutputWatchTUI()
@@ -1058,7 +1084,6 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			a.search.SetResults(msg.Results)
 			a.search.Total = msg.Total
-			a.search.Offset = uint32(a.search.TotalItems())
 		}
 		a.focus = model.FocusContent
 		return a, nil
@@ -1397,7 +1422,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.playback.IsPlaying = false
 			// Advance synchronously so a queued key cannot clear a new track
 			// and then have an old play instruction bring it back.
-			if next := a.stepQueue(a.queue.Next); next != nil && a.engine != nil {
+			if next := a.stepQueue(a.queue.Next); next != nil && (a.engine != nil || a.useSoloist()) {
 				return a.playAt(a.queue.Index)
 			}
 		case "stopped":

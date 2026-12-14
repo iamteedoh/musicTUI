@@ -19,4 +19,5 @@ type SoloistCapture struct {
 
 func CanPipeWireCapture() bool                      { return false }
 func StartSoloistCapture() (*SoloistCapture, error) { return nil, nil }
+func (c *SoloistCapture) Done() <-chan struct{}     { return nil }
 func (c *SoloistCapture) Close()                    {}

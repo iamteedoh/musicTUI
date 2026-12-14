@@ -69,8 +69,17 @@ type SoloistCapture struct {
 
 	moduleID  string
 	cmd       *exec.Cmd
-	writeEnd  *os.File
+	done      chan struct{}
+	waitErr   error
 	closeOnce sync.Once
+}
+
+// Done is closed when the PipeWire capture subprocess exits.
+func (c *SoloistCapture) Done() <-chan struct{} {
+	if c == nil {
+		return nil
+	}
+	return c.done
 }
 
 // StartSoloistCapture creates a private null sink and starts capturing raw PCM.
@@ -121,12 +130,28 @@ func StartSoloistCapture() (*SoloistCapture, error) {
 	// Child owns write end now; close parent copy so EOF propagates cleanly on exit.
 	_ = wPipe.Close()
 
-	return &SoloistCapture{
+	done := make(chan struct{})
+	capHandle := &SoloistCapture{
 		SinkName:  sinkName,
 		PCMReader: rPipe,
 		moduleID:  moduleID,
 		cmd:       capCmd,
-	}, nil
+		done:      done,
+	}
+	go func() {
+		capHandle.waitErr = capCmd.Wait()
+		close(done)
+	}()
+
+	// Verify capture did not exit immediately (e.g. failed to open monitor sink).
+	select {
+	case <-done:
+		capHandle.Close()
+		return nil, fmt.Errorf("PipeWire capture exited immediately: %v", capHandle.waitErr)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	return capHandle, nil
 }
 
 func buildSoloistCaptureCmd(sinkName string) (*exec.Cmd, error) {
@@ -163,7 +188,9 @@ func (c *SoloistCapture) Close() {
 	c.closeOnce.Do(func() {
 		if c.cmd != nil && c.cmd.Process != nil {
 			_ = c.cmd.Process.Kill()
-			_ = c.cmd.Wait()
+		}
+		if c.done != nil {
+			<-c.done
 		}
 		if c.PCMReader != nil {
 			_ = c.PCMReader.Close()

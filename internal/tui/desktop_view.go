@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/iamteedoh/musicTUI/internal/config"
 	"github.com/iamteedoh/musicTUI/internal/model"
@@ -227,14 +228,18 @@ func desktopThemes() []desktopPalette {
 
 var (
 	soloistPipeWireOnce sync.Once
-	soloistPipeWireOK   bool
+	soloistPipeWireOK   atomic.Bool
 )
 
+// cachedSoloistPipeWire returns the cached PipeWire capability without ever
+// blocking snapshot(). The probe runs once asynchronously in the background.
 func cachedSoloistPipeWire() bool {
 	soloistPipeWireOnce.Do(func() {
-		soloistPipeWireOK = sp.CanPipeWireCapture()
+		go func() {
+			soloistPipeWireOK.Store(sp.CanPipeWireCapture())
+		}()
 	})
-	return soloistPipeWireOK
+	return soloistPipeWireOK.Load()
 }
 
 func (d *Desktop) snapshot() data {

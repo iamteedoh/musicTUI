@@ -2,7 +2,7 @@
 // ## Author: iamteedoh
 // ## Name of Program: Spotify Soloist controller
 // ## Date Created: 2026-12-14
-// ## Description: Supervise the official Spotify Soloist daemon, control playback over local WebSocket, and emit audio.Event updates.
+// ## Description: Supervise the official Spotify Soloist daemon, control playback over local WebSocket, and emit generation-tagged audio events.
 
 package spotify
 
@@ -57,18 +57,29 @@ type soloistEvent struct {
 	Message  string           `json:"message"`
 }
 
+// SoloistEvent pairs an audio.Event with the monotonic play-request generation
+// that produced it so stale delayed events from a previous track can never
+// disturb or skip the newly playing track.
+type SoloistEvent struct {
+	Gen   uint64
+	Event audio.Event
+}
+
 // SoloistController manages a single Soloist daemon + optional PipeWire capture
-// + local WebSocket control loop, emitting musicTUI audio.Event updates.
+// + local WebSocket control loop, emitting generation-tagged SoloistEvent updates.
 type SoloistController struct {
-	opts    SoloistOptions
-	events  chan audio.Event
-	mu      sync.Mutex
-	cmd     *exec.Cmd
-	ws      *websocket.Conn
-	wsMu    sync.Mutex
-	capture *SoloistCapture
-	done    chan struct{}
-	closed  bool
+	opts     SoloistOptions
+	events   chan SoloistEvent
+	mu       sync.Mutex
+	cmd      *exec.Cmd
+	ws       *websocket.Conn
+	wsMu     sync.Mutex
+	capture  *SoloistCapture
+	dirLock  *soloistDirLock
+	done     chan struct{}
+	closed   bool
+	playGen  uint64
+	notifyCh chan struct{}
 
 	// Active track tracking
 	loggedIn   bool
@@ -86,23 +97,22 @@ type SoloistController struct {
 	busyDir    bool
 	unpaired   bool
 	exitCode   int
-	notifyCh   chan struct{}
 }
 
-// NewSoloistController prepares a lazy Soloist controller. Call Start() or PlayTrackAt().
+// NewSoloistController prepares a lazy Soloist controller.
 func NewSoloistController(opts SoloistOptions) *SoloistController {
 	return &SoloistController{
 		opts:     opts,
-		events:   make(chan audio.Event, 64),
+		events:   make(chan SoloistEvent, 64),
 		notifyCh: make(chan struct{}),
 	}
 }
 
-func (s *SoloistController) Events() <-chan audio.Event { return s.events }
+func (s *SoloistController) Events() <-chan SoloistEvent { return s.events }
 
-func (s *SoloistController) emit(ev audio.Event) {
+func (s *SoloistController) emit(gen uint64, ev audio.Event) {
 	select {
-	case s.events <- ev:
+	case s.events <- SoloistEvent{Gen: gen, Event: ev}:
 	default:
 	}
 }
@@ -155,16 +165,25 @@ func (s *SoloistController) EnsureStarted(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return err
-	}
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return err
 	}
+
+	// Acquire exclusive ownership before modifying ws.addr/ws.port or prefs.
+	dirLock, err := acquireSoloistLock(dataDir)
+	if err != nil {
+		return err
+	}
+	releaseLockOnErr := true
+	defer func() {
+		if releaseLockOnErr {
+			dirLock.Release()
+		}
+	}()
+
 	if err := WriteSoloistAudioPrefs(dataDir, s.opts.Quality); err != nil {
 		return err
 	}
-
 	_ = os.Remove(filepath.Join(dataDir, "ws.addr"))
 	_ = os.Remove(filepath.Join(dataDir, "ws.port"))
 
@@ -213,6 +232,7 @@ func (s *SoloistController) EnsureStarted(ctx context.Context) error {
 	s.mu.Lock()
 	s.cmd = cmd
 	s.capture = capHandle
+	s.dirLock = dirLock
 	s.done = done
 	s.closed = false
 	s.loggedIn = false
@@ -221,6 +241,7 @@ func (s *SoloistController) EnsureStarted(ctx context.Context) error {
 	s.unpaired = false
 	s.exitCode = 0
 	s.mu.Unlock()
+	releaseLockOnErr = false
 
 	go s.scanStderr(stderr)
 	go s.waitProcess(cmd, done)
@@ -241,7 +262,10 @@ func (s *SoloistController) EnsureStarted(ctx context.Context) error {
 	s.ws = conn
 	s.mu.Unlock()
 
-	go s.readLoop(conn)
+	go s.readLoop(conn, cmd)
+	if capHandle != nil && capHandle.Done() != nil {
+		go s.watchCapture(capHandle, conn, cmd)
+	}
 
 	if err := s.waitLoggedIn(ctx, dataDir, done); err != nil {
 		s.Close()
@@ -280,12 +304,17 @@ func PairSoloist(ctx context.Context, opts SoloistOptions, onReady func(deviceNa
 			return err
 		}
 	}
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return err
-	}
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return err
 	}
+
+	// Acquire exclusive ownership before touching shared ws.addr/ws.port files.
+	dirLock, err := acquireSoloistLock(dataDir)
+	if err != nil {
+		return err
+	}
+	defer dirLock.Release()
+
 	_ = os.Remove(filepath.Join(dataDir, "ws.addr"))
 	_ = os.Remove(filepath.Join(dataDir, "ws.port"))
 
@@ -309,21 +338,22 @@ func PairSoloist(ctx context.Context, opts SoloistOptions, onReady func(deviceNa
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	defer func() {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-		}
-	}()
-	go io.Copy(io.Discard, stderr)
-
-	s := NewSoloistController(opts)
 	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, stderr)
+	}()
 	go func() {
 		_ = cmd.Wait()
 		close(done)
 	}()
+	defer func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		<-done
+	}()
 
+	s := NewSoloistController(opts)
 	wsURL, err := s.waitWSEndpoint(ctx, dataDir, done)
 	if err != nil {
 		return err
@@ -334,19 +364,26 @@ func PairSoloist(ctx context.Context, opts SoloistOptions, onReady func(deviceNa
 	}
 	defer conn.Close()
 
+	// Unblock ReadMessage cleanly on context cancellation without ever using
+	// short read deadlines (Gorilla WebSocket marks timed-out reads fatal).
+	stopWatch := make(chan struct{})
+	defer close(stopWatch)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-stopWatch:
+		}
+	}()
+
 	if onReady != nil {
 		onReady(device)
 	}
 	for {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 		_, data, err := conn.ReadMessage()
 		if err != nil {
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
-				continue
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
 			return err
 		}
@@ -357,15 +394,19 @@ func PairSoloist(ctx context.Context, opts SoloistOptions, onReady func(deviceNa
 	}
 }
 
-func (s *SoloistController) PlayTrackAt(ctx context.Context, trackID string, startMs uint32, durationMs int64) error {
+// PlayTrackAt starts a track on Soloist and returns the play-request generation
+// attached to all subsequent events for this playback request.
+func (s *SoloistController) PlayTrackAt(ctx context.Context, trackID string, startMs uint32, durationMs int64) (uint64, error) {
 	if err := s.EnsureStarted(ctx); err != nil {
-		return err
+		return 0, err
 	}
 	uri := trackID
 	if !strings.HasPrefix(uri, "spotify:") {
 		uri = "spotify:track:" + trackID
 	}
 	s.mu.Lock()
+	s.playGen++
+	gen := s.playGen
 	s.activeURI = uri
 	s.playingURI = ""
 	s.started = false
@@ -378,14 +419,14 @@ func (s *SoloistController) PlayTrackAt(ctx context.Context, trackID string, sta
 	s.posSpeed = 0
 	s.mu.Unlock()
 
-	s.emit(audio.Event{Kind: "loading", TrackID: trackID})
+	s.emit(gen, audio.Event{Kind: "loading", TrackID: trackID})
 	if err := s.sendCommand(map[string]any{"command": "play", "uri": uri}); err != nil {
-		return err
+		return gen, err
 	}
 	if startMs > 0 {
 		_ = s.sendCommand(map[string]any{"command": "seek", "position_ms": int64(startMs)})
 	}
-	return nil
+	return gen, nil
 }
 
 func (s *SoloistController) Pause() error {
@@ -445,10 +486,56 @@ func (s *SoloistController) sendCommand(payload map[string]any) error {
 	return conn.WriteMessage(websocket.TextMessage, data)
 }
 
-func (s *SoloistController) readLoop(conn *websocket.Conn) {
+func (s *SoloistController) invalidateSession(conn *websocket.Conn, cmd *exec.Cmd, errMsg string) {
+	s.mu.Lock()
+	matches := (conn != nil && s.ws == conn) || (cmd != nil && s.cmd == cmd)
+	if !matches {
+		s.mu.Unlock()
+		return
+	}
+	wasActive := s.activeURI != "" && !s.finished && !s.closed
+	gen := s.playGen
+	curWS := s.ws
+	curCmd := s.cmd
+	curCap := s.capture
+	curLock := s.dirLock
+	s.ws = nil
+	s.cmd = nil
+	s.capture = nil
+	s.dirLock = nil
+	s.activeURI = ""
+	s.started = false
+	s.posSpeed = 0
+	s.mu.Unlock()
+
+	if curWS != nil {
+		_ = curWS.Close()
+	}
+	if curCmd != nil && curCmd.Process != nil {
+		_ = curCmd.Process.Kill()
+	}
+	curCap.Close()
+	curLock.Release()
+
+	if wasActive {
+		if errMsg != "" {
+			s.emit(gen, audio.Event{Kind: "error", Error: errMsg})
+		} else {
+			s.emit(gen, audio.Event{Kind: "stopped"})
+		}
+	}
+}
+
+func (s *SoloistController) watchCapture(capHandle *SoloistCapture, conn *websocket.Conn, cmd *exec.Cmd) {
+	<-capHandle.Done()
+	s.invalidateSession(conn, cmd, "Soloist PipeWire capture stopped unexpectedly")
+}
+
+func (s *SoloistController) readLoop(conn *websocket.Conn, cmd *exec.Cmd) {
 	for {
 		_, data, err := conn.ReadMessage()
 		if err != nil {
+			s.invalidateSession(conn, cmd, "")
 			return
 		}
 		var ev soloistEvent
@@ -462,8 +549,10 @@ func (s *SoloistController) readLoop(conn *websocket.Conn) {
 func (s *SoloistController) handleEvent(ev soloistEvent) {
 	now := time.Now()
 	var stopAutoplay bool
+	var gen uint64
 
 	s.mu.Lock()
+	gen = s.playGen
 	switch ev.Type {
 	case "auth_state":
 		s.authSeen = true
@@ -482,6 +571,13 @@ func (s *SoloistController) handleEvent(ev soloistEvent) {
 				s.durationMs = ev.Item.Decorations.Playback.DurationMs
 			}
 		}
+		// Handle Spotify Autoplay moving to a foreign track BEFORE status returns.
+		if stopAutoplay {
+			s.mu.Unlock()
+			_ = s.sendCommand(map[string]any{"command": "pause"})
+			s.emit(gen, audio.Event{Kind: "end_of_track"})
+			return
+		}
 		if ev.Position != nil {
 			s.posAnchor = max(int64(0), ev.Position.PositionMs)
 			s.posAt = now
@@ -496,7 +592,7 @@ func (s *SoloistController) handleEvent(ev soloistEvent) {
 			s.posSpeed = 1.0
 			pos := s.posAnchor
 			s.mu.Unlock()
-			s.emit(audio.Event{Kind: "playing", PositionMs: pos})
+			s.emit(gen, audio.Event{Kind: "playing", PositionMs: pos})
 			return
 		case "paused":
 			pos := s.posAnchor
@@ -508,16 +604,16 @@ func (s *SoloistController) handleEvent(ev soloistEvent) {
 			s.posSpeed = 0
 			s.mu.Unlock()
 			if ended {
-				s.emit(audio.Event{Kind: "end_of_track", PositionMs: pos})
+				s.emit(gen, audio.Event{Kind: "end_of_track", PositionMs: pos})
 			} else {
-				s.emit(audio.Event{Kind: "paused", PositionMs: pos})
+				s.emit(gen, audio.Event{Kind: "paused", PositionMs: pos})
 			}
 			return
 		case "idle":
 			if s.started && !s.userPaused && !s.finished {
 				s.finished = true
 				s.mu.Unlock()
-				s.emit(audio.Event{Kind: "end_of_track"})
+				s.emit(gen, audio.Event{Kind: "end_of_track"})
 				return
 			}
 		}
@@ -531,7 +627,7 @@ func (s *SoloistController) handleEvent(ev soloistEvent) {
 			}
 			pos := s.posAnchor
 			s.mu.Unlock()
-			s.emit(audio.Event{Kind: "position", PositionMs: pos})
+			s.emit(gen, audio.Event{Kind: "position", PositionMs: pos})
 			return
 		}
 	case "track_changed":
@@ -544,7 +640,7 @@ func (s *SoloistController) handleEvent(ev soloistEvent) {
 		if ev.Message != "" {
 			msg := ev.Message
 			s.mu.Unlock()
-			s.emit(audio.Event{Kind: "error", Error: "Soloist: " + msg})
+			s.emit(gen, audio.Event{Kind: "error", Error: "Soloist: " + msg})
 			return
 		}
 	}
@@ -552,7 +648,7 @@ func (s *SoloistController) handleEvent(ev soloistEvent) {
 
 	if stopAutoplay {
 		_ = s.sendCommand(map[string]any{"command": "pause"})
-		s.emit(audio.Event{Kind: "end_of_track"})
+		s.emit(gen, audio.Event{Kind: "end_of_track"})
 	}
 }
 
@@ -584,9 +680,11 @@ func (s *SoloistController) waitProcess(cmd *exec.Cmd, done chan struct{}) {
 	s.exitCode = code
 	s.mu.Unlock()
 	close(done)
+	errMsg := ""
 	if code == SoloistExitExpired {
-		s.emit(audio.Event{Kind: "error", Error: ErrSoloistExpired.Error()})
+		errMsg = ErrSoloistExpired.Error()
 	}
+	s.invalidateSession(nil, cmd, errMsg)
 }
 
 func (s *SoloistController) startupErr() error {
@@ -660,7 +758,7 @@ func (s *SoloistController) waitLoggedIn(ctx context.Context, dataDir string, do
 	}
 }
 
-// Close shuts down the WebSocket, Soloist daemon, and PipeWire capture sink.
+// Close shuts down the WebSocket, Soloist daemon, PipeWire capture sink, and data-dir lock.
 func (s *SoloistController) Close() {
 	if s == nil {
 		return
@@ -673,6 +771,8 @@ func (s *SoloistController) Close() {
 	s.cmd = nil
 	capHandle := s.capture
 	s.capture = nil
+	dirLock := s.dirLock
+	s.dirLock = nil
 	s.mu.Unlock()
 
 	if conn != nil {
@@ -682,4 +782,5 @@ func (s *SoloistController) Close() {
 		_ = cmd.Process.Kill()
 	}
 	capHandle.Close()
+	dirLock.Release()
 }

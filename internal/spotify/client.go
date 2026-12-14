@@ -489,14 +489,17 @@ func (c *Client) Search(ctx context.Context, query string, offset ...int) (model
 
 	// Fetch a second 10-item page to deliver up to 20 tracks/albums while
 	// honoring the 10-per-request Dev Mode ceiling. Degrade gracefully on error.
+	pagesFetched := 1
 	var sr2 *spotifylib.SearchResult
 	hasMoreTracks := sr.Tracks != nil && len(sr.Tracks.Tracks) == maxSearchLimit && int(sr.Tracks.Total) > off+maxSearchLimit
 	hasMoreAlbums := sr.Albums != nil && len(sr.Albums.Albums) == maxSearchLimit && int(sr.Albums.Total) > off+maxSearchLimit
 	if hasMoreTracks || hasMoreAlbums {
 		if next, err2 := c.sp.Search(ctx, query, types, spotifylib.Limit(maxSearchLimit), spotifylib.Offset(off+maxSearchLimit)); err2 == nil {
 			sr2 = next
+			pagesFetched = 2
 		}
 	}
+	results.NextOffset = off + pagesFetched*maxSearchLimit
 
 	queryLower := strings.ToLower(strings.TrimSpace(query))
 	queryWords := strings.Fields(queryLower)
@@ -549,29 +552,40 @@ func (c *Client) Search(ctx context.Context, query string, offset ...int) (model
 		})
 	}
 
-	if sr.Artists != nil {
-		// Separate exact matches from partial matches
+	if sr.Artists != nil || (sr2 != nil && sr2.Artists != nil) {
+		// Separate exact matches from partial matches across all fetched pages.
 		var exact, partial []model.Artist
-		for _, a := range sr.Artists.Artists {
-			nameLower := strings.ToLower(a.Name)
-			mapped := mapFullArtist(a)
-
-			if nameLower == queryLower {
-				exact = append(exact, mapped)
-				continue
+		seenArtists := map[string]bool{}
+		processArtists := func(page *spotifylib.FullArtistPage) {
+			if page == nil {
+				return
 			}
-
-			// Check if name contains at least one query word
-			match := false
-			for _, word := range queryWords {
-				if strings.Contains(nameLower, word) {
-					match = true
-					break
+			for _, a := range page.Artists {
+				mapped := mapFullArtist(a)
+				if seenArtists[mapped.ID] {
+					continue
+				}
+				seenArtists[mapped.ID] = true
+				nameLower := strings.ToLower(a.Name)
+				if nameLower == queryLower {
+					exact = append(exact, mapped)
+					continue
+				}
+				match := false
+				for _, word := range queryWords {
+					if strings.Contains(nameLower, word) {
+						match = true
+						break
+					}
+				}
+				if match {
+					partial = append(partial, mapped)
 				}
 			}
-			if match {
-				partial = append(partial, mapped)
-			}
+		}
+		processArtists(sr.Artists)
+		if sr2 != nil {
+			processArtists(sr2.Artists)
 		}
 
 		// If exact match exists, only show that. Otherwise show partial matches.

@@ -1,6 +1,7 @@
 package spotify
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -69,5 +70,49 @@ func TestSoloistDownloadArchivePlatforms(t *testing.T) {
 		if ok != tc.ok || arc != tc.wantArchive {
 			t.Errorf("SoloistDownloadArchive(%s, %s) = (%q, %v), want (%q, %v)", tc.goos, tc.goarch, arc, ok, tc.wantArchive, tc.ok)
 		}
+	}
+}
+
+func TestSoloistDirLockExclusive(t *testing.T) {
+	dir := t.TempDir()
+	lock1, err := acquireSoloistLock(dir)
+	if err != nil {
+		t.Fatalf("first lock failed: %v", err)
+	}
+	if _, err := acquireSoloistLock(dir); !errors.Is(err, ErrSoloistBusy) {
+		lock1.Release()
+		t.Fatalf("second lock error = %v, want ErrSoloistBusy", err)
+	}
+	lock1.Release()
+
+	lock2, err := acquireSoloistLock(dir)
+	if err != nil {
+		t.Fatalf("lock after release failed: %v", err)
+	}
+	lock2.Release()
+}
+
+func TestSoloistHandleEventForeignTrackEmitsEndOfTrack(t *testing.T) {
+	ctrl := NewSoloistController(SoloistOptions{NoCapture: true})
+	ctrl.mu.Lock()
+	ctrl.playGen = 7
+	ctrl.activeURI = "spotify:track:orig"
+	ctrl.playingURI = "spotify:track:orig"
+	ctrl.started = true
+	ctrl.mu.Unlock()
+
+	ctrl.handleEvent(soloistEvent{
+		Type:   "playback_changed",
+		Status: "playing",
+		Item:   &soloistEntity{URI: "spotify:track:autoplay"},
+	})
+
+	select {
+	case ev := <-ctrl.Events():
+		if ev.Gen != 7 || ev.Event.Kind != "end_of_track" {
+			t.Fatalf("got event %+v, want Gen=7 Kind=end_of_track", ev)
+		}
+	default:
+		t.Fatal("expected end_of_track event when Spotify Autoplay switches to a foreign track")
 	}
 }

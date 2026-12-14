@@ -93,4 +93,5 @@ type SearchResults struct {
 	Artists     []Artist
 	Playlists   []Playlist
 	PrimaryType string // "artist", "album", or "track" (default: "track")
+	NextOffset  int    // upstream Spotify per-type cursor for the next page fetch
 }

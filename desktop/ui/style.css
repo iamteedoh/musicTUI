@@ -152,7 +152,7 @@ small,
   margin: auto;
 }
 body.focusmode #shell {
-  grid-template-columns: 0 minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
 }
 body.focusmode nav {
   display: none;
