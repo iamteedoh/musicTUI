@@ -367,6 +367,9 @@ const Studio = (() => {
       tools = Object.entries(modes)
         .map(([id, name]) => btn('studio:' + id, name, '', name, mode === id ? 'chip chosen' : 'chip'))
         .join('')
+      if ((mode === 'episodes' || mode === 'files') && rows.filter((r) => r.Kind === 'episode' && !r.Live).length > 1) {
+        tools = tool('shuffleEpisodes', 'Shuffle', 'shuffle') + tools
+      }
       if (mode === 'episodes') content = about(feed) + group('Episodes')
       else if (mode !== 'files') content = finder('Podcast title or RSS feed URL', 'Find / Add')
       if (mode === 'library') content += group('Subscriptions · Auto saves the newest episode')
@@ -428,6 +431,12 @@ const Studio = (() => {
     if (op === 'search') return load(view === 'radio' ? 'radio' : 'discover', value)
     if (op === 'play') {
       send('stream', 'play', 0, { Text: id })
+      return navigate('player')
+    }
+    if (op === 'shuffleEpisodes') {
+      const ids = rows.filter((r) => r.Kind === 'episode' && !r.Live).map((r) => r.ID)
+      if (!ids.length) return notify('No episodes to shuffle')
+      send('stream', 'shuffleList', 0, { IDs: ids.slice(0, 250) })
       return navigate('player')
     }
     if (op === 'episodes') {

@@ -36,9 +36,84 @@ import (
 
 // Both players park the saved Plex/Spotify queue while a stream is active.
 type tuiStreamList struct {
-	tracks []studio.Selection
-	at     int
-	repeat model.RepeatMode
+	tracks  []studio.Selection
+	orig    []studio.Selection
+	at      int
+	repeat  model.RepeatMode
+	shuffle bool
+}
+
+func newShuffledStreamList(tracks []studio.Selection, startIdx int) tuiStreamList {
+	orig := append([]studio.Selection(nil), tracks...)
+	shuffled := append([]studio.Selection(nil), tracks...)
+	if len(shuffled) >= 2 {
+		if startIdx >= 0 && startIdx < len(shuffled) {
+			shuffled[0], shuffled[startIdx] = shuffled[startIdx], shuffled[0]
+			rest := shuffled[1:]
+			rand.Shuffle(len(rest), func(i, j int) { rest[i], rest[j] = rest[j], rest[i] })
+		} else {
+			rand.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
+		}
+	}
+	return tuiStreamList{tracks: shuffled, orig: orig, at: 0, shuffle: true}
+}
+
+func (q *tuiStreamList) setShuffle(on bool) int {
+	if on {
+		q.shuffle = true
+		if len(q.tracks) < 2 {
+			if len(q.orig) == 0 && len(q.tracks) > 0 {
+				q.orig = append([]studio.Selection(nil), q.tracks...)
+			}
+			return 0
+		}
+		if len(q.orig) == 0 {
+			q.orig = append([]studio.Selection(nil), q.tracks...)
+		}
+		if q.at >= 0 && q.at < len(q.tracks) {
+			cur := q.tracks[q.at]
+			others := make([]studio.Selection, 0, len(q.tracks)-1)
+			others = append(others, q.tracks[:q.at]...)
+			others = append(others, q.tracks[q.at+1:]...)
+			rand.Shuffle(len(others), func(i, j int) { others[i], others[j] = others[j], others[i] })
+			q.tracks = append([]studio.Selection{cur}, others...)
+			q.at = 0
+			return len(others)
+		}
+		rand.Shuffle(len(q.tracks), func(i, j int) { q.tracks[i], q.tracks[j] = q.tracks[j], q.tracks[i] })
+		return len(q.tracks)
+	}
+	q.shuffle = false
+	if len(q.orig) == 0 {
+		return 0
+	}
+	curID := ""
+	if q.at >= 0 && q.at < len(q.tracks) {
+		curID = q.tracks[q.at].ID
+	}
+	restored := q.orig
+	q.orig = nil
+	q.tracks = restored
+	if curID != "" {
+		for i, t := range q.tracks {
+			if t.ID == curID {
+				q.at = i
+				break
+			}
+		}
+	}
+	return 0
+}
+
+func (q *tuiStreamList) reshuffleWrap() {
+	if !q.shuffle || len(q.tracks) < 2 {
+		return
+	}
+	lastID := q.tracks[len(q.tracks)-1].ID
+	rand.Shuffle(len(q.tracks), func(i, j int) { q.tracks[i], q.tracks[j] = q.tracks[j], q.tracks[i] })
+	if q.tracks[0].ID == lastID {
+		q.tracks[0], q.tracks[1] = q.tracks[1], q.tracks[0]
+	}
 }
 
 func (q tuiStreamList) next(step int, automatic bool) (int, bool) {
@@ -59,7 +134,7 @@ func (q tuiStreamList) music() bool {
 	if len(q.tracks) == 0 || q.at < 0 || q.at >= len(q.tracks) {
 		return false
 	}
-	return q.tracks[q.at].Streaming()
+	return q.tracks[q.at].Streaming() || (q.tracks[q.at].Kind == "episode" && len(q.tracks) > 1)
 }
 
 type tuiStreamInput struct {
@@ -143,13 +218,14 @@ type tuiStreamLyricsMsg struct {
 }
 
 type tuiStudioResultMsg struct {
-	serial int
-	view   model.View
-	op     string
-	key    string
-	label  string
-	auto   bool
-	result studio.Result
+	serial  int
+	view    model.View
+	op      string
+	key     string
+	label   string
+	auto    bool
+	shuffle bool
+	result  studio.Result
 }
 
 type tuiStudioActionMsg struct {
@@ -576,12 +652,17 @@ func (a *App) finishStream(b *tuiBroadcast, e audio.Event) tea.Cmd {
 	b.position = max(b.position, e.PositionMs)
 	if b.complete(e) {
 		b.position = 0
-		i, ok := b.list.next(1, true)
+		list := b.list
+		wrapped := list.repeat == model.RepeatContext && list.at+1 >= len(list.tracks)
+		i, ok := list.next(1, true)
 		if !ok {
 			a.holdStream(b, "Queue ended")
 			return nil
 		}
-		list := b.list
+		if wrapped {
+			list.reshuffleWrap()
+			i = 0
+		}
 		list.at = i
 		cmd := a.tuneStream(list, 0)
 		if cmd == nil {
@@ -704,6 +785,10 @@ func (a *App) streamSeek(ms int64) tea.Cmd {
 	cmd := a.tuneStream(b.list, target)
 	if a.studio.live != b && a.studio.live != nil {
 		a.reportSeek(target)
+		if !a.desktop {
+			sec := int(target / 1000)
+			a.notice(fmt.Sprintf("Seek · %d:%02d / %s", sec/60, sec%60, formatItemMS(b.item.MS, false)))
+		}
 	}
 	return cmd
 }
@@ -711,16 +796,22 @@ func (a *App) streamSeek(ms int64) tea.Cmd {
 func (a *App) streamShuffle() {
 	b := a.studio.live
 	if b == nil || !b.list.music() {
+		a.toggleShuffle()
 		return
 	}
-	rest := b.list.tracks[b.list.at+1:]
-	if len(rest) < 2 {
-		a.notice("Queue at least two upcoming streams to shuffle")
-		return
-	}
+	on := !b.list.shuffle
 	b.discardNext()
-	rand.Shuffle(len(rest), func(i, j int) { rest[i], rest[j] = rest[j], rest[i] })
-	a.notice(fmt.Sprintf("Shuffled %d upcoming streams", len(rest)))
+	n := b.list.setShuffle(on)
+	a.setShuffle(on)
+	if on {
+		if n > 0 {
+			a.notice(fmt.Sprintf("Shuffle on · %d streams randomized", n))
+		} else {
+			a.notice("Shuffle on")
+		}
+	} else {
+		a.notice("Shuffle off")
+	}
 }
 
 func (a *App) streamCycleRepeat() {
@@ -823,6 +914,10 @@ func (a *App) enterStudioView(v model.View) tea.Cmd {
 }
 
 func (a *App) studioLoad(view model.View, op, key, label string, auto bool) tea.Cmd {
+	return a.studioLoadOpts(view, op, key, label, auto, false)
+}
+
+func (a *App) studioLoadOpts(view model.View, op, key, label string, auto, shuffle bool) tea.Cmd {
 	s := a.studio
 	cat := s.ensureCatalog()
 	if cat == nil {
@@ -856,7 +951,7 @@ func (a *App) studioLoad(view model.View, op, key, label string, auto bool) tea.
 	}
 	return func() tea.Msg {
 		res := cat.Query(op, key)
-		return tuiStudioResultMsg{serial: tok, view: view, op: op, key: key, label: label, auto: auto, result: res}
+		return tuiStudioResultMsg{serial: tok, view: view, op: op, key: key, label: label, auto: auto, shuffle: shuffle, result: res}
 	}
 }
 
@@ -912,6 +1007,9 @@ func (a App) handleStudioResult(msg tuiStudioResultMsg) (tea.Model, tea.Cmd) {
 		return a, a.studioLoad(model.ViewPodcasts, "library", "", "", false)
 	}
 	if msg.auto && len(s.rows) > 0 {
+		if msg.shuffle {
+			return a.playStudioShuffled(s.rows)
+		}
 		return a.playStudioList(s.rows, 0)
 	}
 	return a, nil
@@ -998,8 +1096,48 @@ func (a App) playStudioList(items []studio.Item, idx int) (tea.Model, tea.Cmd) {
 		a.notice("Refresh the search to play this item")
 		return a, nil
 	}
-	cmd := a.tuneStream(tuiStreamList{tracks: sel, at: idx}, 0)
+	list := tuiStreamList{tracks: sel, at: idx}
+	if a.queue.Shuffle && len(sel) >= 2 && list.music() {
+		list = newShuffledStreamList(sel, idx)
+	}
+	cmd := a.tuneStream(list, 0)
 	if cmd != nil {
+		a.navigate(model.ViewHome)
+	}
+	return a, cmd
+}
+
+func (a App) playStudioShuffled(items []studio.Item) (tea.Model, tea.Cmd) {
+	cat := a.studio.ensureCatalog()
+	if cat == nil {
+		return a, nil
+	}
+	var ids []string
+	for _, it := range items {
+		if it.Live {
+			continue
+		}
+		if it.Kind == "youtube" || it.Kind == "soundcloud" || it.Kind == "episode" {
+			ids = append(ids, it.ID)
+		}
+	}
+	if len(ids) == 0 {
+		a.notice("No playable tracks to shuffle")
+		return a, nil
+	}
+	if len(ids) > 250 {
+		ids = ids[:250]
+	}
+	sel := cat.Select(ids)
+	if len(sel) == 0 {
+		a.notice("Refresh the search to shuffle these tracks")
+		return a, nil
+	}
+	a.setShuffle(true)
+	list := newShuffledStreamList(sel, -1)
+	cmd := a.tuneStream(list, 0)
+	if cmd != nil {
+		a.notice(fmt.Sprintf("Shuffling %d tracks", len(sel)))
 		a.navigate(model.ViewHome)
 	}
 	return a, cmd
@@ -1252,6 +1390,17 @@ func (a App) handleStudioKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "A":
 		if (a.view == model.ViewYouTube || a.view == model.ViewSoundCloud) && !onYTShelf && len(rows) > 0 {
 			return a.playStudioList(rows, 0)
+		}
+	case "Z":
+		if onYTShelf && s.cursor < len(rows) {
+			it := rows[s.cursor]
+			if it.Kind == "localPlaylist" {
+				return a, a.studioLoadOpts(model.ViewYouTube, "localPlaylist", it.ID, it.Title, true, true)
+			}
+			return a, a.studioLoadOpts(model.ViewYouTube, "checkPlaylist", studio.YouTubePlaylistURL(it.ID), it.Title, true, true)
+		}
+		if (a.view == model.ViewYouTube || a.view == model.ViewSoundCloud || a.view == model.ViewPodcasts) && len(rows) > 0 {
+			return a.playStudioShuffled(rows)
 		}
 	case "d":
 		if a.view == model.ViewPodcasts && s.cursor < len(rows) {
@@ -2334,7 +2483,7 @@ func (a App) studioView(w, h int) string {
 	case model.ViewRadio:
 		rightTools = dim.Render("/ Search or URL   Enter Listen live")
 	default:
-		rightTools = dim.Render("/ Search   Enter Play   A Play all")
+		rightTools = dim.Render("/ Search   Enter Play   A Play all   Z Shuffle")
 	}
 	lines = append(lines, components.StatusBar(" "+accent.Render(title), rightTools+" ", w, th))
 	lines = append(lines, " "+muted.Render(strings.Repeat("─", max(10, w-2))))
@@ -2478,7 +2627,7 @@ func (a App) studioView(w, h int) string {
 	switch a.view {
 	case model.ViewPodcasts:
 		if s.podMode == "episodes" || s.podMode == "files" {
-			foot = "Enter Notes   p Play   d Download/Remove   Esc Back"
+			foot = "Enter Notes   p Play   Z Shuffle   d Download/Remove   Esc Back"
 		} else if s.podMode == "discover" {
 			foot = "Enter Preview show   f Subscribe   / Search"
 		} else {
@@ -2488,9 +2637,9 @@ func (a App) studioView(w, h int) string {
 		foot = "Enter Listen live   / Search or URL   Esc Sidebar"
 	default:
 		if onYTShelf {
-			foot = "Enter Open   p Play   i Import guide   o Browser   d Remove"
+			foot = "Enter Open   p Play   Z Shuffle   i Import guide   o Browser   d Remove"
 		} else {
-			foot = "Enter Play   a Queue stream   A Play all   / Search   Esc Back"
+			foot = "Enter Play   a Queue stream   A Play all   Z Shuffle   / Search   Esc Back"
 		}
 	}
 	lines = append(lines, "", " "+muted.Render(ansi.Truncate(foot, w-2, "…")))

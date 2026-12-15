@@ -111,6 +111,13 @@ func (a App) receivedPlexLists(r plexListsResult) (tea.Model, tea.Cmd) {
 		p.Tracks, p.TracksTotal = r.tracks, uint32(len(r.tracks))
 		p.TrackSelected = max(0, trackIndex(p.Tracks, id))
 		a.pls.skipped = r.skipped
+		if a.pendingShufflePlay {
+			a.pendingShufflePlay = false
+			if len(p.Tracks) > 0 {
+				return a.shufflePlay(p.Tracks)
+			}
+			a.notice("Playlist has no playable tracks to shuffle")
+		}
 		return a, nil
 	}
 	id := ""
@@ -177,7 +184,7 @@ func (a App) playlistsView(w, h int) string {
 			body = " " + dim.Render(ansi.Truncate(title, w-2, "…")) + "\n\n " + dim.Render("No playable songs in this library.") + "\n " + dim.Render("Esc  Playlists   P  Plex Music")
 		} else {
 			l := components.Library{Tracks: p.Tracks, Total: p.TracksTotal, Selected: p.TrackSelected, PlayingTrackID: a.library.PlayingTrackID}
-			body = l.TrackTable(th, w, h-2, title, components.TrackHints(th, w))
+			body = l.TrackTable(th, w, h-2, title, components.PlexTrackHints(th, w))
 		}
 	}
 	return head + "\n\n" + body
@@ -191,8 +198,17 @@ func (a App) plexPlaylistKey(key string) (tea.Model, tea.Cmd) {
 	case "down", "j":
 		p.Down()
 	case "enter":
+		a.pendingShufflePlay = false
 		if !p.Loading && p.Mode == components.PlaylistModeList {
 			if id, ok := p.Select(); ok {
+				cmd := a.loadPlexLists(id)
+				return a, cmd
+			}
+		}
+	case "Z":
+		if !p.Loading && p.Mode == components.PlaylistModeList {
+			if id, ok := p.Select(); ok {
+				a.pendingShufflePlay = true
 				cmd := a.loadPlexLists(id)
 				return a, cmd
 			}
@@ -205,6 +221,7 @@ func (a App) plexPlaylistKey(key string) (tea.Model, tea.Cmd) {
 		cmd := a.loadPlexLists(id)
 		return a, cmd
 	case "esc", "h":
+		a.pendingShufflePlay = false
 		if !p.Back() {
 			a.focus = model.FocusSidebar
 		} else {

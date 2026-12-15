@@ -607,8 +607,28 @@ input[type='range']::-webkit-slider-thumb {
 .controls button {
   color: #b6c3da;
 }
-.controls button:hover {
+.controls button:hover:not(:disabled) {
   color: var(--bright);
+}
+.controls button:disabled {
+  opacity: 0.34;
+  cursor: default;
+}
+.controls button.on {
+  color: var(--bright);
+}
+.controls [data-do='rewind'] .icon,
+.controls [data-do='forward'] .icon {
+  width: 20px;
+  height: 20px;
+}
+.controls .seekStep {
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 4px 6px;
+  border-radius: 6px;
+  letter-spacing: -0.2px;
 }
 .controls [data-do='prev'] .icon,
 .controls [data-do='next'] .icon,
@@ -1354,6 +1374,17 @@ dialog::backdrop {
 dialog .toolbar {
   justify-content: end;
   margin-top: 13px;
+}
+.editRow {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.editHint {
+  font-size: 12px;
+  color: var(--muted);
+  margin: -4px 0 8px;
+  line-height: 1.45;
 }
 #toast {
   position: fixed;
@@ -3130,4 +3161,60 @@ dialog:has(.ytGuide) .toolbar button:first-child {
 }
 .studio .group .primary {
   padding: 0 12px;
+}
+.plexSearchBar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin-bottom: 10px;
+  flex: none;
+}
+.plexSearchInput {
+  flex: 1 1 220px;
+  min-width: 180px;
+  height: 38px;
+  border: 1px solid var(--edge);
+  background: #111623;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 11px;
+  padding: 0 6px 0 12px;
+  color: var(--muted);
+}
+.plexSearchInput:focus-within {
+  border-color: #5beada80;
+}
+.plexSearchInput input {
+  flex: 1;
+  font-size: 13px;
+  color: var(--white);
+}
+.plexSearchInput input::placeholder {
+  color: #8a96ad;
+}
+.plexSearchInput button {
+  padding: 5px;
+  border-radius: 8px;
+}
+.plexSearchInput button .icon {
+  width: 15px;
+  height: 15px;
+}
+.plexSearchScopes {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.plexSearchScopes .chip {
+  height: 32px;
+  padding: 0 11px;
+  font-size: 12px;
+}
+.plexSearchCount {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
 }

@@ -113,6 +113,7 @@ type Config struct {
 	LyricLines         int64         `toml:"lyrics_line_offset"`
 	LyricOffset        int64         `toml:"lyrics_offset_ms"`
 	CheckDuplicates    bool          `toml:"check_duplicates"`
+	NoAutoEnrichPlex   bool          `toml:"no_auto_enrich_plex,omitempty"`
 	Spotify            SpotifyConfig `toml:"spotify"`
 	Import             ImportConfig  `toml:"import"`
 }
@@ -127,6 +128,8 @@ func (c Config) VisualIntensityPct() int {
 }
 
 func (c Config) TelemetryEnabled() bool { return !c.HideTelemetry }
+
+func (c Config) AutoEnrichPlexEnabled() bool { return !c.NoAutoEnrichPlex }
 
 func (c Config) HiddenSourceList() []string {
 	if strings.TrimSpace(c.HiddenSources) == "" {

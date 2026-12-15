@@ -216,7 +216,7 @@ func (a App) queueView(w, h int) string {
 		return strings.Join(lines, "\n")
 	}
 	if a.queue.IsEmpty() {
-		return accent.Render(" Queue is empty") + "\n\n" + dim.Render(" Press Esc to browse music.\n On a song, press a to add it\n or A to add the whole list.")
+		return accent.Render(" Queue is empty") + "\n\n" + dim.Render(" Press Esc to browse music.\n On a song, press a to add it,\n A to add the list, or Z to shuffle.")
 	}
 	focused := a.focus == model.FocusRight
 	cursor := max(0, a.queue.Index)
@@ -229,7 +229,11 @@ func (a App) queueView(w, h int) string {
 	}
 	rows := []string{components.StatusBar(accent.Render(heading), dim.Render(hint), w, th)}
 	if focused {
-		rows = append(rows, dim.Render(" J/K Move   d Remove   c Clear"), "")
+		qHint := " J/K Move   d Remove   s Shuffle   c Clear"
+		if _, ok := a.editablePlexTrack(); ok {
+			qHint = " J/K Move   e Edit   d Remove   s Shuffle   c Clear"
+		}
+		rows = append(rows, dim.Render(ansi.Truncate(qHint, w, "…")), "")
 	}
 	// Size the number for the entire queue so crossing 99 or 999 never
 	// shifts the titles. Reserve the clock before dividing the text area.
@@ -444,6 +448,17 @@ func (a App) listening(col, row, w, h int) string {
 
 // The tab bar drops secondary details on small terminals. Keep repeat
 // beside the playback time so it is visible at every supported width.
+func (a App) shuffleIndicator() string {
+	on := a.queue.Shuffle
+	if a.isStreaming() && a.studio.live.list.music() {
+		on = a.studio.live.list.shuffle
+	}
+	if !on {
+		return ""
+	}
+	return lipgloss.NewStyle().Foreground(a.theme.Accent).Bold(true).Render("s Shuffle") + "  "
+}
+
 func (a App) repeatIndicator() string {
 	rep := a.queue.Repeat
 	if a.isStreaming() && a.studio.live.list.music() {
@@ -461,8 +476,8 @@ func (a App) transport(pb model.PlaybackState, w int) string {
 	dim := lipgloss.NewStyle().Foreground(th.FgDim)
 	accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
 	if pb.Track == nil {
-		if a.queue.Repeat != model.RepeatOff {
-			return components.StatusBar(dim.Render(" r  Change repeat"), a.repeatIndicator(), w, th)
+		if a.queue.Repeat != model.RepeatOff || a.queue.Shuffle {
+			return components.StatusBar(dim.Render(" s  Shuffle    r  Repeat"), a.shuffleIndicator()+a.repeatIndicator(), w, th)
 		}
 		if a.focus == model.FocusRight {
 			return dim.Render(" Esc  Back to music")
@@ -491,7 +506,7 @@ func (a App) transport(pb model.PlaybackState, w int) string {
 	if a.isStreaming() && a.studio.live.item.Live {
 		stamp = "● LIVE"
 	}
-	right := a.repeatIndicator() + dim.Render(stamp+" ")
+	right := a.shuffleIndicator() + a.repeatIndicator() + dim.Render(stamp+" ")
 	if a.resumePending && !a.isStreaming() && w-lipgloss.Width(right) < 22 {
 		icon = "Ⅱ"
 	}

@@ -69,7 +69,7 @@ const Services = (() => {
           const removable =
             t.Kind === 'localPlaylist' || (typeof t.Detail === 'string' && t.Detail.startsWith('Pinned'))
           return `<div class="row mediaRow"><button class="listen" data-do="service:playlist:${esc(t.ID)}"><span class="dial">${icon('list-music')}</span><div class="summary"><b>${esc(t.Title)}</b><span>${esc(t.Detail)}</span></div>${icon('chevron-right')}</button>
-      ${extID ? action('service:openPlaylist:' + esc(extID), 'external-link', 'Open playlist in YouTube Music') : ''}${action('service:playPlaylist:' + esc(t.ID), 'play', 'Play playlist')}${removable ? action('service:unpin:' + esc(t.ID), 'x', 'Remove from musicGUI') : ''}</div>`
+      ${extID ? action('service:openPlaylist:' + esc(extID), 'external-link', 'Open playlist in YouTube Music') : ''}${action('service:shufflePlaylist:' + esc(t.ID), 'shuffle', 'Shuffle playlist')}${action('service:playPlaylist:' + esc(t.ID), 'play', 'Play playlist')}${removable ? action('service:unpin:' + esc(t.ID), 'x', 'Remove from musicGUI') : ''}</div>`
         })
         .join('') ||
         '<p class="shelfNote">No playlists imported yet. Choose <b>From account</b> to browse and import playlists from your YouTube account, or paste a playlist link.</p>')
@@ -80,7 +80,13 @@ const Services = (() => {
     send('stream', 'list', index, { IDs: items.map((t) => t.ID) })
     navigate('player')
   }
-  async function lookup(key, label = '', autoplay = false, operation = view) {
+  function startShuffled(items) {
+    const playable = (items || []).filter((t) => !t.Live)
+    if (!playable.length) return
+    send('stream', 'shuffleList', 0, { IDs: playable.map((t) => t.ID) })
+    navigate('player')
+  }
+  async function lookup(key, label = '', autoplay = false, operation = view, shuffle = false) {
     const source = view,
       entry = catalogs[source]
     const token = Symbol(),
@@ -92,6 +98,7 @@ const Services = (() => {
       label,
       operation,
       autoplay,
+      shuffle,
       playlistID,
       loading: true,
       access: false,
@@ -111,7 +118,10 @@ const Services = (() => {
     entry.loading = false
     if (view !== source) return
     screenView()
-    if (autoplay && requestedAt === visit && entry.items.length) start(entry.items, 0)
+    if (autoplay && requestedAt === visit && entry.items.length) {
+      if (shuffle) startShuffled(entry.items)
+      else start(entry.items, 0)
+    }
   }
   function lookupStatus(entry, status) {
     if (entry.loading) return `<div class="lookupLoading" role="status">${activity(status)}</div>`
@@ -148,7 +158,10 @@ const Services = (() => {
           ? btnFor('guide', 'Save playlist', 'list-plus')
           : ''
       const tools =
-        save + (entry.items?.length > 1 && !radio ? btnFor('track:0', 'Play all', 'play', 'primary') : '')
+        save +
+        (entry.items?.length > 1 && !radio
+          ? btnFor('shuffle', 'Shuffle', 'shuffle') + btnFor('track:0', 'Play all', 'play', 'primary')
+          : '')
       const close = action('service:clear', 'x', 'Close results')
       let status = entry.error || (!entry.items.length ? 'No matches. Try another search.' : '')
       if (entry.loading) {
@@ -253,16 +266,19 @@ const Services = (() => {
     if (op === 'guide' || op === 'add' || op === 'help' || op === 'account') return guide(op)
     if (op === 'unpin') return window.go.main.Player.Discover('unpin', id).then(renderPins)
     if (op === 'refresh') return refresh()
-    if (op === 'playlist' || op === 'playPlaylist') {
+    if (op === 'playlist' || op === 'playPlaylist' || op === 'shufflePlaylist') {
       const pl = [...pins, ...lists].find((t) => t.ID === id)
+      const autoplay = op !== 'playlist'
+      const shuffle = op === 'shufflePlaylist'
       if (view === 'youtube' && pl?.Kind === 'localPlaylist')
-        return lookup(id, pl.Title, op === 'playPlaylist', 'localPlaylist')
+        return lookup(id, pl.Title, autoplay, 'localPlaylist', shuffle)
       if (view === 'youtube' && pl)
         return lookup(
           'https://www.youtube.com/playlist?list=' + id,
           pl.Title,
-          op === 'playPlaylist',
+          autoplay,
           'checkPlaylist',
+          shuffle,
         )
       return
     }
@@ -270,7 +286,7 @@ const Services = (() => {
     if (native(view)) {
       const entry = catalogs[view]
       if (op === 'retry' && entry.error)
-        return lookup(entry.key, entry.label, entry.autoplay, entry.operation)
+        return lookup(entry.key, entry.label, entry.autoplay, entry.operation, entry.shuffle)
       if (op === 'search' && view === 'youtube') {
         const playlist = youtubePlaylistID(id, true)
         if (playlist)
@@ -292,6 +308,7 @@ const Services = (() => {
         return
       }
       if (op === 'track') return start(entry.items, Number(id))
+      if (op === 'shuffle') return startShuffled(entry.items)
       if (op === 'append') return send('stream', 'append', 0, { Text: entry.items[Number(id)].ID })
       return
     }

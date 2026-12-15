@@ -170,14 +170,19 @@
                   type="range"
                   min="0"
                   max="1000"
+                  step="1000"
                   value="0"
                 /><time id="duration">0:00</time>
               </div>
               <div class="controls">
                 <button data-do="save" data-icon="bookmark-plus" title="Save to playlist"></button>
-                <button data-do="shuffle" data-icon="shuffle" title="Shuffle upcoming tracks"></button>
+                <button data-do="shuffle" id="shuffle" data-icon="shuffle" title="Shuffle (S)" aria-pressed="false"></button>
                 <button data-do="prev" data-icon="skip-back" title="Previous (P)"></button>
+                <button data-do="rewind" id="rewind" data-icon="rewind" title="Seek back 10s (← / <)"></button>
+                <button data-do="rewind1" id="rewind1" class="seekStep" title="Seek back 1s ( ( / Alt+← )" aria-label="Seek back 1 second">−1s</button>
                 <button data-do="play" id="play" title="Play (Space)"></button>
+                <button data-do="forward1" id="forward1" class="seekStep" title="Seek forward 1s ( ) / Alt+→ )" aria-label="Seek forward 1 second">+1s</button>
+                <button data-do="forward" id="forward" data-icon="fast-forward" title="Seek forward 10s (→ / >)"></button>
                 <button data-do="next" data-icon="skip-forward" title="Next (N)"></button>
                 <button data-do="repeat" id="repeat"></button>
                 <div class="volume">

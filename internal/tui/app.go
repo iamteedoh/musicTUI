@@ -45,6 +45,7 @@ type App struct {
 	checkpoint                                   *[32]byte
 	resumePending, plexRestored, spotifyRestored bool
 	pendingPlaylist, pendingSong, pendingLiked   string
+	pendingShufflePlay                           bool
 	previewURL, previewTarget                    string
 	previewAt                                    time.Time
 	plex                                         plexBrowser
@@ -600,6 +601,10 @@ func (a App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, listenMprisCmd(a.mprisServer)
 	case plexListsResult:
 		return a.receivedPlexLists(msg)
+	case plexTrackUpdated:
+		return a.handlePlexTrackUpdated(msg)
+	case plexTrackEnriched:
+		return a.handlePlexTrackEnriched(msg)
 	case plexSaved:
 		if msg.client != a.plex.client {
 			return a, nil
@@ -1050,6 +1055,14 @@ func (a App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return a, FetchPlaylistTracksCmd(a.client, msg.PlaylistID, len(a.playlist.Tracks))
 		}
 		a.playlist.TracksLoading = false
+		if a.pendingShufflePlay {
+			a.pendingShufflePlay = false
+			if len(a.playlist.Tracks) > 0 {
+				return a.shufflePlay(a.playlist.Tracks)
+			}
+			a.notice("Playlist has no tracks to shuffle")
+			return a, nil
+		}
 		if a.pendingSong != "" {
 			a.playlist.TrackSelected = max(0, trackIndex(a.playlist.Tracks, a.pendingSong))
 			a.pendingSong = ""
@@ -1542,15 +1555,28 @@ func (a App) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return a, nil
 		}
 		if a.focus == model.FocusRight {
+			if key == "e" {
+				if t, ok := a.editablePlexTrack(); ok {
+					return a.openPlexTrackEdit(t)
+				}
+			}
 			switch key {
 			case "Q", "up", "down", "left", "right", "esc", "h", "k", "j", "K", "J", "shift+up", "shift+down", "pgdown", "pgup", "home", "end", "c", "d", "delete", "x", "u", "S", "enter":
 				return a.handleRightKey(msg)
 			}
 		}
 		if tracks, i := a.selection(); i >= 0 && i < len(tracks) {
+			if key == "e" && tracks[i].PlexPart != "" {
+				return a.openPlexTrackEdit(tracks[i])
+			}
 			switch key {
-			case "enter", "a", "A", "L", "N", "S":
+			case "enter", "a", "A", "L", "N", "S", "Z":
 				return a.trackAction(key, tracks, i)
+			}
+		}
+		if key == "e" && a.focus == model.FocusContent && a.view == model.ViewHome {
+			if t, ok := a.editablePlexTrack(); ok {
+				return a.openPlexTrackEdit(t)
 			}
 		}
 	}
@@ -1626,7 +1652,13 @@ func (a App) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 					return a, tea.ClearScreen
 				}
 				return a, nil
-			case "q", "ctrl+c", " ", "+", "=", "-", "n", "p", "s", "r", "l", "ctrl+r", "<", ">":
+			case "left", "right":
+				delta := int64(10000)
+				if key == "left" {
+					delta = -10000
+				}
+				return a, a.seekBy(delta)
+			case "q", "ctrl+c", " ", "+", "=", "-", "n", "p", "s", "r", "l", "ctrl+r", "(", ")", "<", ">", "alt+left", "alt+right", "shift+left", "shift+right", "ctrl+left", "ctrl+right":
 			default:
 				return a, nil
 			}
@@ -1727,6 +1759,11 @@ func (a App) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if isStudioView(a.view) {
 				a.focus = model.FocusContent
 				a.studio.typing = true
+				return a, nil
+			}
+			if a.client == nil && a.plex.stage == plexBrowse {
+				a.openPlex()
+				a.plex.filtering = true
 				return a, nil
 			}
 			a.view = model.ViewSearch
@@ -1857,10 +1894,22 @@ func (a App) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 					a.toggleMute()
 					return a, nil
 				}
-			case "<", ">":
+			case "(", ")", "alt+left", "alt+right":
+				delta := int64(1000)
+				if key == "(" || key == "alt+left" {
+					delta = -1000
+				}
+				return a, a.seekBy(delta)
+			case "<", ">", "shift+left", "shift+right":
 				delta := int64(10000)
-				if key == "<" {
+				if key == "<" || key == "shift+left" {
 					delta = -10000
+				}
+				return a, a.seekBy(delta)
+			case "ctrl+left", "ctrl+right":
+				delta := int64(30000)
+				if key == "ctrl+left" {
+					delta = -30000
 				}
 				return a, a.seekBy(delta)
 			case "x":
@@ -1878,7 +1927,7 @@ func (a App) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 					a.streamShuffle()
 					return a, nil
 				}
-				a.shuffleUpcoming()
+				a.toggleShuffle()
 				return a, nil
 			case "r":
 				if a.isStreaming() && !a.desktop && a.studio.live.list.music() {
@@ -2198,6 +2247,12 @@ func (a App) handleModalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if keyName(msg) == "enter" && a.modal.Action == components.ActionSavePlex {
 		return a.submitPlexSave()
 	}
+	if keyName(msg) == "enter" && a.modal.Action == components.ActionEditPlexTrack {
+		return a.submitPlexTrackEdit()
+	}
+	if a.modal.Action == components.ActionEditPlexTrack && keyName(msg) == "esc" {
+		a.plex.editOrig = nil
+	}
 	if a.modal.Action == components.ActionReplaceQueue && (keyName(msg) == "n" || keyName(msg) == "N" || keyName(msg) == "esc") {
 		a.edit.replace = nil
 	}
@@ -2269,8 +2324,16 @@ func (a App) handleModalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 		case "esc":
 			a.modal.Close()
-		case "tab":
-			a.modal.TabField()
+		case "tab", "down":
+			a.modal.StepField(1)
+		case "shift+tab", "backtab", "up":
+			a.modal.StepField(-1)
+		case "left":
+			a.modal.MoveCursor(-1)
+		case "right":
+			a.modal.MoveCursor(1)
+		case "ctrl+u":
+			a.modal.ClearField()
 		case "backspace":
 			a.modal.Backspace()
 		default:
@@ -2627,6 +2690,9 @@ func (a *App) changeSetting(delta int) {
 	case "check_duplicates":
 		a.config.CheckDuplicates = !a.config.CheckDuplicates
 		_ = config.Save(a.config)
+	case "auto_enrich_plex":
+		a.config.NoAutoEnrichPlex = !a.config.NoAutoEnrichPlex
+		_ = config.Save(a.config)
 	case "visualizer_scene":
 		if delta >= 0 {
 			a.viz.NextStyle()
@@ -2869,8 +2935,16 @@ func (a App) handlePlaylistKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "k", "up":
 		a.playlist.Up()
 	case "enter":
+		a.pendingShufflePlay = false
 		if id, ok := a.playlist.Select(); ok && a.client != nil {
 			return a, FetchPlaylistTracksCmd(a.client, id, 0)
+		}
+	case "Z":
+		if a.playlist.Mode == components.PlaylistModeList {
+			if id, ok := a.playlist.Select(); ok && a.client != nil {
+				a.pendingShufflePlay = true
+				return a, FetchPlaylistTracksCmd(a.client, id, 0)
+			}
 		}
 	case "d", "x":
 		if a.playlist.Mode == components.PlaylistModeTracks {
@@ -2906,6 +2980,7 @@ func (a App) handlePlaylistKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		a.modal.ShowConfirm("Restore Playlists", msg, components.ActionRestorePlaylists, "")
 	case "esc", "h":
 		a.pendingSong = ""
+		a.pendingShufflePlay = false
 		if !a.playlist.Back() {
 			a.focus = model.FocusSidebar
 		}

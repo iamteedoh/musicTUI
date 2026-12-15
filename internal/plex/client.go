@@ -151,7 +151,10 @@ func (c *Client) request(ctx context.Context, method, path string) (io.ReadClose
 type item struct {
 	Genre                           []struct{ Tag string }
 	Year, ParentYear                int
+	Index, ParentIndex              uint32
+	LibrarySectionID                json.Number
 	ParentRatingKey                 string
+	GrandparentRatingKey            string
 	PlaylistType, Type              string
 	Smart                           bool
 	LeafCount                       uint32
@@ -170,6 +173,7 @@ type item struct {
 	}
 }
 type container struct {
+	LibrarySectionID  json.Number
 	MachineIdentifier string
 	Directory         []struct {
 		Type, Key, Title string
@@ -278,9 +282,11 @@ func (c *Client) Tracks(ctx context.Context, l Library) ([]model.Track, error) {
 			}
 			tracks = append(tracks, model.Track{
 				Year: t.releaseYear(), Genres: t.genres(), ID: "plex:" + clean(t.RatingKey), Name: clean(t.Title), PlexPart: part.Key,
-				Artists:  []model.Artist{{Name: clean(artist)}},
-				Album:    &model.AlbumRef{ID: t.ParentRatingKey, Name: clean(t.ParentTitle), ImageURL: thumb},
-				Duration: time.Duration(t.Duration) * time.Millisecond,
+				Artists:     []model.Artist{{ID: clean(t.GrandparentRatingKey), Name: clean(artist)}},
+				Album:       &model.AlbumRef{ID: t.ParentRatingKey, Name: clean(t.ParentTitle), ImageURL: thumb},
+				Duration:    time.Duration(t.Duration) * time.Millisecond,
+				TrackNumber: t.Index,
+				DiscNumber:  t.ParentIndex,
 			})
 		}
 		offset += len(page.Metadata)
@@ -292,6 +298,204 @@ func (c *Client) Tracks(ctx context.Context, l Library) ([]model.Track, error) {
 		return nil, errors.New("No playable tracks. Try the whole music library.")
 	}
 	return tracks, nil
+}
+
+// TrackEdit describes metadata corrections to write back to a Plex server.
+// Album and Year edits are sent to the parent album only when AlbumSet or
+// YearSet are true, so track-level title/artist fixes never disturb the album.
+type TrackEdit struct {
+	TrackID     string
+	SectionKey  string
+	AlbumID     string
+	ArtistID    string
+	Title       string
+	Artist      string
+	Album       string
+	AlbumSet    bool
+	Year        int
+	ReleaseDate string // optional YYYY-MM-DD; falls back to YYYY-01-01 when YearSet && Year > 0
+	YearSet     bool
+	TrackNumber int
+	TrackNumSet bool
+}
+
+// SortTitle returns the Plex-style sort title by stripping a leading English
+// article ("The ", "A ", "An ") when non-empty text follows it.
+func SortTitle(s string) string {
+	s = strings.TrimSpace(clean(s))
+	if s == "" {
+		return ""
+	}
+	lower := strings.ToLower(s)
+	for _, prefix := range []string{"the ", "an ", "a "} {
+		if strings.HasPrefix(lower, prefix) {
+			if rest := strings.TrimSpace(s[len(prefix):]); rest != "" {
+				return rest
+			}
+		}
+	}
+	return s
+}
+
+// SortKey returns the lowercase Plex-style sort key for local alphabetical ordering.
+func SortKey(s string) string {
+	return strings.ToLower(SortTitle(s))
+}
+
+func formatAlbumDate(dateStr string, year int) string {
+	dateStr = strings.TrimSpace(dateStr)
+	if len(dateStr) == 10 {
+		if _, err := time.Parse("2006-01-02", dateStr); err == nil {
+			return dateStr
+		}
+	}
+	if year >= 1000 && year <= 9999 {
+		return fmt.Sprintf("%04d-01-01", year)
+	}
+	return ""
+}
+
+// UpdateTrack writes edited metadata fields back to Plex and locks modified
+// fields so automated library refreshes preserve the correction.
+func (c *Client) UpdateTrack(ctx context.Context, edit TrackEdit) error {
+	key, ok := strings.CutPrefix(edit.TrackID, "plex:")
+	if !ok || !numericID(key) {
+		return errors.New("Choose a Plex track to edit")
+	}
+	title := strings.TrimSpace(clean(edit.Title))
+	if title == "" {
+		return errors.New("Track title cannot be empty")
+	}
+	artist := strings.TrimSpace(clean(edit.Artist))
+	album := strings.TrimSpace(clean(edit.Album))
+	if edit.AlbumSet && album == "" {
+		return errors.New("Album name cannot be empty")
+	}
+	if edit.YearSet && edit.Year != 0 && (edit.Year < 1000 || edit.Year > 9999) {
+		return errors.New("Enter a 4-digit release year or leave blank")
+	}
+	if edit.TrackNumSet && (edit.TrackNumber < 0 || edit.TrackNumber > 9999) {
+		return errors.New("Enter a valid track number or leave blank")
+	}
+
+	section := strings.TrimSpace(edit.SectionKey)
+	albumID := strings.TrimSpace(edit.AlbumID)
+	artistID := strings.TrimSpace(edit.ArtistID)
+	needAlbum := edit.AlbumSet || edit.YearSet
+	if !numericID(section) || (needAlbum && !numericID(albumID)) || (edit.AlbumSet && !numericID(artistID)) {
+		data, err := c.list(ctx, "/library/metadata/"+key)
+		if err != nil {
+			return err
+		}
+		if !numericID(section) {
+			if s := strings.TrimSpace(data.LibrarySectionID.String()); numericID(s) {
+				section = s
+			} else if len(data.Metadata) > 0 {
+				if s := strings.TrimSpace(data.Metadata[0].LibrarySectionID.String()); numericID(s) {
+					section = s
+				}
+			}
+		}
+		if len(data.Metadata) > 0 {
+			if needAlbum && !numericID(albumID) {
+				if p := strings.TrimSpace(data.Metadata[0].ParentRatingKey); numericID(p) {
+					albumID = p
+				}
+			}
+			if edit.AlbumSet && !numericID(artistID) {
+				if g := strings.TrimSpace(data.Metadata[0].GrandparentRatingKey); numericID(g) {
+					artistID = g
+				}
+			}
+		}
+	}
+	if edit.AlbumSet && !numericID(artistID) && numericID(albumID) {
+		if albumData, err := c.list(ctx, "/library/metadata/"+albumID); err == nil && len(albumData.Metadata) > 0 {
+			if p := strings.TrimSpace(albumData.Metadata[0].ParentRatingKey); numericID(p) {
+				artistID = p
+			}
+		}
+	}
+	if !numericID(section) {
+		return errors.New("Could not determine the Plex library for this track")
+	}
+	if needAlbum && !numericID(albumID) {
+		return errors.New("Could not find the parent Plex album to update")
+	}
+	if edit.AlbumSet && !numericID(artistID) {
+		return errors.New("Could not find the parent Plex artist for this album")
+	}
+
+	args := url.Values{
+		"type":                 {"10"},
+		"id":                   {key},
+		"includeExternalMedia": {"1"},
+		"title.value":          {title},
+		"title.locked":         {"1"},
+		"titleSort.value":      {SortTitle(title)},
+		"titleSort.locked":     {"1"},
+	}
+	if artist != "" {
+		args.Set("originalTitle.value", artist)
+		args.Set("originalTitle.locked", "1")
+	} else {
+		args.Set("originalTitle.value", "")
+		args.Set("originalTitle.locked", "0")
+	}
+	if edit.TrackNumSet {
+		if edit.TrackNumber > 0 {
+			args.Set("index.value", strconv.Itoa(edit.TrackNumber))
+			args.Set("index.locked", "1")
+		} else {
+			args.Set("index.value", "")
+			args.Set("index.locked", "0")
+		}
+	}
+	body, err := c.request(ctx, http.MethodPut, "/library/sections/"+section+"/all?"+args.Encode())
+	if err != nil {
+		if strings.Contains(err.Error(), "denied access") {
+			return errors.New("Plex denied editing this track. Only the server admin can update metadata.")
+		}
+		return err
+	}
+	body.Close()
+
+	if needAlbum {
+		albumArgs := url.Values{
+			"type":                 {"9"},
+			"id":                   {albumID},
+			"includeExternalMedia": {"1"},
+		}
+		if edit.AlbumSet {
+			// Plex requires artist.id.value (the album's parent artist ratingKey)
+			// when renaming an album via type=9, or it rejects the PUT with HTTP 400.
+			albumArgs.Set("artist.id.value", artistID)
+			albumArgs.Set("title.value", album)
+			albumArgs.Set("title.locked", "1")
+			albumArgs.Set("titleSort.value", SortTitle(album))
+			albumArgs.Set("titleSort.locked", "1")
+		}
+		if edit.YearSet {
+			// Plex albums store release year on originallyAvailableAt (YYYY-MM-DD),
+			// not on a writable year field.
+			if date := formatAlbumDate(edit.ReleaseDate, edit.Year); date != "" {
+				albumArgs.Set("originallyAvailableAt.value", date)
+				albumArgs.Set("originallyAvailableAt.locked", "1")
+			} else {
+				albumArgs.Set("originallyAvailableAt.value", "")
+				albumArgs.Set("originallyAvailableAt.locked", "0")
+			}
+		}
+		ab, err := c.request(ctx, http.MethodPut, "/library/sections/"+section+"/all?"+albumArgs.Encode())
+		if err != nil {
+			if strings.Contains(err.Error(), "denied access") {
+				return errors.New("Track saved, but Plex denied editing the album.")
+			}
+			return fmt.Errorf("Track saved, but updating the album failed: %w", err)
+		}
+		ab.Close()
+	}
+	return nil
 }
 
 func (c *Client) Stream(part string) (string, string, error) {

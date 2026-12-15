@@ -10,7 +10,7 @@ package tui
 
 import (
 	"context"
-	"math/rand/v2"
+	"fmt"
 	"os"
 	"os/exec"
 	"slices"
@@ -20,6 +20,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/iamteedoh/musicTUI/internal/audio"
 	"github.com/iamteedoh/musicTUI/internal/lyrics"
+	"github.com/iamteedoh/musicTUI/internal/model"
 	"github.com/iamteedoh/musicTUI/internal/mpris"
 	"github.com/iamteedoh/musicTUI/internal/studio"
 	"github.com/iamteedoh/musicTUI/internal/tui/components"
@@ -272,12 +273,17 @@ func (d *Desktop) finishStream(b *broadcast, e audio.Event) {
 	b.position = max(b.position, e.PositionMs)
 	if b.complete(e) {
 		b.position = 0
-		i, ok := b.list.next(1, true)
+		list := b.list
+		wrapped := list.repeat == model.RepeatContext && list.at+1 >= len(list.tracks)
+		i, ok := list.next(1, true)
 		if !ok {
 			d.holdStream(b, "Queue ended")
 			return
 		}
-		list := b.list
+		if wrapped {
+			list.reshuffleWrap()
+			i = 0
+		}
 		list.at = i
 		if d.tune(list, 0) == nil {
 			// Even a local failure starting the bridge should leave Play
@@ -337,7 +343,7 @@ func (d *Desktop) streamState(s data) {
 					remain += t.MS
 				}
 			}
-			s["StreamRows"], s["StreamAt"], s["Repeat"] = all, b.list.at, b.list.repeat
+			s["StreamRows"], s["StreamAt"], s["Repeat"], s["Shuffle"] = all, b.list.at, b.list.repeat, b.list.shuffle
 			s["StreamID"] = r.ID
 			s["QueueMS"] = remain
 		}
@@ -392,15 +398,22 @@ func (d *Desktop) handleStream(msg tea.Msg) (bool, tea.Cmd) {
 	x, action := msg.(Action)
 	if action && x.Op == "stream" {
 		switch x.Key {
-		case "play", "list", "append":
+		case "play", "list", "shuffleList", "append":
 			if d.catalog == nil {
 				return true, nil
 			}
 			keys := x.IDs
-			if x.Key != "list" {
+			if x.Key != "list" && x.Key != "shuffleList" {
 				keys = []string{x.Text}
 			}
-			list := streamList{tracks: d.catalog.Select(keys), at: x.Index}
+			selected := d.catalog.Select(keys)
+			list := streamList{tracks: selected, at: x.Index}
+			if x.Key == "shuffleList" && len(selected) > 0 {
+				d.a.setShuffle(true)
+				list = newShuffledStreamList(selected, -1)
+			} else if x.Key == "list" && d.a.queue.Shuffle && len(selected) >= 2 && list.music() {
+				list = newShuffledStreamList(selected, x.Index)
+			}
 			if x.Key == "append" {
 				if b == nil || !b.list.music() || len(list.tracks) != 1 || !list.tracks[0].Streaming() {
 					d.emit("notice", "Cannot add this track. Refresh the search and try again")
@@ -534,8 +547,18 @@ func (d *Desktop) handleStream(msg tea.Msg) (bool, tea.Cmd) {
 				if b.list.music() {
 					b.discardNext()
 					if x.Key == "s" {
-						rest := b.list.tracks[b.list.at+1:]
-						rand.Shuffle(len(rest), func(i, j int) { rest[i], rest[j] = rest[j], rest[i] })
+						on := !b.list.shuffle
+						n := b.list.setShuffle(on)
+						d.a.setShuffle(on)
+						if on {
+							if n > 0 {
+								d.emit("notice", fmt.Sprintf("Shuffle on · %d tracks randomized", n))
+							} else {
+								d.emit("notice", "Shuffle on")
+							}
+						} else {
+							d.emit("notice", "Shuffle off")
+						}
 					} else {
 						b.list.repeat = b.list.repeat.Next()
 					}
@@ -550,6 +573,11 @@ func (d *Desktop) handleStream(msg tea.Msg) (bool, tea.Cmd) {
 		case "seek":
 			if !b.item.Live && b.item.MS > 0 {
 				seek(max(0, min(int64(x.Value), b.item.MS-1)))
+			}
+			return true, nil
+		case "seekBy":
+			if !b.item.Live && b.item.MS > 0 {
+				seek(max(0, min(b.position+int64(x.Value), b.item.MS-1)))
 			}
 			return true, nil
 		case "lyrics":

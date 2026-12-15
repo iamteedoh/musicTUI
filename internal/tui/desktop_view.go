@@ -124,14 +124,26 @@ func (idx artIndex) register(c *plex.Client, path string) string {
 }
 
 type row struct {
-	Index                          int
-	Kind, Name, Artist, Album, Art string
-	MS                             int64
-	Plex                           bool
+	Index                              int
+	ID, Kind, Name, Artist, Album, Art string
+	MS                                 int64
+	Year                               int
+	TrackNum                           uint32
+	Plex                               bool
 }
 
 func (idx artIndex) track(t model.Track, c *plex.Client, i int) row {
-	r := row{Kind: "track", Index: i, Name: t.Name, Artist: t.ArtistNames(), MS: t.Duration.Milliseconds(), Plex: t.PlexPart != ""}
+	r := row{
+		ID:       t.ID,
+		Kind:     "track",
+		Index:    i,
+		Name:     t.Name,
+		Artist:   t.ArtistNames(),
+		MS:       t.Duration.Milliseconds(),
+		Year:     t.Year,
+		TrackNum: t.TrackNumber,
+		Plex:     t.PlexPart != "",
+	}
 	if !r.Plex {
 		c = nil
 	}
@@ -257,14 +269,14 @@ func (d *Desktop) snapshot() data {
 	}
 	s := data{
 		"MixFade": a.mixFade,
-		"Status":  a.noticeMessage(), "Playing": a.playback.IsPlaying, "Volume": a.playback.Volume, "Repeat": a.queue.Repeat,
+		"Status":  a.noticeMessage(), "Playing": a.playback.IsPlaying, "Volume": a.playback.Volume, "Repeat": a.queue.Repeat, "Shuffle": a.queue.Shuffle,
 		"Position": a.playback.Position.Milliseconds(), "Current": a.playback.Track != nil,
 		"Plex": b.client != nil, "Library": b.profile.Library.Title, "PlexCount": len(b.all), "PlexStage": b.stage,
-		"Busy": b.cancel != nil, "Pin": b.pin.Code, "PlexError": b.err, "Password": b.password, "Filter": b.query,
+		"Busy": b.cancel != nil, "Pin": b.pin.Code, "PlexError": b.err, "Password": b.password, "Filter": b.query, "FilterField": b.normalizedFilterField(),
 		"Spotify": a.client != nil, "User": a.home.Username, "Client": a.auth != nil, "Waiting": a.home.AuthURL != "",
 		"SpotifyBackend": spotifyBackend, "SoloistPipeWire": cachedSoloistPipeWire(),
 		"CookiesFrom": config.NormalizeCookiesBrowser(a.config.YTDLPCookiesFrom), "CookieChoices": config.CookiesBrowserChoices,
-		"EQ": a.config.Equalizer, "Bypass": a.config.Bypass, "Presets": config.Presets, "Theme": a.config.Theme, "Check": a.config.CheckDuplicates,
+		"EQ": a.config.Equalizer, "Bypass": a.config.Bypass, "Presets": config.Presets, "Theme": a.config.Theme, "Check": a.config.CheckDuplicates, "AutoEnrichPlex": a.config.AutoEnrichPlexEnabled(),
 		"Offset": a.config.LyricOffset, "LineOffset": a.config.LyricLines, "Delay": a.lyricPosition() - a.playback.Position.Milliseconds(),
 		"Lines": desktopLyrics(a.lyrics), "Plain": a.lyrics.PlainText, "Synced": a.lyrics.Synced, "Fetching": a.lyrics.Loading, "LyricError": a.lyrics.Error,
 		"QueueMS": remaining, "QueueTotal": a.queue.Len(), "At": a.queue.Index, "Undo": a.edit.undo != nil,

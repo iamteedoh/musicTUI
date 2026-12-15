@@ -7,11 +7,14 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
@@ -32,6 +35,50 @@ const (
 	plexBrowse
 )
 
+type plexSortMode int
+
+const (
+	plexSortAuto plexSortMode = iota
+	plexSortTitle
+	plexSortArtist
+	plexSortAlbum
+)
+
+const (
+	plexFilterAll    = "all"
+	plexFilterTitle  = "title"
+	plexFilterArtist = "artist"
+	plexFilterAlbum  = "album"
+)
+
+var plexFilterFields = []string{plexFilterAll, plexFilterTitle, plexFilterArtist, plexFilterAlbum}
+
+func normalizePlexFilterField(field string) string {
+	switch strings.ToLower(strings.TrimSpace(field)) {
+	case "title", "song", "track":
+		return plexFilterTitle
+	case "artist":
+		return plexFilterArtist
+	case "album":
+		return plexFilterAlbum
+	default:
+		return plexFilterAll
+	}
+}
+
+func plexFilterFieldLabel(field string) string {
+	switch normalizePlexFilterField(field) {
+	case plexFilterTitle:
+		return "Title"
+	case plexFilterArtist:
+		return "Artist"
+	case plexFilterAlbum:
+		return "Album"
+	default:
+		return "All"
+	}
+}
+
 type plexBrowser struct {
 	profile, pending     plex.Profile
 	pin                  plex.PIN
@@ -41,6 +88,8 @@ type plexBrowser struct {
 	client               *plex.Client
 	stage                plexStage
 	server, token, query string
+	filterField          string
+	sortMode             plexSortMode
 	password, filtering  bool
 	choices              []plex.Library
 	selected             int
@@ -49,20 +98,22 @@ type plexBrowser struct {
 	err                  string
 	cancel               context.CancelFunc
 	generation           int
+	editOrig             *model.Track
 }
 
 type connectSavedPlex struct{}
 
 type plexResult struct {
-	link       *plex.Link
-	pin        plex.PIN
-	servers    []plex.Server
-	generation int
-	profile    plex.Profile
-	client     *plex.Client
-	choices    []plex.Library
-	tracks     []model.Track
-	err        error
+	link         *plex.Link
+	pin          plex.PIN
+	servers      []plex.Server
+	generation   int
+	profile      plex.Profile
+	client       *plex.Client
+	choices      []plex.Library
+	tracks       []model.Track
+	hasOverrides bool
+	err          error
 }
 
 func (a *App) openPlex() {
@@ -98,6 +149,9 @@ func (b *plexBrowser) request(p plex.Profile) tea.Cmd {
 				r.choices, r.err = c.Libraries(ctx)
 			} else {
 				r.tracks, r.err = c.Tracks(ctx, p.Library)
+				if r.err == nil {
+					r.hasOverrides = plex.ApplyTrackOverrides(p.Server, r.tracks)
+				}
 			}
 		}
 		return r
@@ -152,7 +206,12 @@ func (a App) plexLoaded(r plexResult) (tea.Model, tea.Cmd) {
 		b.servers = nil
 		b.stage = plexBrowse
 		b.all = r.tracks
+		b.sortMode = detectPlexSortMode(b.all)
+		if r.hasOverrides && len(b.all) > 1 {
+			sortPlexTracks(b.all, b.sortMode)
+		}
 		b.query = ""
+		b.filterField = plexFilterAll
 		b.list = components.Library{Tracks: b.all, Total: uint32(len(b.all))}
 		selected := a.pls.selected || a.config.Spotify.ClientID == "" || a.view == model.ViewPlex
 		if a.pls.cancel != nil {
@@ -174,17 +233,262 @@ func (a App) plexLoaded(r plexResult) (tea.Model, tea.Cmd) {
 	return a, nil
 }
 
-func (b *plexBrowser) filter() {
-	q := strings.ToLower(strings.TrimSpace(b.query))
-	matches := b.all
-	if q != "" {
-		matches = nil
-		for _, t := range b.all {
-			album := ""
-			if t.Album != nil {
-				album = t.Album.Name
+func plexAlbumName(t model.Track) string {
+	if t.Album == nil {
+		return ""
+	}
+	return t.Album.Name
+}
+
+func cmpNonEmptySortKey(a, b string) int {
+	ka, kb := plex.SortKey(a), plex.SortKey(b)
+	if ka == kb {
+		return cmp.Compare(strings.ToLower(strings.TrimSpace(a)), strings.ToLower(strings.TrimSpace(b)))
+	}
+	if ka == "" {
+		return 1
+	}
+	if kb == "" {
+		return -1
+	}
+	return cmp.Compare(ka, kb)
+}
+
+func comparePlexTracks(a, b model.Track, mode plexSortMode) int {
+	switch mode {
+	case plexSortArtist:
+		if c := cmpNonEmptySortKey(a.ArtistNames(), b.ArtistNames()); c != 0 {
+			return c
+		}
+		if c := cmpNonEmptySortKey(plexAlbumName(a), plexAlbumName(b)); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.DiscNumber, b.DiscNumber); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.TrackNumber, b.TrackNumber); c != 0 {
+			return c
+		}
+		if c := cmpNonEmptySortKey(a.Name, b.Name); c != 0 {
+			return c
+		}
+	case plexSortAlbum:
+		if c := cmpNonEmptySortKey(plexAlbumName(a), plexAlbumName(b)); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.DiscNumber, b.DiscNumber); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.TrackNumber, b.TrackNumber); c != 0 {
+			return c
+		}
+		if c := cmpNonEmptySortKey(a.Name, b.Name); c != 0 {
+			return c
+		}
+		if c := cmpNonEmptySortKey(a.ArtistNames(), b.ArtistNames()); c != 0 {
+			return c
+		}
+	default: // plexSortTitle
+		if c := cmpNonEmptySortKey(a.Name, b.Name); c != 0 {
+			return c
+		}
+		if c := cmpNonEmptySortKey(a.ArtistNames(), b.ArtistNames()); c != 0 {
+			return c
+		}
+		if c := cmpNonEmptySortKey(plexAlbumName(a), plexAlbumName(b)); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.DiscNumber, b.DiscNumber); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.TrackNumber, b.TrackNumber); c != 0 {
+			return c
+		}
+	}
+	return cmp.Compare(a.ID, b.ID)
+}
+
+// detectPlexSortMode infers the natural list order returned by Plex so edited
+// tracks settle into the right position without disturbing the server's ordering.
+func detectPlexSortMode(tracks []model.Track) plexSortMode {
+	if len(tracks) < 2 {
+		return plexSortTitle
+	}
+	step := max(1, (len(tracks)-1)/500)
+	var titlePairs, titleAsc int
+	var artistPairs, artistAsc int
+	var albumPairs, albumAsc int
+	var numPairs, numAsc int
+	for i := 0; i < len(tracks)-1; i += step {
+		a, b := tracks[i], tracks[i+1]
+		if c := cmpNonEmptySortKey(a.Name, b.Name); c != 0 {
+			titlePairs++
+			if c < 0 {
+				titleAsc++
 			}
-			if strings.Contains(strings.ToLower(t.Name+" "+t.ArtistNames()+" "+album), q) {
+		}
+		if c := cmpNonEmptySortKey(a.ArtistNames(), b.ArtistNames()); c != 0 {
+			artistPairs++
+			if c < 0 {
+				artistAsc++
+			}
+		}
+		if c := cmpNonEmptySortKey(plexAlbumName(a), plexAlbumName(b)); c != 0 {
+			albumPairs++
+			if c < 0 {
+				albumAsc++
+			}
+		}
+		if a.DiscNumber != b.DiscNumber {
+			numPairs++
+			if a.DiscNumber < b.DiscNumber {
+				numAsc++
+			}
+		} else if a.TrackNumber != b.TrackNumber {
+			numPairs++
+			if a.TrackNumber < b.TrackNumber {
+				numAsc++
+			}
+		}
+	}
+	ratio := func(asc, total int) float64 {
+		if total == 0 {
+			return 0
+		}
+		return float64(asc) / float64(total)
+	}
+	titleR := ratio(titleAsc, titlePairs)
+	artistR := ratio(artistAsc, artistPairs)
+	albumR := ratio(albumAsc, albumPairs)
+	if artistPairs > 0 && artistR >= 0.85 && artistR > titleR {
+		return plexSortArtist
+	}
+	if albumPairs > 0 && albumR >= 0.85 && albumR > titleR && albumR > artistR {
+		return plexSortAlbum
+	}
+	if artistPairs == 0 && albumPairs == 0 && numPairs > 0 && ratio(numAsc, numPairs) >= 0.85 && ratio(numAsc, numPairs) > titleR {
+		return plexSortArtist
+	}
+	return plexSortTitle
+}
+
+func sortPlexTracks(tracks []model.Track, mode plexSortMode) {
+	if len(tracks) < 2 {
+		return
+	}
+	if mode == plexSortAuto {
+		mode = plexSortTitle
+	}
+	slices.SortStableFunc(tracks, func(a, b model.Track) int {
+		return comparePlexTracks(a, b, mode)
+	})
+}
+
+type plexQueryTerm struct {
+	field string
+	text  string
+}
+
+func parsePlexQuery(raw string) []plexQueryTerm {
+	var tokens []string
+	var cur strings.Builder
+	inQuote := false
+	for _, r := range raw {
+		switch {
+		case r == '"':
+			inQuote = !inQuote
+		case !inQuote && unicode.IsSpace(r):
+			if cur.Len() > 0 {
+				tokens = append(tokens, cur.String())
+				cur.Reset()
+			}
+		default:
+			cur.WriteRune(r)
+		}
+	}
+	if cur.Len() > 0 {
+		tokens = append(tokens, cur.String())
+	}
+	var terms []plexQueryTerm
+	for _, tok := range tokens {
+		low := strings.ToLower(strings.TrimSpace(tok))
+		if low == "" {
+			continue
+		}
+		term := plexQueryTerm{text: low}
+		if prefix, rest, ok := strings.Cut(low, ":"); ok && rest != "" {
+			switch prefix {
+			case "artist":
+				term = plexQueryTerm{field: plexFilterArtist, text: rest}
+			case "title", "song", "track":
+				term = plexQueryTerm{field: plexFilterTitle, text: rest}
+			case "album":
+				term = plexQueryTerm{field: plexFilterAlbum, text: rest}
+			}
+		}
+		terms = append(terms, term)
+	}
+	return terms
+}
+
+func plexTrackMatches(t model.Track, terms []plexQueryTerm, defaultField string) bool {
+	if len(terms) == 0 {
+		return true
+	}
+	title := strings.ToLower(t.Name)
+	artist := strings.ToLower(t.ArtistNames())
+	album := strings.ToLower(plexAlbumName(t))
+	scope := normalizePlexFilterField(defaultField)
+	for _, term := range terms {
+		f := scope
+		if term.field != "" {
+			f = term.field
+		}
+		switch f {
+		case plexFilterTitle:
+			if !strings.Contains(title, term.text) {
+				return false
+			}
+		case plexFilterArtist:
+			if !strings.Contains(artist, term.text) {
+				return false
+			}
+		case plexFilterAlbum:
+			if !strings.Contains(album, term.text) {
+				return false
+			}
+		default:
+			if !strings.Contains(title, term.text) && !strings.Contains(artist, term.text) && !strings.Contains(album, term.text) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (b *plexBrowser) normalizedFilterField() string {
+	return normalizePlexFilterField(b.filterField)
+}
+
+func (b *plexBrowser) cycleFilterField(delta int) {
+	cur := b.normalizedFilterField()
+	idx := slices.Index(plexFilterFields, cur)
+	if idx < 0 {
+		idx = 0
+	}
+	n := len(plexFilterFields)
+	b.filterField = plexFilterFields[(idx+delta%n+n)%n]
+	b.filter()
+}
+
+func (b *plexBrowser) filter() {
+	terms := parsePlexQuery(b.query)
+	matches := b.all
+	if len(terms) > 0 {
+		matches = nil
+		field := b.normalizedFilterField()
+		for _, t := range b.all {
+			if plexTrackMatches(t, terms, field) {
 				matches = append(matches, t)
 			}
 		}
@@ -195,6 +499,7 @@ func (b *plexBrowser) filter() {
 func (b *plexBrowser) clearFilter() {
 	selected := b.list.SelectedTrack()
 	b.query = ""
+	b.filterField = plexFilterAll
 	b.filtering = false
 	b.filter()
 	if selected != nil {
@@ -247,6 +552,10 @@ func (a App) handlePlexKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			b.clearFilter()
 		case "enter":
 			b.filtering = false
+		case "tab", "ctrl+f":
+			b.cycleFilterField(1)
+		case "shift+tab", "backtab":
+			b.cycleFilterField(-1)
 		default:
 			editField(&b.query, msg)
 			b.filter()
@@ -551,18 +860,19 @@ func (a App) plexView(w, h int) string {
 		case plexBrowse:
 			title := b.profile.Library.Label()
 			if b.filtering || b.query != "" {
-				title = "/ " + b.query
+				scope := plexFilterFieldLabel(b.filterField)
+				title = fmt.Sprintf("/ [%s] %s", scope, b.query)
 				if b.filtering {
 					title += "▏"
 				}
 			}
 			b.list.PlayingTrackID = a.library.PlayingTrackID
-			hint := components.TrackHints(th, w)
+			hint := components.PlexTrackHints(th, w)
 			if b.filtering {
-				hint = "Enter  Done   Esc  Clear"
+				hint = "Tab  Field (All·Title·Artist·Album)   Enter  Done   Esc  Clear"
 			}
 			if len(b.list.Tracks) == 0 {
-				return " " + accent.Render(ansi.Truncate(title, w-2, "…")) + "\n " + dim.Render("No matches · Esc to clear")
+				return " " + accent.Render(ansi.Truncate(title, w-2, "…")) + "\n " + dim.Render("No matches · Tab to switch field · Esc to clear")
 			}
 			return b.list.TrackTable(th, w, h, title, hint)
 		}

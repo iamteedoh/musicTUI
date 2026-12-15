@@ -45,6 +45,11 @@ const search = $('#search'),
   toastEl = $('#toast'),
   playEl = $('#play'),
   muteEl = $('#mute'),
+  shuffleEl = $('#shuffle'),
+  rewindEl = $('#rewind'),
+  rewind1El = $('#rewind1'),
+  forward1El = $('#forward1'),
+  forwardEl = $('#forward'),
   repeatEl = $('#repeat'),
   presetEl = $('#preset'),
   bypassEl = $('#bypass'),
@@ -70,7 +75,9 @@ let state = {},
   cachedLines = [],
   lastVolume = 65,
   toastTimer,
+  filterTimer,
   modalType = '',
+  editingTrackID = '',
   reply = Promise.resolve(),
   dragging = false,
   sliding = false
@@ -377,6 +384,7 @@ function render(data) {
   text('#artist', s?.Artist || (data.Busy ? 'Connecting to Plex' : 'Listen with Plex or Spotify'))
   text('#album', s?.Album)
   update($('#art'), art(s))
+  const editBtn = s?.Plex && !data.Broadcast && data.Plex ? btn('editSong', 'Edit info', 'pencil') : ''
   update(
     $('#songActions'),
     data.Broadcast
@@ -384,9 +392,10 @@ function render(data) {
           ? `<button class="chip" data-go="${s.Kind}">${icon('audio-lines')}${Services.providers[s.Kind]}</button>`
           : '') + btn('studio:stop', data.StreamRows ? 'End stream' : 'Return to music', 'corner-up-left')
       : data.MixFade
-        ? btn('mixStatus', 'DJ Automix · ' + data.MixFade / 1000 + ' s', 'disc-album')
+        ? btn('mixStatus', 'DJ Automix · ' + data.MixFade / 1000 + ' s', 'disc-album') + editBtn
         : s
           ? `<button class="chip" data-do="origin">${icon(s.Plex ? 'server' : 'radio')}${source}</button>` +
+            editBtn +
             (data.Current || data.QueueTotal ? '' : btn('add', 'Queue', 'plus'))
           : data.Busy
             ? ''
@@ -400,20 +409,35 @@ function render(data) {
   playEl.title = activity ? 'Cancel stream (Space)' : data.Playing ? 'Pause (Space)' : playLabel
   playEl.setAttribute('aria-label', playEl.title)
   update(muteEl, icon(data.Volume ? 'volume-2' : 'volume-x'))
+  if (shuffleEl) {
+    shuffleEl.classList.toggle('on', Boolean(data.Shuffle))
+    shuffleEl.setAttribute('aria-pressed', String(Boolean(data.Shuffle)))
+    shuffleEl.title = data.Shuffle ? 'Shuffle on (S)' : 'Shuffle off (S)'
+  }
   update(repeatEl, icon(data.Repeat === 2 ? 'repeat-1' : 'repeat'))
   repeatEl.classList.toggle('on', data.Repeat !== 0)
   repeatEl.title = 'Repeat ' + ['off', 'queue', 'track'][data.Repeat]
   slider(volume, data.Volume)
   volume.title = data.Volume + '%'
   seek.max = s?.MS || 1
-  seek.disabled = !s?.MS || !data.Current
+  const canSeek = Boolean(s?.MS && data.Current && !data.Live)
+  seek.disabled = !canSeek
+  if (rewindEl) rewindEl.disabled = !canSeek
+  if (rewind1El) rewind1El.disabled = !canSeek
+  if (forward1El) forward1El.disabled = !canSeek
+  if (forwardEl) forwardEl.disabled = !canSeek
   text('#duration', data.Live ? 'LIVE' : s?.MS ? fmt(s.MS) : '0:00')
   $('[data-do=save]').disabled = Boolean(data.Broadcast)
   Scenes.playerVolume(data.Volume, Boolean(s?.Plex || data.Broadcast))
   Meters.update(data)
   Scenes.update(data.Playing, s?.Name || '')
 
-  if (state.Filter !== old.Filter && document.activeElement !== search && view !== 'spotify')
+  if (
+    state.Filter !== old.Filter &&
+    document.activeElement !== search &&
+    document.activeElement?.id !== 'plexSearch' &&
+    view !== 'spotify'
+  )
     search.value = state.Filter || ''
   // Only reset scroll to top when viewing lyrics for a new song; never jump
   // the Queue list back to the top when selecting a track in the queue.
@@ -428,11 +452,13 @@ function row(r, op) {
     isTrack = r.Kind === 'track'
   const id = `${op}:${r.Index}`
   const selected = op === 'row' && view === 'lists' && r.Index === state.Selected
+  const isPlaylistRow = op === 'row' && view === 'lists' && r.Kind === 'playlist'
   return `<div class="row ${current ? 'here' : selected ? 'selected' : ''}" data-id="${id}" tabindex="0" role="button" title="${esc(r.Name + ' · ' + (r.Artist || r.Kind))}">
  <div class="artwork">${art(r)}</div><div class="summary"><b>${esc(r.Name)}</b><span>${esc(r.Artist || r.Kind)}</span></div>
  ${op === 'row' && r.Album ? `<div class="album truncate">${esc(r.Album)}</div>` : ''}
  ${current && state.Playing ? '<i>' + icon('audio-lines') + '</i>' : r.MS ? `<time>${fmt(r.MS)}</time>` : ''}
  ${!q && isTrack ? action('append:' + id, 'plus', 'Add to queue') : ''}
+ ${isPlaylistRow ? action('do:' + id + ':Z', 'shuffle', 'Shuffle play playlist') : ''}
  ${isTrack || (op === 'row' && view === 'lists' && !state.PlexLists) ? action('options:' + id, 'ellipsis', 'More actions') : icon('chevron-right')}</div>`
 }
 const group = (name, controls = '') =>
@@ -627,13 +653,35 @@ function highlight(pos = livePosition()) {
     }
   }
 }
+function plexSearchPlaceholder(field) {
+  switch (field) {
+    case 'artist':
+      return 'Search Plex by artist…'
+    case 'title':
+      return 'Search Plex by song title…'
+    case 'album':
+      return 'Search Plex by album…'
+    default:
+      return 'Search Plex by artist, song title, or album…'
+  }
+}
+function schedulePlexFilter(text, field = '') {
+  clearTimeout(filterTimer)
+  filterTimer = setTimeout(() => {
+    send('filter', field, 0, { Text: text })
+  }, 110)
+}
 function screenView() {
   search.placeholder = Services.native(view)
     ? 'Search ' + Services.providers[view]
     : view === 'spotify' || (!state.Plex && state.Spotify)
       ? 'Search Spotify'
-      : 'Search tracks, artists, albums'
-  const focused = document.activeElement.closest('[data-id]')
+      : plexSearchPlaceholder(state.FilterField)
+  const focused = document.activeElement?.closest?.('[data-id]')
+  const wasPlexSearch = document.activeElement?.id === 'plexSearch'
+  const plexDraft = wasPlexSearch ? document.activeElement.value : null
+  const plexSelStart = wasPlexSearch ? document.activeElement.selectionStart : null
+  const plexSelEnd = wasPlexSearch ? document.activeElement.selectionEnd : null
   const player = view === 'player'
   body.classList.toggle('browsing', !player)
   browser.hidden = player
@@ -661,6 +709,18 @@ function screenView() {
     const content = page()
     update(browser, content + mini)
     if (view === 'settings') syncVisualSettings()
+    if (wasPlexSearch) {
+      const input = $('#plexSearch')
+      if (input) {
+        if (plexDraft !== null && input.value !== plexDraft) input.value = plexDraft
+        input.focus({ preventScroll: true })
+        if (plexSelStart !== null && plexSelEnd !== null) {
+          try {
+            input.setSelectionRange(plexSelStart, plexSelEnd)
+          } catch {}
+        }
+      }
+    }
     const list = browser.querySelector('.scroll')
     if (list) {
       list.scrollTop = oldScroll
@@ -890,6 +950,7 @@ function page() {
       option('Theme', btn('themes', chosenTheme(a.Theme)?.Name || 'Auto', 'palette')) +
       sourceSettings() +
       option('Check duplicate playlists on startup', btn('duplicates', a.Check ? 'On' : 'Off')) +
+      option('Auto-pull missing Plex album, year & track # on edit', btn('autoEnrichPlex', a.AutoEnrichPlex ? 'On' : 'Off')) +
       option(
         'Lyrics timing',
         btn('earlier', '−100 ms') +
@@ -904,8 +965,11 @@ function page() {
       'Keyboard media buttons': 'Play / Pause · Previous · Next · Stop',
       'Play / pause': 'Space',
       'Next / previous': 'N / P',
+      'Seek back / forward (1s)': '( ) / Alt+← →',
+      'Seek back / forward (10s / 30s)': '← → / < >  (Shift ±30s)',
       'Volume / mute': '+ − / M',
       'Shuffle / repeat': 'S / R',
+      'Edit Plex track info': 'E',
       'Find music': '/',
       'Queue / playlists': 'Q / F2',
       'Plex / Spotify': 'Shift P / Ctrl L',
@@ -924,7 +988,7 @@ function page() {
       'Browse / play': 'J K / Enter',
       'Track actions': '.',
       'Queue / play next / save': 'A / Shift N / Shift S',
-      'Queue or play list': 'Shift A / Shift L',
+      'Queue / play / shuffle list': 'Shift A / Shift L / Shift Z',
       'Return to player': 'Esc',
     })
       .map(([key, v]) => `<div class="setting">${key}<kbd>${v}</kbd></div>`)
@@ -938,13 +1002,34 @@ function page() {
   if (view !== a.View) return box('Loading…', '')
   let heading = { plex: 'Plex Music', spotify: 'Spotify', liked: 'Liked songs', lists: 'Playlists' }[view]
   let tools = '',
+    searchBar = '',
     sub = '',
     rows = a.Rows || []
-  if (view === 'plex')
+  if (view === 'plex') {
+    const field = a.FilterField || 'all'
     tools =
       action('plex:b', 'folder-open', 'Change library') +
       action('server', 'server', 'Change server') +
-      (a.Filter ? btn('nofilter', 'Clear filter', 'x') : '')
+      (a.Filter || field !== 'all' ? btn('nofilter', 'Clear search', 'x') : '')
+    searchBar =
+      `<div class="plexSearchBar">` +
+      `<div class="plexSearchInput">${icon('search')}<input id="plexSearch" type="search" value="${esc(a.Filter || '')}" placeholder="${esc(plexSearchPlaceholder(field))}" aria-label="Search Plex Music" autocomplete="off">${a.Filter ? action('nofilter', 'x', 'Clear search') : ''}</div>` +
+      `<div class="plexSearchScopes" role="group" aria-label="Search by field">` +
+      [
+        ['all', 'All'],
+        ['artist', 'Artist'],
+        ['title', 'Title'],
+        ['album', 'Album'],
+      ]
+        .map(
+          ([key, label]) =>
+            `<button type="button" class="chip${field === key ? ' chosen' : ''}" data-do="filterField:${key}" aria-pressed="${field === key}">${label}</button>`,
+        )
+        .join('') +
+      `</div>` +
+      (a.Filter ? `<span class="plexSearchCount">${a.Total.toLocaleString()} of ${(a.PlexCount || 0).toLocaleString()}</span>` : '') +
+      `</div>`
+  }
   if (view === 'lists') {
     if (a.Playlist) {
       heading = a.Playlist
@@ -966,6 +1051,7 @@ function page() {
   }
   if (rows.length && rows[0].Kind === 'track')
     tools +=
+      action('shuffleall', 'shuffle', 'Shuffle play') +
       action('playall', 'circle-play', 'Play list from here') +
       action('queueall', 'list-plus', 'Add list to queue')
   const top = `<div class="toolbar"><h2 class="truncate">${esc(heading)}</h2><div class="spacer"></div>${tools}</div>`
@@ -983,13 +1069,36 @@ function page() {
           : 'No matching tracks.')
   return (
     top +
+    searchBar +
     nav +
     `<div class="scroll">${sub || (rows.length ? rows.map((r) => row(r, 'row')).join('') : `<div class="empty">${esc(empty)}</div>`)}</div>`
   )
 }
+function rowData(op, i) {
+  if (op === 'queue') return (state.Queue || []).find((r) => r.Index === i)
+  if (op === 'pick') return (state.Picks || []).find((r) => r.Index === i)
+  if (op === 'row') return (state.Rows || []).find((r) => r.Index === i)
+  return null
+}
+function openPlexEdit(r) {
+  if (!r?.Plex || !r.ID || !state.Plex) return
+  editingTrackID = r.ID
+  const html =
+    field('title', 'Title', false, r.Name || '') +
+    field('artist', 'Artist', false, r.Artist || '') +
+    field('album', 'Album', false, r.Album || '') +
+    '<div class="editRow">' +
+    field('year', 'Year', false, r.Year ? String(r.Year) : '') +
+    field('trackNum', 'Track #', false, r.TrackNum ? String(r.TrackNum) : '') +
+    '</div>' +
+    '<p class="editHint">Changes write back to Plex and lock edited fields. Leave album, year, or track # blank to pull them automatically from the web using title and artist.</p>' +
+    '<p class="error" id="editError"></p>'
+  showDialog('plexEdit', 'Edit Plex track info', html, btn('cancel', 'Cancel') + primary('savePlexEdit', 'Save to Plex'))
+}
 function options(anchor, op, i) {
   const id = op + ':' + i,
-    q = op === 'queue'
+    q = op === 'queue',
+    entry = rowData(op, i)
   const songActions = q
     ? [
         ['do:' + id + ':K', 'Move up', 'arrow-up'],
@@ -1005,6 +1114,9 @@ function options(anchor, op, i) {
     ...songActions,
     ['do:' + id + ':S', 'Save to playlist', 'bookmark-plus'],
   ]
+  if (entry?.Plex && state.Plex) {
+    items.push(['editRow:' + op + ':' + i, 'Edit track info', 'pencil'])
+  }
   if (view === 'lists' && op === 'row' && !state.PlexLists) {
     if (state.Playlist)
       items.push(
@@ -1014,6 +1126,7 @@ function options(anchor, op, i) {
     else
       items = [
         ['do:' + id + ':enter', 'Open', 'list-music'],
+        ['do:' + id + ':Z', 'Shuffle play', 'shuffle'],
         ['do:' + id + ':e', 'Edit', 'pencil'],
         ['do:' + id + ':d', 'Remove', 'trash-2'],
       ]
@@ -1049,6 +1162,14 @@ function run(cmd, el) {
       return navigate('mix')
     case 'home':
       return navigate('player')
+    case 'rewind':
+      return send('seekBy', '', 0, { Value: -10000 })
+    case 'rewind1':
+      return send('seekBy', '', 0, { Value: -1000 })
+    case 'forward1':
+      return send('seekBy', '', 0, { Value: 1000 })
+    case 'forward':
+      return send('seekBy', '', 0, { Value: 10000 })
     case 'play':
       return a.Song ? transport(' ') : navigate(a.Spotify ? 'liked' : 'plex')
     case 'origin':
@@ -1167,6 +1288,8 @@ function run(cmd, el) {
       return send('setting', name, 0, { Text: id || '' })
     case 'duplicates':
       return send('setting', name)
+    case 'autoEnrichPlex':
+      return send('setting', name)
     case 'spotifyBackend':
       return send('setting', 'spotifyBackend')
     case 'cookies':
@@ -1174,6 +1297,36 @@ function run(cmd, el) {
     case 'quickauth':
       cancel()
       return send('login', 'quick')
+    case 'editSong':
+      return openPlexEdit(a.Song)
+    case 'editRow':
+      return openPlexEdit(rowData(id, i))
+    case 'savePlexEdit': {
+      const val = (f) => dialog.querySelector(`[data-field="${f}"]`)?.value || ''
+      const title = val('title').trim(),
+        artist = val('artist').trim(),
+        album = val('album').trim(),
+        year = val('year').trim(),
+        trackNum = val('trackNum').trim()
+      const errEl = dialog.querySelector('#editError')
+      if (!title) {
+        if (errEl) errEl.textContent = 'Title cannot be empty'
+        return
+      }
+      if (year && !/^\d{4}$/.test(year)) {
+        if (errEl) errEl.textContent = 'Year must be a 4-digit number (or blank)'
+        return
+      }
+      if (trackNum && (!/^\d+$/.test(trackNum) || +trackNum < 1 || +trackNum > 9999)) {
+        if (errEl) errEl.textContent = 'Track # must be a positive number (or blank)'
+        return
+      }
+      const targetID = editingTrackID
+      cancel()
+      return send('plexEdit', '', 0, {
+        Text: JSON.stringify({ ID: targetID, Title: title, Artist: artist, Album: album, Year: year, TrackNum: trackNum }),
+      })
+    }
     case 'cancel':
       return cancel()
     case 'choose':
@@ -1206,8 +1359,15 @@ function run(cmd, el) {
       navigate('plex')
       return send('plex', 'c')
     case 'nofilter':
+      clearTimeout(filterTimer)
       search.value = ''
-      return send('filter')
+      if ($('#plexSearch')) $('#plexSearch').value = ''
+      return send('filter', 'clear')
+    case 'filterField': {
+      clearTimeout(filterTimer)
+      const draft = $('#plexSearch')?.value ?? search.value ?? state.Filter ?? ''
+      return send('filter', id || 'all', 0, { Text: draft })
+    }
     case 'switch':
       return send('view', id)
     case 'list':
@@ -1216,6 +1376,8 @@ function run(cmd, el) {
       return send(name, id, i, id === 'enter' ? fields(browser) : {})
     case 'more':
       return send('more')
+    case 'shuffleall':
+      return send('row', 'Z', a.Page)
     case 'queueall':
     case 'playall':
       return send('row', name === 'queueall' ? 'A' : 'L', a.Page)
@@ -1273,6 +1435,7 @@ dialog.oncancel = (e) => {
 }
 $('#lookup').onsubmit = (e) => {
   e.preventDefault()
+  clearTimeout(filterTimer)
   search.blur()
   if (Services.native(view)) {
     const field = $('#findMedia')
@@ -1288,9 +1451,28 @@ $('#lookup').onsubmit = (e) => {
   send(spotify ? 'search' : 'filter', '', 0, { Text: search.value })
 }
 search.oninput = () => {
-  if (!search.value && view === 'plex') send('filter')
+  if (view === 'plex' && state.Plex) {
+    if ($('#plexSearch')) $('#plexSearch').value = search.value
+    if (!search.value) {
+      clearTimeout(filterTimer)
+      send('filter', '', 0, { Text: '' })
+    } else {
+      schedulePlexFilter(search.value)
+    }
+  }
 }
 browser.addEventListener('input', (event) => {
+  if (event.target.id === 'plexSearch') {
+    const val = event.target.value
+    search.value = val
+    if (!val) {
+      clearTimeout(filterTimer)
+      send('filter', '', 0, { Text: '' })
+    } else {
+      schedulePlexFilter(val)
+    }
+    return
+  }
   if (event.target.id !== 'visualIntensity') return
   Scenes.visualIntensity = event.target.valueAsNumber
   syncVisualSettings()
@@ -1372,6 +1554,22 @@ document.addEventListener('keydown', (e) => {
     return
   }
   if (e.target.matches('input:not([type=range])')) {
+    if (e.target.id === 'plexSearch') {
+      if (k === 'Escape') {
+        e.preventDefault()
+        if (e.target.value) run('nofilter')
+        e.target.blur()
+        return
+      }
+      if (k === 'Enter') {
+        e.preventDefault()
+        clearTimeout(filterTimer)
+        send('filter', '', 0, { Text: e.target.value })
+        e.target.blur()
+        return
+      }
+      return
+    }
     if (k === 'Escape') e.target.blur()
     if (k === 'Enter' && e.target.id !== 'search') browser.querySelector('.primary')?.click()
     return
@@ -1396,6 +1594,12 @@ document.addEventListener('keydown', (e) => {
       e.preventDefault()
       run('retry')
     }
+    return
+  }
+  if (e.altKey && !e.metaKey && (k === 'ArrowLeft' || k === 'ArrowRight')) {
+    if (e.target === seek || e.target === volume) return
+    e.preventDefault()
+    send('seekBy', '', 0, { Value: k === 'ArrowLeft' ? -1000 : 1000 })
     return
   }
   if (e.altKey || e.metaKey) return
@@ -1429,15 +1633,25 @@ document.addEventListener('keydown', (e) => {
       send(op, k === 'Delete' ? 'd' : k, +idx)
       return
     }
+    if (op === 'row' && view === 'lists' && !state.Playlist && k === 'Z') {
+      e.preventDefault()
+      send(op, 'Z', +idx)
+      return
+    }
     if (op === 'row' && view === 'lists' && !state.PlexLists && ['d', 'e', 'c', 'm', 'R'].includes(k)) {
       e.preventDefault()
       send(op, k, +idx)
       return
     }
+    if (k === 'e' && state.Plex && rowData(op, +idx)?.Plex) {
+      e.preventDefault()
+      openPlexEdit(rowData(op, +idx))
+      return
+    }
     if (
       op !== 'queue' &&
       row.querySelector('[data-do^="append:"]') &&
-      ['N', 'a', 'S', 'A', 'L'].includes(k)
+      ['N', 'a', 'S', 'A', 'L', 'Z'].includes(k)
     ) {
       e.preventDefault()
       send(op, k, +idx)
@@ -1461,15 +1675,25 @@ document.addEventListener('keydown', (e) => {
     body.classList.remove('only')
     navigate('player')
   } else if (k === '/') {
-    search.focus()
-    search.select()
+    const target = view === 'plex' && $('#plexSearch') ? $('#plexSearch') : search
+    target.focus()
+    target.select()
   } else if (k === 'v') immersive()
   else if (k === 'V') run('response')
   else if (k === 'f' && body.classList.contains('immersive')) body.classList.toggle('only')
   else if (k === 'b' && body.classList.contains('immersive')) Scenes.change(1)
   else if (k === 'b' || k === 'B') Scenes.change(Scenes.index + (k === 'b' ? 1 : -1))
   else if (/^[0-9]$/.test(k)) Scenes.change((+k || 10) + 1)
-  else if (k === ' ') run('play')
+  else if (k === '(' || k === ')') {
+    if (e.target === seek || e.target === volume) return
+    send('seekBy', '', 0, { Value: k === '(' ? -1000 : 1000 })
+  } else if (k === 'ArrowLeft' || k === '<') {
+    if (e.target === seek || e.target === volume) return
+    send('seekBy', '', 0, { Value: e.shiftKey && k === 'ArrowLeft' ? -30000 : -10000 })
+  } else if (k === 'ArrowRight' || k === '>') {
+    if (e.target === seek || e.target === volume) return
+    send('seekBy', '', 0, { Value: e.shiftKey && k === 'ArrowRight' ? 30000 : 10000 })
+  } else if (k === ' ') run('play')
   else if (k === 'F11') run('fullscreen')
   else if (k === 'm' && body.classList.contains('immersive')) run('nextscene')
   else if (k === 'M') run('prevscene')
@@ -1479,6 +1703,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'l') navigate('lyrics')
   else if (k === 'F2') navigate('lists')
   else if (k === 'P') navigate('plex')
+  else if (k === 'e' && view === 'player' && state.Song?.Plex && state.Plex && !state.Broadcast) openPlexEdit(state.Song)
   else if (k === '?' || k === 'F1') navigate('keys')
   else if (['r', 's', 'n', 'p', '+', '=', '-', '[', ']', '{', '}', '\\'].includes(k)) transport(k)
   else return
