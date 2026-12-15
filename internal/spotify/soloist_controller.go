@@ -455,6 +455,13 @@ func (s *SoloistController) Stop() error {
 }
 
 func (s *SoloistController) Seek(positionMs uint32) error {
+	s.mu.Lock()
+	s.posAnchor = int64(positionMs)
+	s.posAt = time.Now()
+	if int64(positionMs) < s.maxPosMs {
+		s.maxPosMs = int64(positionMs)
+	}
+	s.mu.Unlock()
 	return s.sendCommand(map[string]any{"command": "seek", "position_ms": int64(positionMs)})
 }
 

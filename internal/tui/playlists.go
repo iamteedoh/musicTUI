@@ -9,6 +9,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -18,6 +19,16 @@ import (
 	"github.com/iamteedoh/musicTUI/internal/plex"
 	"github.com/iamteedoh/musicTUI/internal/tui/components"
 )
+
+type pendingShuffleIntent struct {
+	active     bool
+	plex       bool
+	playlistID string
+}
+
+func (p pendingShuffleIntent) matches(plex bool, playlistID string) bool {
+	return p.active && p.plex == plex && p.playlistID == playlistID
+}
 
 type plexPlaylists struct {
 	dirty        bool
@@ -73,7 +84,7 @@ func (a *App) loadPlexLists(id string) tea.Cmd {
 	} else {
 		p.TracksLoading = true
 	}
-	library := a.plex.all
+	library := slices.Clone(a.plex.all)
 	return func() tea.Msg {
 		defer cancel()
 		if id == "" {
@@ -108,9 +119,28 @@ func (a App) receivedPlexLists(r plexListsResult) (tea.Model, tea.Cmd) {
 			id = a.saved.PlexListSong
 		}
 		a.pls.restore = false
-		p.Tracks, p.TracksTotal = r.tracks, uint32(len(r.tracks))
+		// Reconcile playlist rows against the latest Plex library metadata so
+		// edits completed while the playlist was fetching appear immediately.
+		byID := make(map[string]model.Track, len(a.plex.all))
+		for _, t := range a.plex.all {
+			byID[t.ID] = t
+		}
+		tracks := slices.Clone(r.tracks)
+		for i, t := range tracks {
+			if latest, ok := byID[t.ID]; ok {
+				tracks[i] = latest
+			}
+		}
+		p.Tracks, p.TracksTotal = tracks, uint32(len(tracks))
 		p.TrackSelected = max(0, trackIndex(p.Tracks, id))
 		a.pls.skipped = r.skipped
+		if a.pendingShuffle.matches(true, r.playlist) {
+			a.pendingShuffle = pendingShuffleIntent{}
+			if len(p.Tracks) > 0 {
+				return a.shufflePlay(p.Tracks)
+			}
+			a.notice("Playlist has no playable tracks to shuffle")
+		}
 		return a, nil
 	}
 	id := ""
@@ -177,7 +207,7 @@ func (a App) playlistsView(w, h int) string {
 			body = " " + dim.Render(ansi.Truncate(title, w-2, "…")) + "\n\n " + dim.Render("No playable songs in this library.") + "\n " + dim.Render("Esc  Playlists   P  Plex Music")
 		} else {
 			l := components.Library{Tracks: p.Tracks, Total: p.TracksTotal, Selected: p.TrackSelected, PlayingTrackID: a.library.PlayingTrackID}
-			body = l.TrackTable(th, w, h-2, title, components.TrackHints(th, w))
+			body = l.TrackTable(th, w, h-2, title, components.PlexTrackHints(th, w))
 		}
 	}
 	return head + "\n\n" + body
@@ -191,8 +221,19 @@ func (a App) plexPlaylistKey(key string) (tea.Model, tea.Cmd) {
 	case "down", "j":
 		p.Down()
 	case "enter":
+		if a.pendingShuffle.plex {
+			a.pendingShuffle = pendingShuffleIntent{}
+		}
 		if !p.Loading && p.Mode == components.PlaylistModeList {
 			if id, ok := p.Select(); ok {
+				cmd := a.loadPlexLists(id)
+				return a, cmd
+			}
+		}
+	case "Z":
+		if !p.Loading && p.Mode == components.PlaylistModeList {
+			if id, ok := p.Select(); ok {
+				a.pendingShuffle = pendingShuffleIntent{active: true, plex: true, playlistID: id}
 				cmd := a.loadPlexLists(id)
 				return a, cmd
 			}
@@ -205,6 +246,9 @@ func (a App) plexPlaylistKey(key string) (tea.Model, tea.Cmd) {
 		cmd := a.loadPlexLists(id)
 		return a, cmd
 	case "esc", "h":
+		if a.pendingShuffle.plex {
+			a.pendingShuffle = pendingShuffleIntent{}
+		}
 		if !p.Back() {
 			a.focus = model.FocusSidebar
 		} else {

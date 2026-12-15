@@ -157,7 +157,7 @@ fn open_source(
     let interrupted = part.interrupted.clone();
     let mut builder = Decoder::builder();
     if let Some(size) = part.size {
-        builder = builder.with_byte_len(size);
+        builder = builder.with_byte_len(size).with_seekable(true);
     }
     if let Some((_, ext)) = part.url.rsplit_once('.') {
         builder = builder.with_hint(ext);
@@ -442,5 +442,90 @@ mod tests {
         assert_eq!(decode(url, "fixture".into(), tx, 0), Ok(1024));
         assert_eq!(rx.try_pop(), Some([0.5, 0.5]));
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn decode_seeks_forward_using_http_range() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let url = format!("http://{addr}/library/parts/9/seek.wav");
+        // 1 second of mono 16-bit PCM WAV at RATE (44100 Hz)
+        let samples = RATE as usize;
+        let data_bytes = (samples * 2) as u32;
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + data_bytes).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend([1u8, 0, 1, 0]);
+        wav.extend(RATE.to_le_bytes());
+        wav.extend((2 * RATE).to_le_bytes());
+        wav.extend([2u8, 0, 16, 0]);
+        wav.extend(b"data");
+        wav.extend(data_bytes.to_le_bytes());
+        for i in 0..samples {
+            // First half 0, second half +0.5 so we can verify seek landed in second half.
+            let sample: i16 = if i < samples / 2 { 0 } else { 16384 };
+            wav.extend(sample.to_le_bytes());
+        }
+        let wav_len = wav.len();
+        let handle = std::thread::spawn(move || {
+            let mut saw_range = false;
+            for _ in 0..4 {
+                let Ok((mut socket, _)) = server.accept() else {
+                    break;
+                };
+                let headers: Vec<_> = BufReader::new(&socket)
+                    .lines()
+                    .map_while(Result::ok)
+                    .take_while(|s| !s.is_empty())
+                    .collect();
+                if headers.is_empty() {
+                    break;
+                }
+                let range_start = headers
+                    .iter()
+                    .find_map(|h| {
+                        let (k, v) = h.split_once(':')?;
+                        if k.eq_ignore_ascii_case("range") {
+                            v.trim()
+                                .strip_prefix("bytes=")?
+                                .strip_suffix('-')?
+                                .parse::<usize>()
+                                .ok()
+                        } else {
+                            None
+                        }
+                    });
+                if let Some(start) = range_start {
+                    saw_range = true;
+                    let slice = &wav[start.min(wav_len)..];
+                    let end = wav_len.saturating_sub(1);
+                    let _ = write!(
+                        socket,
+                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{wav_len}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        slice.len()
+                    );
+                    let _ = socket.write_all(slice);
+                } else {
+                    let _ = write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: {wav_len}\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = socket.write_all(&wav);
+                }
+            }
+            saw_range
+        });
+        let (tx, mut rx) = HeapRb::new(samples).split();
+        let decoded = decode(url, "fixture".into(), tx, 500).unwrap();
+        // Seeking to 500ms of a 1000ms track leaves ~500ms (~22050 frames).
+        assert!(decoded >= 20000 && decoded <= 24000, "decoded={decoded}");
+        assert_eq!(rx.try_pop(), Some([0.5, 0.5]));
+        // Drop rx/tx done; connect once more only if server still waiting -> unblock by closing
+        drop(rx);
+        let _ = std::net::TcpStream::connect(addr);
+        let _ = std::net::TcpStream::connect(addr);
+        let _ = std::net::TcpStream::connect(addr);
+        assert!(handle.join().unwrap(), "expected HTTP Range seek request");
     }
 }

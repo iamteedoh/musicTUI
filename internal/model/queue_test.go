@@ -140,3 +140,61 @@ func TestQueueEditsFollowThePlayingOccurrence(t *testing.T) {
 		t.Fatal("current track still selected after removal")
 	}
 }
+
+func TestQueueShuffleTogglePreservesCurrentAndRestoresOrder(t *testing.T) {
+	tracks := []Track{
+		testTrack("1"), testTrack("2"), testTrack("3"),
+		testTrack("4"), testTrack("5"), testTrack("6"),
+	}
+	q := NewQueue()
+	q.SetQueue(tracks, 2) // playing "3"
+
+	n := q.SetShuffle(true)
+	if !q.Shuffle || n != 5 {
+		t.Fatalf("SetShuffle(true) -> Shuffle=%v n=%d, want true, 5", q.Shuffle, n)
+	}
+	if q.Index != 0 || q.Current() == nil || q.Current().ID != "3" {
+		t.Fatalf("current track moved: index=%d current=%v", q.Index, q.Current())
+	}
+	if q.Len() != 6 {
+		t.Fatalf("Len() = %d, want 6", q.Len())
+	}
+
+	// Turning shuffle off restores original order while staying on "3" (index 2).
+	q.SetShuffle(false)
+	if q.Shuffle {
+		t.Fatal("Shuffle still true after SetShuffle(false)")
+	}
+	if q.Index != 2 || q.Current() == nil || q.Current().ID != "3" {
+		t.Fatalf("restored index=%d current=%v, want index 2 (track 3)", q.Index, q.Current())
+	}
+	for i, want := range tracks {
+		if q.Tracks[i].ID != want.ID {
+			t.Fatalf("Tracks[%d] = %s, want %s", i, q.Tracks[i].ID, want.ID)
+		}
+	}
+}
+
+func TestQueueSetQueueShuffledAndRepeatWrapReshuffles(t *testing.T) {
+	tracks := []Track{testTrack("a"), testTrack("b"), testTrack("c"), testTrack("d")}
+	q := NewQueue()
+	q.SetQueueShuffled(tracks, 2)
+	if !q.Shuffle || q.Index != 0 || q.Current().ID != "c" {
+		t.Fatalf("SetQueueShuffled(startIdx=2) failed: shuffle=%v idx=%d cur=%v", q.Shuffle, q.Index, q.Current())
+	}
+
+	// Wrap-around on RepeatContext avoids playing the just-finished track twice in a row.
+	q.Repeat = RepeatContext
+	q.Index = q.Len() - 1
+	lastID := q.Current().ID
+	next := q.Next()
+	if next == nil || q.Index != 0 || next.ID == lastID {
+		t.Fatalf("wrap-around repeated last track %s: next=%v idx=%d", lastID, next, q.Index)
+	}
+
+	// startIdx < 0 shuffles all tracks including opener.
+	q.SetQueueShuffled(tracks, -1)
+	if !q.Shuffle || q.Index != 0 || q.Len() != 4 {
+		t.Fatalf("SetQueueShuffled(startIdx=-1) failed: %+v", q)
+	}
+}

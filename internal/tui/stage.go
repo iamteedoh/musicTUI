@@ -299,7 +299,7 @@ func (a App) sceneHeader(pb model.PlaybackState, rows int) string {
 	if a.isStreaming() && a.studio.live.item.Live {
 		timing = "LIVE"
 	}
-	right := []string{accent.Render(meter + "  " + name), a.repeatIndicator() + dim.Render(timing)}
+	right := []string{accent.Render(meter + "  " + name), a.shuffleIndicator() + a.repeatIndicator() + dim.Render(timing)}
 	left := []string{accent.Render(icon+"  ") + title.Render(pb.Track.Name), dim.Render(credit)}
 	if rows >= 3 {
 		width := min(36, w-coverW-34)
@@ -379,9 +379,12 @@ func (a App) spectrumView() string {
 	}
 	hint := "Esc  Back    f  Scene only    l  Lyrics    Shift+V  Mode"
 	if w >= 72 {
-		hint += "    [ ]  Sync"
+		hint += "    ( ) / ←→  Seek 1s/10s"
 	}
-	if w >= 96 {
+	if w >= 98 {
+		hint += "    s  Shuffle    [ ]  Sync"
+	}
+	if w >= 122 {
 		hint += "    Space  Play / pause"
 	}
 	if a.activeLyrics().Synced && (a.config.LyricLines != 0 || a.config.LyricOffset != 0) && w >= 120 {

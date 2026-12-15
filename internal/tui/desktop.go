@@ -196,7 +196,7 @@ func (d *Desktop) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			d.page = max(0, x.Index)
 		case "queuePage":
 			d.queuePage = max(0, x.Index)
-		case "view", "filter", "search":
+		case "view", "filter", "filterField", "search":
 			d.page = 0
 		}
 		m, cmd = d.a.act(x)
@@ -348,7 +348,21 @@ func (a App) act(x Action) (tea.Model, tea.Cmd) {
 	case "filter":
 		if a.plex.stage == plexBrowse {
 			a.openPlex()
-			a.plex.query = cleanLabel(x.Text)
+			if x.Key == "clear" {
+				a.plex.query = ""
+				a.plex.filterField = plexFilterAll
+			} else {
+				a.plex.query = cleanLabel(x.Text)
+				if x.Key != "" {
+					a.plex.filterField = normalizePlexFilterField(x.Key)
+				}
+			}
+			a.plex.filter()
+		}
+	case "filterField":
+		if a.plex.stage == plexBrowse {
+			a.openPlex()
+			a.plex.filterField = normalizePlexFilterField(x.Key)
 			a.plex.filter()
 		}
 	case "search":
@@ -477,6 +491,9 @@ func (a App) act(x Action) (tea.Model, tea.Cmd) {
 	case "seek":
 		cmd := a.seekTo(int64(x.Value))
 		return a, cmd
+	case "seekBy":
+		cmd := a.seekBy(int64(x.Value))
+		return a, cmd
 	case "volume":
 		a.setVolumeAll(x.Value)
 	case "eq":
@@ -500,6 +517,18 @@ func (a App) act(x Action) (tea.Model, tea.Cmd) {
 		} else if x.Key == "duplicates" {
 			a.settings.Selected = 1
 			a.changeSetting(1)
+		} else if x.Key == "autoEnrichPlex" {
+			a.config.NoAutoEnrichPlex = !a.config.NoAutoEnrichPlex
+			saveErr := config.Save(a.config)
+			stateLabel := "Off"
+			if a.config.AutoEnrichPlexEnabled() {
+				stateLabel = "On"
+			}
+			if saveErr != nil {
+				a.notice("Auto-enrich edited Plex tracks · " + stateLabel + " (could not save config)")
+			} else {
+				a.notice("Auto-enrich edited Plex tracks · " + stateLabel)
+			}
 		} else if x.Key == "spotifyBackend" {
 			if strings.EqualFold(strings.TrimSpace(x.Text), "soloist") || (x.Text == "" && !strings.EqualFold(strings.TrimSpace(a.config.Spotify.Backend), "soloist")) {
 				a.config.Spotify.Backend = "soloist"
@@ -545,6 +574,8 @@ func (a App) act(x Action) (tea.Model, tea.Cmd) {
 			b.selected = i
 		}
 		return a.handlePlexKey(key)
+	case "plexEdit":
+		return a.submitDesktopPlexEdit(x.Text)
 	case "login":
 		if x.Key == "quick" {
 			if a.authWaitCancel != nil {

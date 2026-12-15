@@ -32,6 +32,9 @@ func (a App) contextActions() []components.Hint {
 			}
 			add("d", "Remove from queue")
 			add("S", "Save to playlist")
+			if _, ok := a.editablePlexTrack(); ok {
+				add("e", "Edit Plex track info")
+			}
 			add("c", "Clear queue…")
 		}
 		if a.edit.undo != nil {
@@ -45,7 +48,11 @@ func (a App) contextActions() []components.Hint {
 		add("a", "Add to end of queue")
 		add("N", "Play next")
 		add("S", "Save to playlist")
+		if ts[i].PlexPart != "" && a.plex.client != nil {
+			add("e", "Edit Plex track info")
+		}
 		if a.view != model.ViewPlaylists || !a.activeLists().TracksLoading {
+			add("Z", fmt.Sprintf("Shuffle play · %d songs", len(ts)))
 			add("A", fmt.Sprintf("Queue all %d loaded songs", len(ts)))
 			add("L", fmt.Sprintf("Play list from here · %d songs", len(ts)-i))
 		}
@@ -56,6 +63,10 @@ func (a App) contextActions() []components.Hint {
 	}
 	if a.focus == model.FocusContent {
 		switch a.view {
+		case model.ViewHome:
+			if _, ok := a.editablePlexTrack(); ok {
+				add("e", "Edit Plex track info")
+			}
 		case model.ViewPlex:
 			add("/", "Filter Plex music")
 			add("b", "Choose library or folder")
@@ -65,6 +76,7 @@ func (a App) contextActions() []components.Hint {
 			if p.Mode == components.PlaylistModeList {
 				if len(p.Items) > 0 {
 					add("Enter", "Open playlist")
+					add("Z", "Shuffle play playlist")
 				}
 				if !a.pls.selected && a.client != nil {
 					add("c", "New Spotify playlist")
@@ -240,9 +252,15 @@ func (a App) footer(w int, pb model.PlaybackState, setup bool) string {
 		add("Esc", "close")
 	case a.focus == model.FocusRight:
 		add("←/Esc", "back")
-		add("↑↓", "select")
 		add("Enter", "play")
 		add("J/K", "move")
+		if _, ok := a.editablePlexTrack(); ok {
+			add("e", "edit")
+		}
+		add("s", "shuffle")
+		if pb.Track != nil && pb.Track.Duration > 0 {
+			add("()/<>", "seek")
+		}
 		add("d", "remove")
 		add("c", "clear")
 		if a.edit.undo != nil {
@@ -300,19 +318,23 @@ func (a App) footer(w int, pb model.PlaybackState, setup bool) string {
 			} else {
 				add("b/B", "scene")
 			}
+			if pb.Track.Duration > 0 {
+				add("()/<>", "seek")
+			}
+			add("s", "shuffle")
+			if _, ok := a.editablePlexTrack(); ok {
+				add("e", "edit")
+			}
 			add("V", "mode")
 			add("v", "full")
 			add("E", "EQ")
-			add("T", "meters")
-			add("F", "focus")
 			add("l", "lyrics")
 			addPlay()
 		} else {
 			add("/", "search")
 			add("F", "focus")
 		}
-		add("←", "sidebar")
-		add("→", "queue")
+		add("←/→", "panes")
 		add("Ctrl+T", "themes")
 		add("?", "help")
 	case a.view == model.ViewSettings:
@@ -330,6 +352,7 @@ func (a App) footer(w int, pb model.PlaybackState, setup bool) string {
 	case a.view == model.ViewLyrics:
 		add("↑↓", "browse")
 		add("Enter", "seek line")
+		add("()/<>", "seek")
 		add("[ ]", "±100ms")
 		add("Ctrl+R", "reload")
 		add("←", "sidebar")
@@ -345,7 +368,13 @@ func (a App) footer(w int, pb model.PlaybackState, setup bool) string {
 			add("1/2/3", "tabs")
 			add("/", "search")
 			add("Enter", "open")
+			if a.studio != nil && (a.studio.podMode == "episodes" || a.studio.podMode == "files") {
+				add("Z", "shuffle")
+			}
 			add("d", "download")
+			if pb.Track != nil && pb.Track.Duration > 0 {
+				add("()/<>", "seek 1s/10s")
+			}
 			add("←", "sidebar")
 			addPlay()
 		}
@@ -357,7 +386,11 @@ func (a App) footer(w int, pb model.PlaybackState, setup bool) string {
 		} else {
 			add("/", "search")
 			add("Enter", "play")
+			add("Z", "shuffle")
 			add("i", "import")
+			if pb.Track != nil && pb.Track.Duration > 0 {
+				add("()/<>", "seek 1s/10s")
+			}
 			add("←", "sidebar")
 			add("→", "queue")
 			addPlay()
@@ -365,16 +398,29 @@ func (a App) footer(w int, pb model.PlaybackState, setup bool) string {
 	case isStudioView(a.view):
 		add("/", "search")
 		add("Enter", "play/open")
+		if a.view == model.ViewSoundCloud {
+			add("Z", "shuffle")
+		}
+		if pb.Track != nil && pb.Track.Duration > 0 {
+			add("()/<>", "seek")
+		}
 		add("←", "sidebar")
 		add("→", "queue")
 		addPlay()
 		add("?", "help")
 	default:
 		add("Enter", "play")
+		add("Z", "shuffle")
+		if a.view == model.ViewPlex || (a.view == model.ViewPlaylists && a.pls.selected && a.activeLists().Mode == components.PlaylistModeTracks) {
+			add("e", "edit")
+		}
 		add("a", "queue")
 		add(".", "actions")
 		if a.view == model.ViewPlex {
 			add("/", "filter")
+		}
+		if pb.Track != nil && pb.Track.Duration > 0 {
+			add("()/<>", "seek")
 		}
 		add("←", "sidebar")
 		add("→", "queue")

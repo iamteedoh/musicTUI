@@ -36,5 +36,9 @@ func ShortcutStrip(th theme.Theme, width int, hints []Hint) string {
 }
 
 func TrackHints(th theme.Theme, width int) string {
-	return ShortcutStrip(th, width-2, []Hint{{"Enter", "play"}, {"a", "add to queue"}, {"N", "play next"}, {"S", "save"}, {"A", "queue list"}, {"L", "play list"}})
+	return ShortcutStrip(th, width-2, []Hint{{"Enter", "play"}, {"Z", "shuffle"}, {"a", "queue"}, {"N", "next"}, {"S", "save"}, {"A", "queue list"}, {"L", "play list"}})
+}
+
+func PlexTrackHints(th theme.Theme, width int) string {
+	return ShortcutStrip(th, width-2, []Hint{{"Enter", "play"}, {"Z", "shuffle"}, {"e", "edit"}, {"a", "queue"}, {"N", "next"}, {"S", "save"}, {"A", "queue list"}, {"L", "play list"}})
 }

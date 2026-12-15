@@ -8,7 +8,6 @@ package tui
 
 import (
 	"fmt"
-	"math/rand"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -29,6 +28,11 @@ type queueEdit struct {
 func (a *App) notice(s string) {
 	a.noticeText = s
 	a.noticeUntil = time.Now().Add(2400 * time.Millisecond)
+}
+
+func (a *App) noticeLong(s string) {
+	a.noticeText = s
+	a.noticeUntil = time.Now().Add(5000 * time.Millisecond)
 }
 
 func (a *App) toggleQueue() {
@@ -83,6 +87,11 @@ func (a *App) setRepeat(mode model.RepeatMode) {
 	a.playback.Repeat = mode
 }
 
+func (a *App) setShuffle(on bool) {
+	a.queue.Shuffle = on
+	a.playback.Shuffle = on
+}
+
 // Repeat one belongs to the song the listener chose to loop. A new
 // selection should carry on through the queue, including after a skip.
 func (a *App) leaveRepeatOne() {
@@ -122,8 +131,36 @@ func (a App) replaceQueue(tracks []model.Track, i int) (tea.Model, tea.Cmd) {
 	if tracks[i].PlexPart != "" {
 		a.queuePlex = a.plex.client
 	}
+	if a.queue.Shuffle && len(tracks) >= 2 {
+		a.queue.SetQueueShuffled(tracks, i)
+		a.playback.Shuffle = true
+		return a.playAt(0)
+	}
 	a.queue.SetQueue(tracks, i)
 	return a.playAt(i)
+}
+
+func (a App) shufflePlay(tracks []model.Track) (tea.Model, tea.Cmd) {
+	if len(tracks) == 0 {
+		a.notice("No tracks to shuffle")
+		return a, nil
+	}
+	a.queueChanged()
+	a.leaveRepeatOne()
+	a.queuePlex = nil
+	for _, t := range tracks {
+		if t.PlexPart != "" {
+			a.queuePlex = a.plex.client
+			break
+		}
+	}
+	a.queue.SetQueueShuffled(tracks, -1)
+	a.playback.Shuffle = true
+	a.queueCursor = 0
+	m, cmd := a.playAt(0)
+	next := m.(App)
+	next.notice(fmt.Sprintf("Shuffling %d songs", len(tracks)))
+	return next, cmd
 }
 
 // Enter never implicitly queues an entire album, playlist or library.
@@ -132,11 +169,14 @@ func (a App) trackAction(key string, tracks []model.Track, i int) (tea.Model, te
 	if key == "S" {
 		return a.saveToPlaylist(t)
 	}
-	if key == "L" || key == "A" {
+	if key == "L" || key == "A" || key == "Z" {
 		if a.view == model.ViewPlaylists && a.activeLists().TracksLoading {
 			a.notice("Wait for the playlist to finish loading")
 			return a, nil
 		}
+	}
+	if key == "Z" {
+		return a.shufflePlay(tracks)
 	}
 	if key == "L" {
 		if a.queue.Len() > 0 {
@@ -219,12 +259,15 @@ func (a *App) clearQueue(keep bool) {
 	a.queueChanged()
 	a.edit.clear = false
 	a.queueCursor = 0
+	keepShuffle := a.queue.Shuffle
 	if keep && a.playback.Track != nil {
 		a.queue.SetQueue([]model.Track{*a.playback.Track}, 0)
+		a.setShuffle(keepShuffle)
 		a.notice("Queue cleared  ·  kept the current song")
 	} else {
 		a.stopSong()
 		a.queue = model.NewQueue()
+		a.setShuffle(keepShuffle)
 		a.queuePlex = nil
 		a.notice("Queue cleared")
 	}
@@ -349,14 +392,26 @@ func (a App) handleRightKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return a, nil
 }
 
-func (a *App) shuffleUpcoming() {
-	start := a.queue.Index + 1
-	if a.queue.Len()-start < 2 {
-		a.notice("Queue at least two upcoming songs to shuffle")
-		return
+func (a *App) toggleShuffle() {
+	on := !a.queue.Shuffle
+	follow := a.queueCursor == a.queue.Index
+	n := a.queue.SetShuffle(on)
+	a.playback.Shuffle = a.queue.Shuffle
+	if !a.queue.IsEmpty() {
+		a.queueChanged()
+		if follow && a.queue.Index >= 0 {
+			a.queueCursor = a.queue.Index
+		} else {
+			a.queueCursor = min(max(0, a.queueCursor), a.queue.Len()-1)
+		}
 	}
-	a.queueChanged()
-	tracks := a.queue.Tracks[start:]
-	rand.Shuffle(len(tracks), func(i, j int) { tracks[i], tracks[j] = tracks[j], tracks[i] })
-	a.notice(fmt.Sprintf("Shuffled %d upcoming songs", len(tracks)))
+	if on {
+		if n > 0 {
+			a.notice(fmt.Sprintf("Shuffle on · %d tracks randomized", n))
+		} else {
+			a.notice("Shuffle on")
+		}
+	} else {
+		a.notice("Shuffle off")
+	}
 }

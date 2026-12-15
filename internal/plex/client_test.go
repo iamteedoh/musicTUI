@@ -204,3 +204,130 @@ func TestMixFallsBackToAlbumTags(t *testing.T) {
 		t.Fatalf("%v %+v", err, got)
 	}
 }
+
+func TestUpdateTrackWritesBackToPlex(t *testing.T) {
+	type putCall struct {
+		path  string
+		query map[string]string
+	}
+	var puts []putCall
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Plex-Token") != "secret-token" || strings.Contains(r.URL.String(), "secret-token") {
+			t.Error("token must travel by header only")
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/library/metadata/99" {
+			fmt.Fprint(w, `{"MediaContainer":{"librarySectionID":7,"Metadata":[{"ratingKey":"99","parentRatingKey":"55","grandparentRatingKey":"12"}]}}`)
+			return
+		}
+		if r.Method == http.MethodPut {
+			q := map[string]string{}
+			for k := range r.URL.Query() {
+				q[k] = r.URL.Query().Get(k)
+			}
+			puts = append(puts, putCall{path: r.URL.Path, query: q})
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	c, err := New(Profile{Server: srv.URL, Token: "secret-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Track-only edit: only sends type=10, never touches parent album.
+	err = c.UpdateTrack(context.Background(), TrackEdit{
+		TrackID:     "plex:42",
+		SectionKey:  "3",
+		Title:       "Midnight Rain\x1b",
+		Artist:      "Echo Band",
+		TrackNumber: 4,
+		TrackNumSet: true,
+	})
+	if err != nil {
+		t.Fatalf("track-only edit failed: %v", err)
+	}
+	if len(puts) != 1 || puts[0].path != "/library/sections/3/all" ||
+		puts[0].query["type"] != "10" || puts[0].query["id"] != "42" ||
+		puts[0].query["title.value"] != "Midnight Rain" || puts[0].query["title.locked"] != "1" ||
+		puts[0].query["titleSort.value"] != "Midnight Rain" || puts[0].query["titleSort.locked"] != "1" ||
+		puts[0].query["originalTitle.value"] != "Echo Band" || puts[0].query["originalTitle.locked"] != "1" ||
+		puts[0].query["index.value"] != "4" || puts[0].query["index.locked"] != "1" {
+		t.Fatalf("unexpected track-only PUT: %#v", puts)
+	}
+
+	// Track + album + year edit with metadata fallback for section, album, and artist IDs.
+	puts = nil
+	err = c.UpdateTrack(context.Background(), TrackEdit{
+		TrackID:     "plex:99",
+		Title:       "The New Title",
+		Artist:      "",
+		Album:       "A Corrected Album",
+		AlbumSet:    true,
+		Year:        2021,
+		ReleaseDate: "2021-05-14",
+		YearSet:     true,
+	})
+	if err != nil {
+		t.Fatalf("track+album edit failed: %v", err)
+	}
+	if len(puts) != 2 {
+		t.Fatalf("expected 2 PUTs (track + album), got %d: %#v", len(puts), puts)
+	}
+	if puts[0].path != "/library/sections/7/all" || puts[0].query["type"] != "10" || puts[0].query["originalTitle.locked"] != "0" ||
+		puts[0].query["titleSort.value"] != "New Title" || puts[0].query["titleSort.locked"] != "1" {
+		t.Fatalf("unexpected track PUT: %#v", puts[0])
+	}
+	if puts[1].path != "/library/sections/7/all" || puts[1].query["type"] != "9" || puts[1].query["id"] != "55" ||
+		puts[1].query["artist.id.value"] != "12" ||
+		puts[1].query["title.value"] != "A Corrected Album" || puts[1].query["title.locked"] != "1" ||
+		puts[1].query["titleSort.value"] != "Corrected Album" || puts[1].query["titleSort.locked"] != "1" ||
+		puts[1].query["originallyAvailableAt.value"] != "2021-05-14" || puts[1].query["originallyAvailableAt.locked"] != "1" ||
+		puts[1].query["year.value"] != "" {
+		t.Fatalf("unexpected album PUT: %#v", puts[1])
+	}
+
+	// Year-only fallback without ReleaseDate formats as YYYY-01-01.
+	puts = nil
+	err = c.UpdateTrack(context.Background(), TrackEdit{
+		TrackID:    "plex:42",
+		SectionKey: "3",
+		AlbumID:    "55",
+		Title:      "Midnight Rain",
+		Artist:     "Echo Band",
+		Year:       1982,
+		YearSet:    true,
+	})
+	if err != nil {
+		t.Fatalf("year-only edit failed: %v", err)
+	}
+	if len(puts) != 2 || puts[1].query["originallyAvailableAt.value"] != "1982-01-01" || puts[1].query["originallyAvailableAt.locked"] != "1" {
+		t.Fatalf("unexpected year-only album PUT: %#v", puts)
+	}
+
+	// Validation rejects bad IDs, empty title, invalid year.
+	for _, bad := range []TrackEdit{
+		{TrackID: "spotify:123", SectionKey: "3", Title: "Song"},
+		{TrackID: "plex:42", SectionKey: "3", Title: "   "},
+		{TrackID: "plex:42", SectionKey: "3", Title: "Song", AlbumID: "5", AlbumSet: true, Album: " "},
+		{TrackID: "plex:42", SectionKey: "3", Title: "Song", AlbumID: "5", YearSet: true, Year: 99},
+	} {
+		if c.UpdateTrack(context.Background(), bad) == nil {
+			t.Fatalf("accepted invalid edit: %+v", bad)
+		}
+	}
+}
+
+func TestUpdateTrackForbiddenDoesNotLeakToken(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+	c, _ := New(Profile{Server: srv.URL, Token: "top-secret-token"})
+	err := c.UpdateTrack(context.Background(), TrackEdit{TrackID: "plex:1", SectionKey: "2", Title: "Fix"})
+	if err == nil || !strings.Contains(err.Error(), "admin") || strings.Contains(err.Error(), "top-secret-token") {
+		t.Fatalf("unexpected forbidden error: %v", err)
+	}
+}

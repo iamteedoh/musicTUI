@@ -207,9 +207,9 @@ func (p Playlists) viewList(th theme.Theme, width, height int) string {
 	for len(lines) < height-1 {
 		lines = append(lines, "")
 	}
-	hints := []Hint{{"Enter", "open"}, {"c", "create"}, {"e", "edit"}, {"d", "remove"}}
+	hints := []Hint{{"Enter", "open"}, {"Z", "shuffle"}, {"c", "create"}, {"e", "edit"}, {"d", "remove"}}
 	if p.Plex {
-		hints = []Hint{{"Enter", "open"}, {"f", "refresh"}, {"Esc", "back"}}
+		hints = []Hint{{"Enter", "open"}, {"Z", "shuffle"}, {"f", "refresh"}, {"Esc", "back"}}
 	}
 	if p.RestoreAvailable {
 		hints = append(hints, Hint{"Shift+R", "restore"})

@@ -40,6 +40,12 @@ var settingItems = func() []settingItem {
 			}
 			return "Off"
 		}},
+		{"auto_enrich_plex", "Library", "Auto-pull missing Plex album, year & track # on edit", func(c config.Config, _ theme.Theme) string {
+			if c.AutoEnrichPlexEnabled() {
+				return "On"
+			}
+			return "Off"
+		}},
 		{"equalizer", "Audio", "Equalizer preset (Enter opens 10-band EQ)", func(c config.Config, _ theme.Theme) string {
 			if c.Bypass {
 				return "Bypassed"

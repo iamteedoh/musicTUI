@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"slices"
@@ -24,6 +25,7 @@ import (
 	"github.com/iamteedoh/musicTUI/internal/config"
 	"github.com/iamteedoh/musicTUI/internal/lyrics"
 	"github.com/iamteedoh/musicTUI/internal/model"
+	"github.com/iamteedoh/musicTUI/internal/plex"
 	sp "github.com/iamteedoh/musicTUI/internal/spotify"
 	"github.com/iamteedoh/musicTUI/internal/studio"
 	"github.com/iamteedoh/musicTUI/internal/theme"
@@ -596,5 +598,121 @@ func TestStreamLyricsFollowActiveRecording(t *testing.T) {
 	d.live = nil
 	if d.a.lyrics.TrackID != "plex:1" || d.snapshot()["Lines"].([]data)[0]["Text"] != "Parked" {
 		t.Fatal("parked captions lost")
+	}
+}
+
+func TestDesktopPlexEditSeekByAndShuffle(t *testing.T) {
+	var puts []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			puts = append(puts, r.URL.Path+"?"+r.URL.RawQuery)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	a := queueFixture(t)
+	client, err := plex.New(plex.Profile{Server: srv.URL, Token: "tok", Library: plex.Library{Key: "2", Title: "Music"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.plex.client = client
+	a.plex.profile.Library = plex.Library{Key: "2", Title: "Music"}
+	a.plex.all[0].Artists = []model.Artist{{ID: "12", Name: "Orig Artist"}}
+	a.plex.all[0].Album = &model.AlbumRef{ID: "88", Name: "Orig Album"}
+	a.plex.all[0].Duration = 180 * time.Second
+	a.plex.filter()
+	a.queuePlex = client
+
+	d := Desktop{a: a, Covers: newCovers(), emit: func(string, any) {}}
+	d.a.desktop = true
+
+	// Shuffle play entire Plex view via row Z action.
+	d.Update(Action{Op: "row", Key: "Z", Index: 0})
+	if !d.a.queue.Shuffle || d.a.queue.Len() != 3 {
+		t.Fatalf("desktop row Z shuffle failed: shuffle=%v len=%d", d.a.queue.Shuffle, d.a.queue.Len())
+	}
+	if d.snapshot()["Shuffle"] != true {
+		t.Fatal("snapshot did not expose Shuffle=true")
+	}
+
+	// Toggle shuffle off via transport s.
+	d.Update(Action{Op: "transport", Key: "s"})
+	if d.a.queue.Shuffle || d.snapshot()["Shuffle"] != false {
+		t.Fatal("transport s did not toggle Shuffle off")
+	}
+
+	// Relative seekBy forward & backward.
+	d.a.stageSong(0, 30000)
+	d.a.playback.Track.Duration = 180 * time.Second
+	d.Update(Action{Op: "seekBy", Value: 15000})
+	if d.a.playback.Position != 45*time.Second {
+		t.Fatalf("seekBy +15s = %v, want 45s", d.a.playback.Position)
+	}
+	d.Update(Action{Op: "seekBy", Value: -10000})
+	if d.a.playback.Position != 35*time.Second {
+		t.Fatalf("seekBy -10s = %v, want 35s", d.a.playback.Position)
+	}
+
+	// Edit Plex track via desktop plexEdit action.
+	_, cmd := d.Update(Action{
+		Op:   "plexEdit",
+		Text: `{"ID":"plex:1","Title":"Renamed Track","Artist":"Fixed Artist","Album":"Renamed Album","Year":"2022","TrackNum":"3"}`,
+	})
+	if cmd == nil {
+		t.Fatal("plexEdit returned nil cmd")
+	}
+	d.Update(cmd())
+	if len(puts) != 2 {
+		t.Fatalf("expected 2 Plex PUTs, got %d: %v", len(puts), puts)
+	}
+	if d.a.plex.all[0].Name != "Renamed Track" || d.a.plex.all[0].ArtistNames() != "Fixed Artist" || d.a.plex.all[0].Album.Name != "Renamed Album" {
+		t.Fatalf("desktop plexEdit did not update track: %+v", d.a.plex.all[0])
+	}
+}
+
+func TestDesktopPlexSearchByArtistTitleAlbum(t *testing.T) {
+	a := queueFixture(t)
+	a.plex.all = []model.Track{
+		{ID: "plex:1", Name: "Dancing Queen", PlexPart: "/library/parts/1/a", Artists: []model.Artist{{Name: "ABBA"}}, Album: &model.AlbumRef{Name: "Arrival"}},
+		{ID: "plex:2", Name: "Bohemian Rhapsody", PlexPart: "/library/parts/2/a", Artists: []model.Artist{{Name: "Queen"}}, Album: &model.AlbumRef{Name: "A Night at the Opera"}},
+		{ID: "plex:3", Name: "Another One Bites the Dust", PlexPart: "/library/parts/3/a", Artists: []model.Artist{{Name: "Queen"}}, Album: &model.AlbumRef{Name: "The Game"}},
+	}
+	a.plex.filter()
+	d := Desktop{a: a, Covers: newCovers(), emit: func(string, any) {}}
+	d.a.desktop = true
+
+	// Search by artist "queen" -> 2 matches (excludes ABBA's "Dancing Queen").
+	d.Update(Action{Op: "filter", Key: "artist", Text: "queen"})
+	snap := d.snapshot()
+	rows := snap["Rows"].([]row)
+	if snap["FilterField"] != "artist" || snap["Filter"] != "queen" || len(rows) != 2 {
+		t.Fatalf("artist filter failed: field=%v filter=%v len=%d", snap["FilterField"], snap["Filter"], len(rows))
+	}
+
+	// Switch to title scope -> only "Dancing Queen".
+	d.Update(Action{Op: "filterField", Key: "title"})
+	snap = d.snapshot()
+	rows = snap["Rows"].([]row)
+	if snap["FilterField"] != "title" || len(rows) != 1 || rows[0].ID != "plex:1" {
+		t.Fatalf("title filter failed: field=%v rows=%+v", snap["FilterField"], rows)
+	}
+
+	// Search by album "game" -> only "Another One Bites the Dust".
+	d.Update(Action{Op: "filter", Key: "album", Text: "game"})
+	snap = d.snapshot()
+	rows = snap["Rows"].([]row)
+	if snap["FilterField"] != "album" || len(rows) != 1 || rows[0].ID != "plex:3" {
+		t.Fatalf("album filter failed: field=%v rows=%+v", snap["FilterField"], rows)
+	}
+
+	// Clear resets query and field back to all.
+	d.Update(Action{Op: "filter", Key: "clear"})
+	snap = d.snapshot()
+	rows = snap["Rows"].([]row)
+	if snap["FilterField"] != "all" || snap["Filter"] != "" || len(rows) != 3 {
+		t.Fatalf("clear filter failed: field=%v filter=%v len=%d", snap["FilterField"], snap["Filter"], len(rows))
 	}
 }

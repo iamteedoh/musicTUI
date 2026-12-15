@@ -124,14 +124,28 @@ func (idx artIndex) register(c *plex.Client, path string) string {
 }
 
 type row struct {
-	Index                          int
-	Kind, Name, Artist, Album, Art string
-	MS                             int64
-	Plex                           bool
+	Index                              int
+	ID, Kind, Name, Artist, Album, Art string
+	MS                                 int64
+	Year                               int
+	TrackNum                           uint32
+	Plex                               bool
+	Editable                           bool
 }
 
-func (idx artIndex) track(t model.Track, c *plex.Client, i int) row {
-	r := row{Kind: "track", Index: i, Name: t.Name, Artist: t.ArtistNames(), MS: t.Duration.Milliseconds(), Plex: t.PlexPart != ""}
+func (idx artIndex) track(t model.Track, c, activePlex *plex.Client, i int) row {
+	r := row{
+		ID:       t.ID,
+		Kind:     "track",
+		Index:    i,
+		Name:     t.Name,
+		Artist:   t.ArtistNames(),
+		MS:       t.Duration.Milliseconds(),
+		Year:     t.Year,
+		TrackNum: t.TrackNumber,
+		Plex:     t.PlexPart != "",
+		Editable: t.PlexPart != "" && activePlex != nil && (c == nil || c == activePlex),
+	}
 	if !r.Plex {
 		c = nil
 	}
@@ -257,14 +271,14 @@ func (d *Desktop) snapshot() data {
 	}
 	s := data{
 		"MixFade": a.mixFade,
-		"Status":  a.noticeMessage(), "Playing": a.playback.IsPlaying, "Volume": a.playback.Volume, "Repeat": a.queue.Repeat,
+		"Status":  a.noticeMessage(), "Playing": a.playback.IsPlaying, "Volume": a.playback.Volume, "Repeat": a.queue.Repeat, "Shuffle": a.queue.Shuffle,
 		"Position": a.playback.Position.Milliseconds(), "Current": a.playback.Track != nil,
 		"Plex": b.client != nil, "Library": b.profile.Library.Title, "PlexCount": len(b.all), "PlexStage": b.stage,
-		"Busy": b.cancel != nil, "Pin": b.pin.Code, "PlexError": b.err, "Password": b.password, "Filter": b.query,
+		"Busy": b.cancel != nil, "Pin": b.pin.Code, "PlexError": b.err, "Password": b.password, "Filter": b.query, "FilterField": b.normalizedFilterField(),
 		"Spotify": a.client != nil, "User": a.home.Username, "Client": a.auth != nil, "Waiting": a.home.AuthURL != "",
 		"SpotifyBackend": spotifyBackend, "SoloistPipeWire": cachedSoloistPipeWire(),
 		"CookiesFrom": config.NormalizeCookiesBrowser(a.config.YTDLPCookiesFrom), "CookieChoices": config.CookiesBrowserChoices,
-		"EQ": a.config.Equalizer, "Bypass": a.config.Bypass, "Presets": config.Presets, "Theme": a.config.Theme, "Check": a.config.CheckDuplicates,
+		"EQ": a.config.Equalizer, "Bypass": a.config.Bypass, "Presets": config.Presets, "Theme": a.config.Theme, "Check": a.config.CheckDuplicates, "AutoEnrichPlex": a.config.AutoEnrichPlexEnabled(),
 		"Offset": a.config.LyricOffset, "LineOffset": a.config.LyricLines, "Delay": a.lyricPosition() - a.playback.Position.Milliseconds(),
 		"Lines": desktopLyrics(a.lyrics), "Plain": a.lyrics.PlainText, "Synced": a.lyrics.Synced, "Fetching": a.lyrics.Loading, "LyricError": a.lyrics.Error,
 		"QueueMS": remaining, "QueueTotal": a.queue.Len(), "At": a.queue.Index, "Undo": a.edit.undo != nil,
@@ -279,7 +293,7 @@ func (d *Desktop) snapshot() data {
 		if a.playback.Track != nil || !a.queue.IsEmpty() {
 			c = a.queuePlex
 		}
-		s["Song"] = art.track(*t, c, -1)
+		s["Song"] = art.track(*t, c, b.client, -1)
 	}
 	var choices []string
 	if b.stage == plexPicker {
@@ -303,7 +317,7 @@ func (d *Desktop) snapshot() data {
 	var q []row
 	start := max(0, min(d.queuePage, a.queue.Len()-1))
 	for i := start; i < min(a.queue.Len(), start+pageSize); i++ {
-		q = append(q, art.track(a.queue.Tracks[i], a.queuePlex, i))
+		q = append(q, art.track(a.queue.Tracks[i], a.queuePlex, b.client, i))
 	}
 	s["Queue"], s["QueueStart"] = q, start
 	var tracks []model.Track
@@ -349,7 +363,7 @@ func (d *Desktop) snapshot() data {
 	for i := start; i < min(total, start+pageSize); i++ {
 		r := row{Index: i}
 		if tracks != nil {
-			r = art.track(tracks[i], b.client, i)
+			r = art.track(tracks[i], b.client, b.client, i)
 		} else if lists != nil {
 			pl := lists[i]
 			r.Kind, r.Name, r.Artist = "playlist", pl.Name, fmt.Sprintf("%d tracks", pl.TrackCount)
@@ -362,7 +376,7 @@ func (d *Desktop) snapshot() data {
 			r.Kind = kind
 			switch v := item.(type) {
 			case model.Track:
-				r = art.track(v, nil, i)
+				r = art.track(v, nil, b.client, i)
 			case model.Album:
 				r.Name, r.Art = v.Name, art.register(nil, v.ImageURL)
 			case model.Artist:
@@ -383,7 +397,7 @@ func (d *Desktop) snapshot() data {
 				continue
 			}
 			seen[t.Album.Name] = true
-			picks = append(picks, art.track(t, b.client, i))
+			picks = append(picks, art.track(t, b.client, b.client, i))
 			if len(picks) == 12 {
 				break
 			}

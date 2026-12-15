@@ -281,7 +281,10 @@ func (a *App) seekTo(targetMs int64) tea.Cmd {
 		_ = a.engine.Stop()
 		a.resumePending = true
 	case t.PlexPart != "":
+		prevFade := a.nextFade
+		a.nextFade = 0
 		_, err = a.playPlex(*t, false, ms)
+		a.nextFade = prevFade
 	default:
 		err = a.engine.Seek(ms)
 	}
@@ -289,6 +292,10 @@ func (a *App) seekTo(targetMs int64) tea.Cmd {
 		a.notice("Seek failed")
 	} else {
 		a.reportSeek(clamped)
+		if !a.desktop {
+			sec := int(clamped / 1000)
+			a.notice(fmt.Sprintf("Seek · %d:%02d / %s", sec/60, sec%60, t.FormatDuration()))
+		}
 	}
 	return nil
 }
@@ -639,7 +646,7 @@ func (a App) streamQueueView(w, h int) string {
 	rows := []string{head}
 	focused := a.focus == model.FocusRight || a.view == model.ViewQueue
 	if focused {
-		rows = append(rows, dim.Render(" Enter Play   d Drop   s Shuffle   r Repeat"), "")
+		rows = append(rows, dim.Render(ansi.Truncate(" Enter Play   d Drop   s Shuffle   r Repeat   ()/<> Seek", w, "…")), "")
 	}
 	count := max(1, h-len(rows))
 	cursor := b.list.at
