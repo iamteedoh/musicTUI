@@ -51,128 +51,159 @@ func (e Equalizer) bandColor(th theme.Theme, idx int, bypassed bool) lipgloss.Co
 	}
 }
 
-// View renders the interactive 10-band equalizer in either compact (inline workspace)
-// or tall (dedicated view) height, matching musicGUI's #eq section.
+// Eight vertical steps per character give exactly 24 steps in three rows.
+// Use a multiple of three at every size so even a 1 dB change is visible.
+func eqLevel(gain, rows int) int {
+	return (min(12, max(-12, gain)) + 12) * (rows / 3)
+}
+
+// The desktop graph joins adjacent bands with a horizontal tangent at
+// each control. Sample that curve between the exact level markers.
+func eqCurve(gains config.Gains, cols, rows int) []byte {
+	width := len(gains) * cols
+	dots := make([]byte, width*rows)
+	start := cols / 2
+	for i := 0; i < len(gains)-1; i++ {
+		left := eqLevel(gains[i], rows)
+		right := eqLevel(gains[i+1], rows)
+		// Both Bézier control points sit halfway between the faders.
+		// Oversample steep transitions to keep adjacent dots connected.
+		steps := max(4*cols, left-right, right-left)
+		for s := 1; s < steps; s++ {
+			t := float64(s) / float64(steps)
+			x := int(float64(cols) * (3*t*(1-t) + 2*t*t*t))
+			level := float64(left) + float64(right-left)*t*t*(3-2*t)
+			y := min(rows*4-1, int(float64(rows*4)-level/2))
+			dots[(y/4)*width+start+i*cols+x/2] |= dotBit[x%2][y%4]
+		}
+	}
+	return dots
+}
+
 func (e Equalizer) View(th theme.Theme, cfg config.Config, width, height int, focused bool) string {
-	if width < 36 || height < 5 {
+	if width < 16 || height < 2 {
 		return ""
 	}
 	accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
 	dim := lipgloss.NewStyle().Foreground(th.FgDim)
 	muted := lipgloss.NewStyle().Foreground(th.FgMuted)
-	titleStyle := lipgloss.NewStyle().Foreground(th.Fg).Bold(true)
-
-	stateBadge := lipgloss.NewStyle().Foreground(th.Success).Bold(true).Render("● ON")
+	bright := lipgloss.NewStyle().Foreground(th.Fg).Bold(true)
+	badge := lipgloss.NewStyle().Foreground(th.Success).Bold(true).Render("● ON")
 	if cfg.Bypass {
-		stateBadge = muted.Render("○ BYPASSED")
+		badge = dim.Render("○ BYPASSED")
 	}
-	presetName := cfg.Equalizer.Name()
-	presetChip := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Render(presetName)
-
-	headLeft := " " + accent.Render("⫴ ") + titleStyle.Render("Equalizer") + "  " + stateBadge
-	headRight := presetChip + "  " + dim.Render("b Bypass  p Preset  R Flat")
-	if width < 68 {
-		headRight = presetChip
-	}
-	header := StatusBar(headLeft, headRight, width, th)
-
-	// Determine vertical bar height (odd count >= 3 so 0 dB center line is clean)
-	barH := min(9, max(3, height-4))
-	if barH%2 == 0 && barH > 3 {
-		barH--
-	}
-	midRow := barH / 2
-
-	// Column width per band (with 5-col scale gutter on left)
-	scaleW := 5
-	colW := max(3, min(7, (width-scaleW-2)/10))
-	leftPad := max(0, (width-scaleW-colW*10)/2)
-	padStr := strings.Repeat(" ", leftPad)
-
-	lines := []string{header}
-
-	// dB value readout row above faders when height allows
-	if height >= barH+4 {
-		var dbRow strings.Builder
-		dbRow.WriteString(padStr + strings.Repeat(" ", scaleW))
-		for i, g := range cfg.Equalizer {
-			label := fmt.Sprintf("%+d", g)
-			if g == 0 {
-				label = "0"
-			}
-			st := muted
-			if focused && i == e.Selected {
-				st = accent
-			} else if !cfg.Bypass && g != 0 {
-				st = lipgloss.NewStyle().Foreground(e.bandColor(th, i, false))
-			}
-			dbRow.WriteString(lipgloss.PlaceHorizontal(colW, lipgloss.Center, st.Render(label)))
+	preset := accent.Render(cfg.Equalizer.Name())
+	left := " " + accent.Render("⫴ ") + bright.Render("Equalizer") + "  " + badge
+	if lipgloss.Width(left+" "+preset) > width {
+		left = badge
+		if lipgloss.Width(left+" "+preset) > width {
+			left = dim.Render("○ OFF")
 		}
-		lines = append(lines, dbRow.String())
 	}
+	right := preset
+	if width >= 68 {
+		right += "   " + ShortcutStrip(th, width-lipgloss.Width(left+preset)-4,
+			[]Hint{{"p/P", "preset"}, {"b", "bypass"}, {"R", "flat"}})
+	}
+	lines := []string{ansi.Truncate(StatusBar(left, right, width, th), width, "")}
 
-	// Render vertical fader rows (+12 at row 0, 0 dB at midRow, -12 at barH-1)
-	for r := range barH {
-		scale := "     "
-		switch r {
-		case 0:
-			scale = " +12 "
-		case midRow:
-			scale = " 0dB "
-		case barH - 1:
-			scale = " -12 "
-		}
-		var row strings.Builder
-		row.WriteString(padStr + muted.Render(scale))
-		// Map row index to gain threshold in [-12, +12]
-		rowGain := 12.0 - 24.0*float64(r)/float64(max(1, barH-1))
-		stepHalf := 12.0 / float64(max(1, barH-1))
-
-		for i, g := range cfg.Equalizer {
-			gf := float64(g)
-			col := e.bandColor(th, i, cfg.Bypass)
-			isSel := focused && i == e.Selected
-			glyph := "│"
-			st := muted
-			// Knob sits on the row closest to gf
-			isKnob := gf >= rowGain-stepHalf && gf <= rowGain+stepHalf
-			if isKnob {
-				if isSel {
-					glyph = "◉"
-					st = lipgloss.NewStyle().Foreground(th.Fg).Background(col).Bold(true)
+	gains := cfg.Equalizer
+	if width < 40 || height < 6 {
+		// Pair the low and high bands on short screens. If even that
+		// won't fit, keep the selected frequency and level in view.
+		cols := min(2, width/16)
+		count := len(gains) / cols
+		n := min(count, height-1)
+		start := min(max(0, e.Selected%count-n/2), count-n)
+		for i := start; i < start+n; i++ {
+			line := ""
+			for col := range cols {
+				j := i + col*count
+				label := fmt.Sprintf("%4s Hz  %+3d dB", eqFrequencies[j], gains[j])
+				if focused && j == e.Selected {
+					line += accent.Render("›" + label)
 				} else {
-					glyph = "●"
-					st = lipgloss.NewStyle().Foreground(col).Bold(true)
+					line += dim.Render(" " + label)
 				}
-			} else if (gf > 0 && rowGain > 0 && rowGain < gf) || (gf < 0 && rowGain < 0 && rowGain > gf) {
-				glyph = "┃"
-				st = lipgloss.NewStyle().Foreground(col)
-			} else if r == midRow {
-				glyph = "┼"
-				st = muted
 			}
-			cell := lipgloss.PlaceHorizontal(colW, lipgloss.Center, st.Render(glyph))
-			row.WriteString(cell)
+			lines = append(lines, line)
 		}
-		lines = append(lines, ansi.Truncate(row.String(), width, ""))
+		return strings.Join(lines, "\n")
 	}
 
-	// Frequency labels row
-	var freqRow strings.Builder
-	freqRow.WriteString(padStr + strings.Repeat(" ", scaleW))
-	for i, f := range eqFrequencies {
-		st := dim
+	scaleW := 0
+	if width >= 45 {
+		scaleW = 5
+	}
+	colW := min(9, (width-scaleW)/len(gains))
+	barH := min(15, (height-3)/3*3)
+	plotW := len(gains) * colW
+	pad := strings.Repeat(" ", (width-scaleW-plotW)/2)
+	curve := eqCurve(gains, colW, barH)
+	blocks := [...]string{"", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"}
+	rail := muted.Render("│")
+	var levels, freqs strings.Builder
+	levels.WriteString(pad)
+	freqs.WriteString(pad)
+	if scaleW > 0 {
+		levels.WriteString(dim.Render("  dB "))
+		freqs.WriteString(dim.Render("  Hz "))
+	}
+	var tones [len(gains)]lipgloss.Style
+	for i, gain := range gains {
+		tone := lipgloss.NewStyle().Foreground(e.bandColor(th, i, cfg.Bypass))
+		tones[i] = tone
+		label, freq := fmt.Sprintf("%+d", gain), eqFrequencies[i]
+		if gain == 0 {
+			label = "0"
+		}
 		if focused && i == e.Selected {
-			st = lipgloss.NewStyle().Foreground(th.Bg).Background(th.Accent).Bold(true)
+			tone = bright.Underline(true)
 		}
-		freqRow.WriteString(lipgloss.PlaceHorizontal(colW, lipgloss.Center, st.Render(f)))
+		levels.WriteString(lipgloss.PlaceHorizontal(colW, lipgloss.Center, tone.Render(label)))
+		freqs.WriteString(lipgloss.PlaceHorizontal(colW, lipgloss.Center, tone.Render(freq)))
 	}
-	lines = append(lines, freqRow.String())
-
-	// Bottom hints if room
-	if height > len(lines)+1 {
-		hint := " ←/→ Band   ↑/↓ ±1 dB   Shift+↑/↓ ±3 dB   0 Zero band   p/P Preset   b Bypass   R Flat   Esc Back"
-		lines = append(lines, "", dim.Render(ansi.Truncate(hint, width-1, "…")))
+	lines = append(lines, levels.String())
+	for r := range barH {
+		var row strings.Builder
+		row.WriteString(pad)
+		if scaleW > 0 {
+			scale := ""
+			switch r {
+			case 0:
+				scale = "+12 "
+			case barH / 2:
+				scale = "0 "
+			case barH - 1:
+				scale = "-12 "
+			}
+			row.WriteString(muted.Render(lipgloss.PlaceHorizontal(scaleW, lipgloss.Right, scale)))
+		}
+		for i, gain := range gains {
+			for x := range colW {
+				dots := curve[r*plotW+i*colW+x]
+				switch {
+				case x == colW/2:
+					step := min(8, max(0, eqLevel(gain, barH)-(barH-1-r)*8))
+					if step == 0 {
+						row.WriteString(rail)
+					} else {
+						row.WriteString(tones[i].Render(blocks[step]))
+					}
+				case dots != 0:
+					row.WriteString(tones[i].Render(string(0x2800 + rune(dots))))
+				default:
+					row.WriteByte(' ')
+				}
+			}
+		}
+		lines = append(lines, row.String())
+	}
+	lines = append(lines, freqs.String())
+	if height >= len(lines)+2 {
+		lines = append(lines, "", " "+ShortcutStrip(th, width-1, []Hint{
+			{"←/→", "band"}, {"↑/↓", "±1 dB"}, {"Shift+↑/↓", "±3 dB"}, {"0", "zero band"}, {"Esc", "back"},
+		}))
 	}
 	return strings.Join(lines, "\n")
 }

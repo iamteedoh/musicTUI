@@ -128,12 +128,44 @@ func (o Onboard) View(th theme.Theme, width, height int) string {
 		accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
 		bright := lipgloss.NewStyle().Foreground(th.Fg).Bold(true)
 		dim := lipgloss.NewStyle().Foreground(th.FgDim)
-		logo := SpectrumMark(th)
-		rows := []string{logo, "", bright.Render("musicTUI"), dim.Render("Choose your music source"), "",
-			accent.Render(" Enter  ") + bright.Render("Spotify Premium (own app, recommended)"),
-			accent.Render("     D  ") + dim.Render("Spotify quick sign-in (shared ID, rate-limited)"),
-			accent.Render("     P  ") + bright.Render("Plex Music"), "", dim.Render("Esc  Explore the player")}
-		return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, lipgloss.NewStyle().Align(lipgloss.Center).Width(min(width, 58)).Render(strings.Join(rows, "\n")))
+		center := func(s string) string { return lipgloss.PlaceHorizontal(width, lipgloss.Center, s) }
+		logo := bright.Render("music") + accent.Render("TUI")
+		if width >= 55 && height >= 21 {
+			ink := lipgloss.NewStyle().Bold(true)
+			var mark []string
+			for i, line := range [][2]string{
+				{"█▀▄ ▄▀█  █   █  █▀▀▀▀  ▀█▀  █▀▀▀▀", "▀▀█▀▀  █   █  ▀█▀"},
+				{"█  ▀  █  █   █  ▀▀▀▀█   █   █    ", "  █    █   █   █ "},
+				{"█     █  ▀▄▄▄▀  ▄▄▄▄█  ▄█▄  ▀▄▄▄▄", "  █    ▀▄▄▄▀  ▄█▄"},
+			} {
+				t := float64(i) / 2
+				mark = append(mark, ink.Foreground(blendTint(th.Fg, th.Accent, t)).Render(line[0])+"  "+
+					ink.Foreground(blendTint(th.Success, th.BorderFocused, t)).Render(line[1]))
+			}
+			logo = strings.Join(mark, "\n")
+		}
+		rows := []string{center(Overture(th, width, min(22, height-14))), "", center(logo), "", center(bright.Render("Choose your music source")), ""}
+		key := accent.Width(7).Align(lipgloss.Center)
+		for _, choice := range [][3]string{
+			{"Enter", "Spotify Premium", "Your own app"},
+			{"D", "Spotify quick sign-in", "Shared ID · rate-limited"},
+			{"P", "Plex Music", "Personal library"},
+			{"Esc", "Explore the player", "No sign-in"},
+		} {
+			line := key.Render(choice[0]) + "  " + bright.Width(22).Render(choice[1])
+			if width >= 59 {
+				line += "  " + dim.Width(25).Render(choice[2])
+			} else if choice[0] == "D" {
+				line = key.Render("D") + "  " + bright.Width(32).Render("Spotify shared ID · rate-limited")
+			} else {
+				line += "          "
+			}
+			rows = append(rows, center(line))
+			if height >= 34 && choice[0] != "Esc" {
+				rows = append(rows, "")
+			}
+		}
+		return lipgloss.PlaceVertical(height, lipgloss.Center, strings.Join(rows, "\n"))
 	}
 	title := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).
 		Render("Welcome to musicTUI: Spotify Setup")

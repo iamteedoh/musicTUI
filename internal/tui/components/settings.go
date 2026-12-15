@@ -56,7 +56,7 @@ var settingItems = func() []settingItem {
 			if c.VisualizerScene != "" {
 				return c.VisualizerScene
 			}
-			return "Aurora"
+			return "Eclipse"
 		}},
 		{"visualizer_response", "Visualizer", "Response mode", func(c config.Config, _ theme.Theme) string {
 			if lbl, ok := responseLabels[VisualizerResponse(c.VisualizerResponse)]; ok {

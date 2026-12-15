@@ -15,10 +15,11 @@ import (
 
 // ShortcutStrip drops whole key/label pairs on small terminals. A clipped
 // shortcut can suggest the wrong operation, especially for shifted keys.
-// Uses clean bold keys + muted labels (no filled keycap pills) for calm visual hierarchy.
+// Keep the terminal background visible between and underneath the keys.
 func ShortcutStrip(th theme.Theme, width int, hints []Hint) string {
-	k := lipgloss.NewStyle().Foreground(th.Fg).Bold(true)
-	label := lipgloss.NewStyle().Foreground(th.FgMuted)
+	colors := th.Controls()
+	k := lipgloss.NewStyle().Foreground(colors.KeyFg).Bold(true)
+	label := lipgloss.NewStyle().Foreground(colors.Label)
 	pairs := make([]string, 0, len(hints))
 	used := 0
 	for _, hint := range hints {

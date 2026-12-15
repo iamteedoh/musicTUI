@@ -137,13 +137,13 @@ func (a App) titleBar() string {
 			logo := "   " + lipgloss.NewStyle().Foreground(th.AccentDim).Render("▂▅") + accent.Render("▇▃") + lipgloss.NewStyle().Foreground(th.Success).Render("▆▂") +
 				"  " + lipgloss.NewStyle().Foreground(th.Fg).Bold(true).Render("music") + accent.Render("TUI")
 
-			searchPrompt := "Search tracks, artists, albums"
+			searchPrompt := "Search tracks & artists"
 			if isNativeStreamView(a.view) {
 				searchPrompt = "Search " + studioViewTitle(a.view)
 			} else if a.view == model.ViewSearch || (a.plex.client == nil && a.client != nil) {
 				searchPrompt = "Search Spotify"
 			}
-			searchBox := muted.Render("⌕ ") + dim.Render(ansi.Truncate(searchPrompt, 26, "…")) + "  " + muted.Render("/")
+			searchBox := accent.Render(" / ") + "  " + dim.Render(ansi.Truncate(searchPrompt, 25, "…"))
 
 			dot := muted.Render("○ ")
 			if online {
@@ -163,6 +163,9 @@ func (a App) titleBar() string {
 				toggle("W", !a.config.HideSidePanel) + "   "
 
 			left := logo + "     " + searchBox
+			if a.width-lipgloss.Width(right+left) < 1 {
+				left = logo + "     " + accent.Render("/ ") + dim.Render("Search")
+			}
 			return components.StatusBar(left, right, a.width, th)
 		})
 	}
@@ -312,6 +315,9 @@ func (a App) sceneHeader(pb model.PlaybackState, rows int) string {
 		if w >= 112 && a.viz.Style() != "Mariposa" {
 			hint += "    b  Mariposa"
 		}
+		if w >= 130 && a.viz.Style() != "Eclipse" {
+			hint += "    z  Eclipse"
+		}
 		right = append(right, dim.Render(hint))
 	}
 	lines := make([]string, rows)
@@ -340,8 +346,11 @@ func (a App) spectrumView() string {
 	pb := a.activePlayback()
 	dim := lipgloss.NewStyle().Foreground(th.FgDim)
 	if pb.Track == nil {
-		msg := components.SpectrumMark(th) + "\n\n" + dim.Render("Play a track to start listening") + "\n\n" + dim.Render("Esc  Back     P  Plex")
-		return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, msg)
+		key := fmt.Sprintf("immersive/%s/%d/%d", th.Name, w, h)
+		return a.cache.welcome.get(key, func() string {
+			msg := components.Overture(th, w, min(h-6, 28)) + "\n\n" + lipgloss.PlaceHorizontal(min(w, 120), lipgloss.Center, dim.Render("Play a track to start listening")) + "\n\n" + lipgloss.PlaceHorizontal(min(w, 120), lipgloss.Center, dim.Render("Esc  Back     P  Plex"))
+			return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, msg)
+		})
 	}
 	if a.sceneOnly && (a.status == "" || a.status == "Loading track...") {
 		return a.viz.View(th, w, h)

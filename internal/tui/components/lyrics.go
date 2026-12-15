@@ -178,6 +178,9 @@ func (l Lyrics) SyncToolbar(th theme.Theme, width int, offsetMs, lineOffset int6
 		mid = accent.Render(label)
 	}
 	strip := dim.Render("[ -100ms  ") + mid + dim.Render("  +100ms ]   Ctrl+R Reload")
+	if lipgloss.Width(strip) > width-2 {
+		strip = dim.Render("[ ") + mid + dim.Render(" ]   Ctrl+R Reload")
+	}
 	return lipgloss.PlaceHorizontal(width, lipgloss.Center, ansi.Truncate(strip, max(4, width-2), "…"))
 }
 

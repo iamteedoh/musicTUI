@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/iamteedoh/musicTUI/internal/config"
 	"github.com/iamteedoh/musicTUI/internal/importcore/services/youtube"
 	"github.com/iamteedoh/musicTUI/internal/model"
@@ -144,37 +144,37 @@ func TestTUIYouTubeAccountChecklistControls(t *testing.T) {
 	}
 
 	// 'm' toggles to All playlists and reveals Cooking Videos
-	m, _ := app.handleYTGuideKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
+	m, _ := app.handleYTGuideKey(tea.KeyPressMsg{Text: "m"})
 	app = m.(App)
 	if got := app.studio.ytGuide.filteredAccountPlaylists(); len(got) != 4 {
 		t.Fatalf("expected 4 playlists after toggling All, got %d", len(got))
 	}
 	// Toggle back to Music only
-	m, _ = app.handleYTGuideKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
+	m, _ = app.handleYTGuideKey(tea.KeyPressMsg{Text: "m"})
 	app = m.(App)
 
 	// Space toggles first item
-	m, _ = app.handleYTGuideKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" ")})
+	m, _ = app.handleYTGuideKey(tea.KeyPressMsg{Text: " "})
 	app = m.(App)
 	if !app.studio.ytGuide.acctSelected["PL1"] {
 		t.Fatal("expected PL1 selected after space")
 	}
 
 	// 'n' selects only unimported playlists
-	m, _ = app.handleYTGuideKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+	m, _ = app.handleYTGuideKey(tea.KeyPressMsg{Text: "n"})
 	app = m.(App)
 	if app.studio.ytGuide.acctSelected["PL1"] || !app.studio.ytGuide.acctSelected["PL2"] || !app.studio.ytGuide.acctSelected["PL3"] {
 		t.Fatalf("unexpected selection after 'n': %+v", app.studio.ytGuide.acctSelected)
 	}
 
 	// '/' filters by title
-	m, _ = app.handleYTGuideKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	m, _ = app.handleYTGuideKey(tea.KeyPressMsg{Text: "/"})
 	app = m.(App)
 	for _, ch := range "jazz" {
-		m, _ = app.handleYTGuideKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{ch}})
+		m, _ = app.handleYTGuideKey(tea.KeyPressMsg{Text: string(ch)})
 		app = m.(App)
 	}
-	m, _ = app.handleYTGuideKey(tea.KeyMsg{Type: tea.KeyEnter})
+	m, _ = app.handleYTGuideKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 	app = m.(App)
 	filtered := app.studio.ytGuide.filteredAccountPlaylists()
 	if len(filtered) != 1 || filtered[0].ID != "PL2" {

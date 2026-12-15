@@ -9,8 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/iamteedoh/musicTUI/internal/config"
 	"github.com/iamteedoh/musicTUI/internal/importbackend"
 	"github.com/iamteedoh/musicTUI/internal/lyrics"
@@ -26,6 +27,10 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	defer os.RemoveAll(dir)
+	// Unit tests must never register as players on the real desktop.
+	if err := os.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+dir+"/absent"); err != nil {
+		panic(err)
+	}
 	if err := os.Setenv(config.DirEnvVar, dir); err != nil {
 		panic(err)
 	}
@@ -82,7 +87,7 @@ func TestImportErrorScreenReconnectKey(t *testing.T) {
 	app.importv.Err = fmt.Errorf(`youtube token: google refresh: google token: 400: {"error": "invalid_grant"}`)
 	repeatBefore := app.queue.Repeat
 
-	m, cmd := app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	m, cmd := app.Update(tea.KeyPressMsg{Text: "r"})
 	app = m.(App)
 
 	if app.queue.Repeat != repeatBefore {
@@ -108,13 +113,13 @@ func TestOnboardClientIDIgnoresWindowsModifierKeyRunes(t *testing.T) {
 	app.onboard.StartAtClientID("")
 
 	// What a Windows console sends for: Ctrl(+V paste of "a1"), then Alt, "b2".
-	keys := []tea.KeyMsg{
-		{Type: tea.KeyRunes, Runes: []rune{0}}, // bare Ctrl
-		{Type: tea.KeyRunes, Runes: []rune{'a'}},
-		{Type: tea.KeyRunes, Runes: []rune{'1'}},
-		{Type: tea.KeyRunes, Runes: []rune{0}, Alt: true}, // bare Alt
-		{Type: tea.KeyRunes, Runes: []rune{'b'}},
-		{Type: tea.KeyRunes, Runes: []rune{'2'}},
+	keys := []tea.KeyPressMsg{
+		{Text: "\x00"}, // bare Ctrl
+		{Text: "a"},
+		{Text: "1"},
+		{Text: "\x00", Mod: tea.ModAlt}, // bare Alt
+		{Text: "b"},
+		{Text: "2"},
 	}
 	for _, k := range keys {
 		m, _ := app.handleOnboardKey(k)
@@ -135,7 +140,7 @@ func TestOnboardFinalStepTypesHInsteadOfNavigatingBack(t *testing.T) {
 	app := NewApp(config.Config{}, "", "test")
 	app.onboard.StartAtClientID("")
 
-	m, _ := app.handleOnboardKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}})
+	m, _ := app.handleOnboardKey(tea.KeyPressMsg{Text: "h"})
 	app = m.(App)
 
 	if !app.onboard.OnFinalStep() {
@@ -148,7 +153,7 @@ func TestOnboardFinalStepTypesHInsteadOfNavigatingBack(t *testing.T) {
 	// Earlier steps keep the vim binding.
 	app.onboard.Start()
 	app.onboard.Next()
-	m, _ = app.handleOnboardKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}})
+	m, _ = app.handleOnboardKey(tea.KeyPressMsg{Text: "h"})
 	app = m.(App)
 	if app.onboard.Step != 0 {
 		t.Fatalf("'h' on step 1 did not navigate back: step = %d", app.onboard.Step)
@@ -184,7 +189,7 @@ func TestArtworkOriginMatchesRenderedFrame(t *testing.T) {
 		app.immersive = stage
 		app.playback.Track = &model.Track{Name: "Test song"}
 		fakeSixelArtwork(&app)
-		_ = app.View()
+		_ = app.View().Content
 		work, ok := app.artwork.PendingSixel()
 		if !ok || work.Rows < 6 {
 			t.Fatalf("missing native cover on stage=%t", stage)
@@ -193,11 +198,11 @@ func TestArtworkOriginMatchesRenderedFrame(t *testing.T) {
 			t.Fatal("rejected payload")
 		}
 		app.cache.art = panelMemo{}
-		_ = app.View()
+		_ = app.View().Content
 		seq, row, rows := app.artwork.SixelDraw()
 		app.artwork.SetStyle(components.StyleKitty)
 		app.cache.art = panelMemo{}
-		frame := app.View()
+		frame := app.View().Content
 		if strings.ContainsAny(stripANSI(frame), "╭╮╰╯├┤") {
 			t.Fatal("browser should be frameless")
 		}
@@ -220,7 +225,7 @@ func TestArtworkOriginMatchesRenderedFrame(t *testing.T) {
 		if stage {
 			app.artwork.SetStyle(components.StyleBlocks)
 			app.cache.art = panelMemo{}
-			if strings.ContainsAny(strings.Split(app.View(), "Test song")[0], "▀▄▐▌▚▞") {
+			if strings.ContainsAny(strings.Split(app.View().Content, "Test song")[0], "▀▄▐▌▚▞") {
 				t.Fatal("pixelated stage thumbnail")
 			}
 		}
@@ -259,6 +264,9 @@ func TestSixelRepaintsOnlyWhenItsRowsChange(t *testing.T) {
 	}
 	defer f.Close()
 	app.SetOutput(NewTermWriter(f))
+	if _, err := app.out.Write([]byte(ansi.SetModeAltScreenSaveCursor)); err != nil {
+		t.Fatal(err)
+	}
 
 	fakeSixelArtwork(&app)
 	app.artwork.SetOrigin(61, 8)
@@ -418,7 +426,7 @@ func TestSixelEncodeHappensOffTheEventLoop(t *testing.T) {
 	fakeSixelArtwork(&app)
 
 	// A frame records the geometry the panel needs...
-	_ = app.View()
+	_ = app.View().Content
 	if _, ok := app.artwork.PendingSixel(); !ok {
 		t.Fatal("View did not request an encode")
 	}
@@ -459,7 +467,7 @@ func TestSixelEncodeHappensOffTheEventLoop(t *testing.T) {
 	if app.cache.artRows != "" {
 		t.Fatal("a newly encoded cover must force a repaint")
 	}
-	_ = app.View()
+	_ = app.View().Content
 	if seq, _, _ := app.artwork.SixelDraw(); seq == "" {
 		t.Fatal("cover was not published after the encode landed")
 	}
@@ -472,7 +480,7 @@ func TestStaleSixelPayloadIsDropped(t *testing.T) {
 	app.onboard.Close()
 	app.width, app.height = 160, 48
 	fakeSixelArtwork(&app)
-	_ = app.View()
+	_ = app.View().Content
 
 	work, ok := app.artwork.PendingSixel()
 	if !ok {
@@ -482,7 +490,7 @@ func TestStaleSixelPayloadIsDropped(t *testing.T) {
 	// The window resizes while the encode is in flight.
 	m, _ := app.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	app = m.(App)
-	_ = app.View()
+	_ = app.View().Content
 
 	// The in-flight result now describes a geometry nobody wants.
 	m, _ = app.Update(SixelEncodedMsg{URL: work.URL, Cols: work.Cols + 7, Rows: work.Rows + 3, Payload: "STALE"})
@@ -515,19 +523,19 @@ func TestSettingsThemeCyclingAppliesAndPersists(t *testing.T) {
 	}
 
 	// → on the Theme row (row 0): Auto steps to Terminal (next option in theme.Options()).
-	m, _ := app.Update(tea.KeyMsg{Type: tea.KeyRight})
+	m, _ := app.Update(tea.KeyPressMsg{Code: tea.KeyRight})
 	app = m.(App)
 	if app.config.Theme != theme.Options()[1] {
 		t.Fatalf("after →: config theme %q, want %q", app.config.Theme, theme.Options()[1])
 	}
 
 	// ← back to Auto, ← again wraps to the last option.
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	m, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
 	app = m.(App)
 	if app.config.Theme != theme.Auto {
 		t.Fatalf("after ←: config theme %q, want auto", app.config.Theme)
 	}
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	m, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
 	app = m.(App)
 	last := theme.AllThemes[len(theme.AllThemes)-1]
 	if app.config.Theme != last {
@@ -541,9 +549,9 @@ func TestSettingsThemeCyclingAppliesAndPersists(t *testing.T) {
 	}
 
 	// The boolean row still flips with the same keys.
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	app = m.(App)
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRight})
+	m, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyRight})
 	app = m.(App)
 	if !app.config.CheckDuplicates {
 		t.Fatal("→ on the check-duplicates row must toggle it on")
@@ -609,14 +617,14 @@ func TestLyricsErrorBannerKeys(t *testing.T) {
 
 	// r while the banner is up still cycles repeat; not stolen for retry.
 	repeatBefore := app.queue.Repeat
-	m, _ := app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	m, _ := app.Update(tea.KeyPressMsg{Text: "r"})
 	app = m.(App)
 	if app.queue.Repeat == repeatBefore {
 		t.Fatal("r with the lyrics banner visible no longer cycles repeat mode")
 	}
 
 	// ctrl+r retries: banner cleared, loading again, fetch command issued.
-	m, cmd := app.Update(tea.KeyMsg{Type: tea.KeyCtrlR})
+	m, cmd := app.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
 	app = m.(App)
 	if app.lyrics.Error != "" || !app.lyrics.Loading {
 		t.Fatalf("ctrl+r: Error = %q, Loading = %v: want cleared and loading", app.lyrics.Error, app.lyrics.Loading)
@@ -629,7 +637,7 @@ func TestLyricsErrorBannerKeys(t *testing.T) {
 	m, _ = app.Update(LyricsErrorMsg{TrackID: "t1", Message: "Couldn't reach the lyrics service"})
 	app = m.(App)
 	viewBefore := app.view
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	app = m.(App)
 	if app.lyrics.Error != "" {
 		t.Fatal("esc did not dismiss the lyrics error banner")
@@ -642,7 +650,7 @@ func TestLyricsErrorBannerKeys(t *testing.T) {
 	// through to whatever the view does, and the error text stays put.
 	app.lyrics.Error = "Couldn't reach the lyrics service"
 	app.showLyrics = false
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	app = m.(App)
 	if app.lyrics.Error == "" {
 		t.Fatal("esc dismissed a banner that was not on screen")
@@ -652,7 +660,7 @@ func TestLyricsErrorBannerKeys(t *testing.T) {
 	// toggle: first esc dismisses, second esc does the view's normal back.
 	app.view = model.ViewLyrics
 	app.focus = model.FocusContent
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	app = m.(App)
 	if app.lyrics.Error != "" {
 		t.Fatal("esc in the Lyrics view did not dismiss the banner first")
@@ -660,7 +668,7 @@ func TestLyricsErrorBannerKeys(t *testing.T) {
 	if app.focus != model.FocusContent {
 		t.Fatal("the dismissing esc also moved focus")
 	}
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	app = m.(App)
 	if app.focus != model.FocusSidebar {
 		t.Fatal("esc after dismissal lost its normal back-to-sidebar behavior")
@@ -679,7 +687,7 @@ func TestSettingsKeysDoNotLeakToGlobalBindings(t *testing.T) {
 
 	// l inside Settings cycles the theme and must not touch lyrics.
 	lyricsBefore := app.showLyrics
-	m, _ := app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}})
+	m, _ := app.Update(tea.KeyPressMsg{Text: "l"})
 	app = m.(App)
 	if app.showLyrics != lyricsBefore {
 		t.Fatal("l inside Settings toggled lyrics: the global binding swallowed it")
@@ -689,7 +697,7 @@ func TestSettingsKeysDoNotLeakToGlobalBindings(t *testing.T) {
 	}
 
 	// Arrows inside Settings must not switch panels.
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	m, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
 	app = m.(App)
 	if app.focus != model.FocusContent {
 		t.Fatalf("← inside Settings moved focus to %v, must stay on the panel", app.focus)
@@ -697,12 +705,12 @@ func TestSettingsKeysDoNotLeakToGlobalBindings(t *testing.T) {
 
 	// Outside Settings the global bindings still win.
 	app.view = model.ViewHome
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}})
+	m, _ = app.Update(tea.KeyPressMsg{Text: "l"})
 	app = m.(App)
 	if app.showLyrics == lyricsBefore {
 		t.Fatal("l outside Settings must still toggle lyrics")
 	}
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	m, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
 	app = m.(App)
 	if app.focus != model.FocusSidebar {
 		t.Fatalf("← outside Settings must switch panels, focus = %v", app.focus)

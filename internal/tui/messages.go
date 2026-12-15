@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/iamteedoh/musicTUI/internal/audio"
 	"github.com/iamteedoh/musicTUI/internal/importbackend"
 	"github.com/iamteedoh/musicTUI/internal/importcore/importer"
@@ -307,9 +307,9 @@ type ArtworkLoadedMsg struct {
 	Result components.ArtworkResult
 }
 
-func FetchArtworkCmd(url string) tea.Cmd {
+func FetchArtworkCmd(art *components.Artwork, url string) tea.Cmd {
 	return func() tea.Msg {
-		return ArtworkLoadedMsg{Result: components.FetchArtwork(url)}
+		return ArtworkLoadedMsg{Result: art.Prepare(components.FetchArtwork(url))}
 	}
 }
 

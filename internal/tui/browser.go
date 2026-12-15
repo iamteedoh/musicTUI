@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/iamteedoh/musicTUI/internal/model"
@@ -24,8 +24,6 @@ func (a App) content(w, h int) string {
 	th := a.theme
 	var viewContent string
 	switch a.view {
-	case model.ViewHome:
-		viewContent = a.nowPlayingStageView(w, h)
 	case model.ViewPlex:
 		viewContent = a.plexView(w, h)
 	case model.ViewLibrary:
@@ -57,7 +55,7 @@ func (a App) content(w, h int) string {
 	case model.ViewMix:
 		viewContent = a.mixView(w, h)
 	case model.ViewEqualizer:
-		viewContent = a.eq.View(th, a.config, w, h, a.focus == model.FocusContent)
+		viewContent = a.equalizerView(w, h, a.focus == model.FocusContent)
 	case model.ViewSettings:
 		viewContent = a.settings.View(th, a.config, w, h)
 	case model.ViewHelp:
@@ -163,12 +161,12 @@ func (a *App) previewCover() tea.Cmd {
 	}
 	a.artwork.SetAlbumInfo(album, t.ArtistNames())
 	if strings.HasPrefix(url, "/media-art/") && a.studio != nil {
-		return studioCoverCmd(a.studio.ensureCatalog(), url)
+		return studioCoverCmd(a.artwork, a.studio.ensureCatalog(), url)
 	}
 	if t.PlexPart != "" {
-		return plexCoverCmd(c, url)
+		return plexCoverCmd(a.artwork, c, url)
 	}
-	return FetchArtworkCmd(url)
+	return FetchArtworkCmd(a.artwork, url)
 }
 
 func (a App) sleeve(col, row, w, h int, compact bool) string {
@@ -176,7 +174,12 @@ func (a App) sleeve(col, row, w, h int, compact bool) string {
 	return a.cache.art.get(key, func() string {
 		a.artwork.SetOrigin(col, row)
 		a.cache.artRows = ""
-		return a.artwork.Sleeve(a.theme, w, h, compact)
+		sleeve := a.artwork.Sleeve(a.theme, w, h, compact)
+		// Stage the upload with the first frame containing its cells.
+		if a.out != nil {
+			a.out.Queue(a.artwork.TakeOOB())
+		}
+		return sleeve
 	})
 }
 
@@ -309,6 +312,18 @@ func (a App) reading(w, h int) string {
 	return a.activeLyrics().ViewAt(a.theme, w, h, pos, motion)
 }
 
+// The mouse target for the Queue and Lyrics tabs moves with the cover.
+func (a App) sleeveHeight(w, h int) int {
+	rows := min(components.MaxSleeveRows, (w-2)/2, h/2)
+	if a.showLyrics && a.view != model.ViewLyrics && h < 24 {
+		rows = min(rows, max(0, h-11))
+	}
+	if rows < 4 || (a.isStreaming() && a.studio.live.item.Art == "") {
+		return 0
+	}
+	return rows
+}
+
 // Keep the song list at a constant size while the right listening panel updates.
 // Mirrors musicGUI's <aside> with sleeve + track title + Queue | Lyrics tabs!
 func (a App) listening(col, row, w, h int) string {
@@ -330,13 +345,7 @@ func (a App) listening(col, row, w, h int) string {
 	}
 
 	// Sleeve starts at top of right column (so row is exact for Kitty & Sixel!).
-	artH := min(18, (w-2)/2, h/2)
-	if a.showLyrics && a.view != model.ViewLyrics && h < 24 {
-		artH = min(artH, max(0, h-11))
-	}
-	if artH < 4 || (a.isStreaming() && a.studio.live.item.Art == "") {
-		artH = 0
-	}
+	artH := a.sleeveHeight(w, h)
 	lines := []string{}
 	if artH > 0 {
 		lines = fitRows(a.sleeve(col, row, w, artH, false), w, artH)
@@ -377,11 +386,19 @@ func (a App) listening(col, row, w, h int) string {
 				lLbl = activeTab.Render("Lyrics")
 			}
 		}
-		sep := lipgloss.NewStyle().Foreground(th.FgMuted).Render("  ·  ")
-		lines = append(lines, "", lipgloss.PlaceHorizontal(w, lipgloss.Center, qLbl+sep+lLbl))
+		tabs := qLbl + dim.Render("  ╱  ") + lLbl
+		rule := lipgloss.NewStyle().Foreground(th.Border).Render(strings.Repeat("─", max(0, (w-lipgloss.Width(tabs)-6)/2)))
+		lines = append(lines, "", lipgloss.PlaceHorizontal(w, lipgloss.Center, rule+"  "+tabs+"  "+rule))
 	}
 
 	if a.playback.Track == nil && !a.isStreaming() {
+		if t == nil && h-len(lines) >= 4 {
+			message := "Select a song to see its lyrics"
+			if !sideLyrics {
+				message = "Press a on a song to queue it"
+			}
+			lines = append(lines, "", center(dim.Render(message)))
+		}
 		if t != nil && a.focus != model.FocusSidebar && a.actions == nil {
 			lines = append(lines, "", center(dim.Render("Enter  Play selection")))
 		}
@@ -499,7 +516,15 @@ func paneRail(title string, w int, active bool, th theme.Theme) string {
 	lbl := ansi.Truncate(title, max(2, w-lipgloss.Width(prefix)-2), "…")
 	head := style.Render(prefix) + labelStyle.Render(lbl) + " "
 	rem := max(0, w-lipgloss.Width(head))
-	return head + style.Render(strings.Repeat("─", rem))
+	if rem < 5 {
+		return head + style.Render(strings.Repeat("─", rem))
+	}
+	end := lipgloss.NewStyle().Foreground(th.Border)
+	if !active {
+		return head + end.Render(strings.Repeat("─", rem-1)+"┈")
+	}
+	return head + style.Render("━━") + lipgloss.NewStyle().Foreground(th.AccentDim).Render("━━") +
+		end.Render(strings.Repeat("─", rem-5)) + style.Render("◆")
 }
 
 func (a App) centerPaneTitle() string {
@@ -566,35 +591,22 @@ func (a App) sidebarVisible(setup bool) bool {
 	return a.width >= 112 && !setup && a.view != model.ViewHelp && !a.config.HideSidebar
 }
 
-func (a App) browserView() string {
-	w, h := a.width, a.height
-	pb := a.activePlayback()
-	pad, gap := 1, 3
+// Use the same column widths for drawing and mouse hit testing.
+func (a App) browserColumns() (pad, gap, sidebarW, leftW, rightW int) {
+	w := a.width
+	pad, gap = 1, 3
 	if w >= 110 {
 		pad, gap = 3, 5
 	} else if w >= 80 {
 		pad, gap = 2, 4
 	}
 	inner := w - 2*pad
-	top := 2
-	if h >= 28 {
-		top = 3
-	}
-	bodyH := h - top - 3
-	if h >= 28 {
-		bodyH-- // separate the transport from the global shortcuts
-	}
-	if h >= 22 {
-		bodyH--
-	}
 	setup := a.view == model.ViewPlex && a.plex.stage != plexBrowse
 
 	// Wide layout (>= 112 cols): collapsible left sidebar (toggled with F for Focus mode)
-	sidebarW := 0
 	if a.sidebarVisible(setup) {
 		sidebarW = 21
 	}
-	rightW := 0
 	if w >= 80 && !setup && a.view != model.ViewHelp && !a.config.HideSidePanel {
 		if sidebarW > 0 {
 			rightW = min(44, inner*30/100)
@@ -602,7 +614,7 @@ func (a App) browserView() string {
 			rightW = min(48, inner*34/100)
 		}
 	}
-	leftW := inner
+	leftW = inner
 	if sidebarW > 0 {
 		leftW -= sidebarW + 4 // 21 + 4-col clean whitespace gutter
 	}
@@ -617,7 +629,23 @@ func (a App) browserView() string {
 		}
 	}
 
+	return
+}
+
+func (a App) browserView() string {
+	w, h := a.width, a.height
+	pb := a.activePlayback()
+	pad, gap, sidebarW, leftW, rightW := a.browserColumns()
+	inner := w - 2*pad
+	top := 2
+	if h >= 28 {
+		top = 3
+	}
+	bodyH := a.bodyHeight()
+	setup := a.view == model.ViewPlex && a.plex.stage != plexBrowse
+
 	var center string
+	var body []string
 	if a.actions != nil {
 		center = a.actionView(leftW, bodyH)
 	} else if a.focus == model.FocusRight && a.view != model.ViewHelp {
@@ -626,22 +654,27 @@ func (a App) browserView() string {
 		} else {
 			center = a.queueView(leftW, bodyH)
 		}
-	} else if rightW == 0 && !setup && a.view != model.ViewHelp && a.showLyrics && pb.Track != nil && a.view != model.ViewLyrics && a.view != model.ViewHome && bodyH >= 10 {
+	} else if a.view == model.ViewHome {
+		body = a.nowPlayingRows(leftW, bodyH)
+	} else if rightW == 0 && !setup && a.view != model.ViewHelp && a.showLyrics && pb.Track != nil && a.view != model.ViewLyrics && bodyH >= 10 {
 		lh := min(9, bodyH/3)
 		center = strings.Join(fitRows(a.content(leftW, bodyH-lh-1), leftW, bodyH-lh-1), "\n") + "\n\n" + a.reading(leftW, lh)
 	} else {
 		center = a.content(leftW, bodyH)
 	}
 
-	body := fitRows(center, leftW, bodyH)
+	if body == nil {
+		body = fitRows(center, leftW, bodyH)
+	}
+	var navRows, right []string
 
 	// Open whitespace gutters between columns (borderless framing, no harsh pipes).
 	if sidebarW > 0 {
-		navRows := fitRows(a.sidebar.View(a.theme, a.view, a.focus == model.FocusSidebar, sidebarW, bodyH), sidebarW, bodyH)
-		const leftGutter = "    "
-		for i := range body {
-			body[i] = navRows[i] + leftGutter + body[i]
-		}
+		key := fmt.Sprintf("%s/%d/%v/%v/%d/%s", a.theme.Name, bodyH, a.view, a.focus, a.sidebar.Selected, a.config.HiddenSources)
+		nav := a.cache.nav.get(key, func() string {
+			return strings.Join(fitRows(a.sidebar.View(a.theme, a.view, a.focus == model.FocusSidebar, sidebarW, bodyH), sidebarW, bodyH), "\n")
+		})
+		navRows = strings.Split(nav, "\n")
 	}
 
 	if rightW > 0 {
@@ -649,42 +682,54 @@ func (a App) browserView() string {
 		if sidebarW > 0 {
 			x += sidebarW + 4
 		}
-		right := fitRows(a.listening(x, top+1, rightW, bodyH), rightW, bodyH)
-		rightGutter := strings.Repeat(" ", gap)
-		for i := range body {
-			body[i] += rightGutter + right[i]
-		}
+		right = fitRows(a.listening(x, top+1, rightW, bodyH), rightW, bodyH)
 	}
 
 	margin := strings.Repeat(" ", pad)
-	lines := make([]string, top)
+	lines := make([]string, top, h)
 	lines[top-2] = a.titleBar()
 	// Hairline section headers above each active column with open whitespace gutters.
 	if top >= 2 && !setup && a.view != model.ViewHelp {
-		rail := ""
-		if sidebarW > 0 {
-			rail += paneRail("MENU", sidebarW, a.focus == model.FocusSidebar, a.theme) + "    "
-		}
-		centerActive := a.focus == model.FocusContent || (a.focus == model.FocusRight && rightW == 0)
-		rail += paneRail(a.centerPaneTitle(), leftW, centerActive, a.theme)
-		if rightW > 0 {
-			rightTitle := "QUEUE · LYRICS"
-			if a.rightTab == 1 || a.view == model.ViewQueue {
-				rightTitle = "LYRICS · QUEUE"
+		title := a.centerPaneTitle()
+		key := fmt.Sprintf("%s/%d/%d/%d/%s/%v/%d/%t", a.theme.Name, sidebarW, leftW, rightW, title, a.focus, a.rightTab, a.view == model.ViewQueue)
+		lines[top-1] = a.cache.rail.get(key, func() string {
+			rail := ""
+			if sidebarW > 0 {
+				rail += paneRail("MENU", sidebarW, a.focus == model.FocusSidebar, a.theme) + "    "
 			}
-			rail += strings.Repeat(" ", gap) + paneRail(rightTitle, rightW, a.focus == model.FocusRight, a.theme)
-		}
-		lines[top-1] = margin + rail
+			centerActive := a.focus == model.FocusContent || (a.focus == model.FocusRight && rightW == 0)
+			rail += paneRail(title, leftW, centerActive, a.theme)
+			if rightW > 0 {
+				rightTitle := "QUEUE · LYRICS"
+				if a.rightTab == 1 || a.view == model.ViewQueue {
+					rightTitle = "LYRICS · QUEUE"
+				}
+				rail += strings.Repeat(" ", gap) + paneRail(rightTitle, rightW, a.focus == model.FocusRight, a.theme)
+			}
+			return margin + rail
+		})
 	}
-	for _, l := range body {
-		lines = append(lines, margin+l)
+	// Compose each row in one allocation. The visualizer can carry many
+	// kilobytes of ANSI sequences, even on a modest terminal.
+	rightGap := strings.Repeat(" ", gap)
+	for i, l := range body {
+		var nav, gutter, space, aside string
+		if navRows != nil {
+			nav, gutter = navRows[i], "    "
+		}
+		if right != nil {
+			space, aside = rightGap, right[i]
+		}
+		lines = append(lines, margin+nav+gutter+l+space+aside)
 	}
 	if h >= 22 {
 		lines = append(lines, "")
 	}
 	progress := ""
 	if pb.Track != nil && pb.Track.Duration > 0 {
-		progress = a.theme.GradientProgress(min(inner, max(0, int(float64(inner)*float64(pb.Position)/float64(pb.Track.Duration)))), inner)
+		filled := min(inner, max(0, int(float64(inner)*float64(pb.Position)/float64(pb.Track.Duration))))
+		key := fmt.Sprintf("%s/%d/%d", a.theme.Name, inner, filled)
+		progress = a.cache.progress.get(key, func() string { return a.theme.GradientProgress(filled, inner) })
 	} else {
 		progress = lipgloss.NewStyle().Foreground(a.theme.Border).Render(strings.Repeat("─", max(0, inner)))
 	}

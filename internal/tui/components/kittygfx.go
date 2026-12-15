@@ -6,9 +6,14 @@ import (
 	"fmt"
 	"hash/crc32"
 	"image"
+	"image/color"
 	"image/png"
+	"math"
 	"os"
 	"strings"
+	"sync"
+
+	"golang.org/x/image/draw"
 )
 
 // Kitty graphics protocol: Unicode placeholder rendering.
@@ -41,6 +46,63 @@ var rowColDiacritics = []rune{
 
 // maxKittyGridDim is the largest placeholder grid we can address per axis.
 func maxKittyGridDim() int { return len(rowColDiacritics) }
+
+// MaxSleeveRows is the largest cover shown beside the player.
+const MaxSleeveRows = 18
+
+// A cell's actual aspect ratio depends on the font and line spacing. Fit
+// to the pixel rectangle, rounding the shorter dimension up to a whole
+// cell so a fractional column never costs a row of image detail.
+func kittyGrid(srcW, srcH, cols, rows, cellW, cellH int) (int, int) {
+	if cellW <= 0 || cellH <= 0 {
+		return kittyGridSize(srcW, srcH, cols, rows)
+	}
+	cols = min(maxKittyGridDim(), max(1, cols))
+	rows = min(maxKittyGridDim(), max(1, rows))
+	ratio := float64(srcW) * float64(cellH) / (float64(srcH) * float64(cellW))
+	return min(cols, int(math.Ceil(float64(rows)*ratio))), min(rows, int(math.Ceil(float64(cols)/ratio)))
+}
+
+// A terminal sampling isolated pixels from a large original loses thin
+// strokes and creates moiré. Keep 1.5 samples per pixel of the largest
+// sleeve so a second, fractional resize in the terminal stays crisp.
+// Use the same transmission across resizes and fullscreen transitions.
+func kittyCover(img image.Image, cellW, cellH int) image.Image {
+	if cellW <= 0 || cellH <= 0 || img.Bounds().Empty() {
+		return img
+	}
+	b := img.Bounds()
+	scale := 1.5 * min(float64(maxKittyGridDim()*cellW)/float64(b.Dx()), float64(MaxSleeveRows*cellH)/float64(b.Dy()))
+	if scale >= 1 {
+		return img
+	}
+	w := max(1, int(math.Round(float64(b.Dx())*scale)))
+	h := max(1, int(math.Round(float64(b.Dy())*scale)))
+	// Halve large originals in stages so the bilinear samples cover
+	// neighboring pixels without a full-size floating-point buffer.
+	for {
+		nw, nh := max(w, (b.Dx()+1)/2), max(h, (b.Dy()+1)/2)
+		out := image.NewRGBA(image.Rect(0, 0, nw, nh))
+		draw.ApproxBiLinear.Scale(out, out.Bounds(), img, b, draw.Src, nil)
+		if nw == w && nh == h {
+			return out
+		}
+		img, b = out, out.Bounds()
+	}
+}
+
+func encodeKittyCover(img image.Image, url string, cellW, cellH int) string {
+	cover := kittyCover(img, cellW, cellH)
+	id := kittyImageID(url)
+	tx, stats, err := kittyTransmit(id, cover, 2)
+	if err != nil {
+		artworkDebugf("kitty: png encode FAILED for %s; falling back to block art: %v", url, err)
+		return ""
+	}
+	artworkDebugf("kitty: encoded id=%d src=%dx%d pixels=%dx%d png=%dB b64=%d chunks=%d url=%s",
+		id, img.Bounds().Dx(), img.Bounds().Dy(), cover.Bounds().Dx(), cover.Bounds().Dy(), stats.PNGBytes, stats.B64Chars, stats.Chunks, url)
+	return tx
+}
 
 // kittyGridSize fits a srcW×srcH image into a charW×charH box of character
 // cells using the 1-wide × 2-tall cell aspect every character renderer here
@@ -257,34 +319,33 @@ func kittyTransmit(id uint32, img image.Image, quiet int) (string, kittyTxStats,
 	if err := png.Encode(&pngBuf, img); err != nil {
 		return "", kittyTxStats{}, err
 	}
-	payload := base64.StdEncoding.EncodeToString(pngBuf.Bytes())
-	stats := kittyTxStats{PNGBytes: pngBuf.Len(), B64Chars: len(payload)}
+	stats := kittyTxStats{PNGBytes: pngBuf.Len(), B64Chars: base64.StdEncoding.EncodedLen(pngBuf.Len())}
 
 	quietKey := ""
 	if quiet != 0 {
 		quietKey = fmt.Sprintf("q=%d,", quiet)
 	}
 
-	const chunkSize = 4096
+	// Each complete 3072-byte group becomes exactly 4096 base64 characters.
+	// Encode into the final buffer without a second image-sized string.
+	const chunkSize = 3072
+	var encoded [4096]byte
 	var b strings.Builder
-	first := true
-	for len(payload) > 0 {
-		n := chunkSize
-		if n > len(payload) {
-			n = len(payload)
-		}
-		chunk := payload[:n]
-		payload = payload[n:]
+	b.Grow(stats.B64Chars + 64 + (stats.PNGBytes/chunkSize)*16)
+	for pngBuf.Len() > 0 {
+		chunk := pngBuf.Next(chunkSize)
+		base64.StdEncoding.Encode(encoded[:], chunk)
 		more := 0
-		if len(payload) > 0 {
+		if pngBuf.Len() > 0 {
 			more = 1
 		}
-		if first {
-			fmt.Fprintf(&b, "\x1b_Ga=t,%sf=100,i=%d,m=%d;%s\x1b\\", quietKey, id, more, chunk)
-			first = false
+		if stats.Chunks == 0 {
+			fmt.Fprintf(&b, "\x1b_Ga=t,%sf=100,i=%d,m=%d;", quietKey, id, more)
 		} else {
-			fmt.Fprintf(&b, "\x1b_G%sm=%d;%s\x1b\\", quietKey, more, chunk)
+			fmt.Fprintf(&b, "\x1b_G%sm=%d;", quietKey, more)
 		}
+		b.Write(encoded[:base64.StdEncoding.EncodedLen(len(chunk))])
+		b.WriteString("\x1b\\")
 		stats.Chunks++
 	}
 	return b.String(), stats, nil
@@ -298,7 +359,9 @@ func kittyPlacement(id uint32, cols, rows int, quiet int) string {
 	if quiet != 0 {
 		quietKey = fmt.Sprintf("q=%d,", quiet)
 	}
-	return fmt.Sprintf("\x1b_Ga=p,%sU=1,i=%d,c=%d,r=%d\x1b\\", quietKey, id, cols, rows)
+	// A nonzero placement ID replaces the old grid on resize. Without p,
+	// each put adds another candidate and Ghostty can crop to an older one.
+	return fmt.Sprintf("\x1b_Ga=p,%sU=1,i=%d,p=1,c=%d,r=%d\x1b\\", quietKey, id, cols, rows)
 }
 
 // kittyDelete frees the image data and any placements for id.
@@ -330,3 +393,53 @@ func kittyPlaceholderRow(id uint32, row, cols int) string {
 	sb.WriteString("\x1b[0m")
 	return sb.String()
 }
+
+// A translucent vinyl pressing for empty sleeves. Concentric grooves catch
+// two opposing reflections. The paper label has a sunset over dark ridges.
+// Construct it lazily, only on terminals with virtual image placements.
+var vinyl = sync.OnceValue(func() image.Image {
+	const size = 320
+	img := image.NewNRGBA(image.Rect(0, 0, size, size))
+	channel := func(x float64) uint8 { return uint8(max(0., min(255., x))) }
+	for j := range size {
+		y := (float64(j)+.5)*2/size - 1
+		for i := range size {
+			x := (float64(i)+.5)*2/size - 1
+			r := math.Hypot(x, y)
+			if r > 1 || r < .026 {
+				continue
+			}
+			s := (x*.64 + y*.768) / r
+			flare := math.Exp(-12 * s * s)
+			groove := 1 + .19*math.Sin(321*r) + .08*math.Cos(55*r)
+			if r > .95 || r < .4 || math.Mod(r, .126) < .008 {
+				groove *= .45
+			}
+			edge := math.Exp(-200*math.Abs(r-.984)) + math.Exp(-260*math.Abs(r-.358))
+			light := (12+99*flare+18*math.Abs(s))*groove + 130*edge
+			red, green, blue := light*(.46+.42*x), light*(.67-.48*x), light
+			if r < .346 {
+				// Warm sky, sun, and the reflection on the water.
+				d := math.Abs(y - .035)
+				glow := math.Exp(-9 * d)
+				red, green, blue = 108+187*glow, 42+106*glow, 161-51*glow
+				if (x+.08)*(x+.08)+(y+.05)*(y+.05) < .013 {
+					red, green, blue = 255, 225, 146
+				}
+				if y > .035 {
+					shine := math.Exp(-68*(x+.08)*(x+.08)) * (1 + math.Sin(y*287))
+					red, green, blue = 60+155*shine, 51+65*shine, 123+12*shine
+				}
+				for k := range 3 {
+					f := float64(k)
+					ridge := .07 + .074*f - .45*math.Abs(x) + .021*math.Cos(x*44+f*3) + .009*math.Sin(113*x)
+					if y > ridge && (y < .035 || math.Abs(x+.05) > .055+.048*f+.28*y+.011*math.Sin(y*131)) {
+						red, green, blue = 72-29*f, 40-13*f, 112-33*f
+					}
+				}
+			}
+			img.SetNRGBA(i, j, color.NRGBA{R: channel(red), G: channel(green), B: channel(blue), A: channel((1 - r) * size * 128)})
+		}
+	}
+	return img
+})

@@ -3,7 +3,7 @@ package tui
 import (
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/iamteedoh/musicTUI/internal/config"
 	"github.com/iamteedoh/musicTUI/internal/model"
 	"github.com/iamteedoh/musicTUI/internal/plex"
@@ -25,7 +25,7 @@ func TestMixEnterStartsFromGenreFieldAndArrowsAdjust(t *testing.T) {
 	app.mix.populate(mixIndex{client: client, generation: 1, tracks: tracks})
 
 	// Right arrow cycles Genre from "All genres" (0) to "Electronica" (1).
-	next, _ := app.handleMixKey(tea.KeyMsg{Type: tea.KeyRight})
+	next, _ := app.handleMixKey(tea.KeyPressMsg{Code: tea.KeyRight})
 	app = next.(App)
 	if app.mix.selectedGenre() != "Electronica" {
 		t.Fatalf("after Right, selectedGenre() = %q, want Electronica", app.mix.selectedGenre())
@@ -33,7 +33,7 @@ func TestMixEnterStartsFromGenreFieldAndArrowsAdjust(t *testing.T) {
 
 	// Pressing Enter while on Genre (field 0) must start the mix instead of
 	// cycling to the next genre.
-	next, _ = app.handleMixKey(tea.KeyMsg{Type: tea.KeyEnter})
+	next, _ = app.handleMixKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 	app = next.(App)
 	if app.mix.selectedGenre() != "Electronica" {
 		t.Fatalf("Enter on Genre cycled genre to %q; want Electronica", app.mix.selectedGenre())
@@ -65,14 +65,14 @@ func TestMixEnterPromptsThenReplacesExistingQueue(t *testing.T) {
 	app.mix.field = 0
 
 	// First Enter highlights the Replace queue & play confirmation button.
-	next, _ := app.handleMixKey(tea.KeyMsg{Type: tea.KeyEnter})
+	next, _ := app.handleMixKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 	app = next.(App)
 	if !app.mix.confirmed || app.mix.field != 3 {
 		t.Fatalf("after first Enter with non-empty queue: confirmed=%v field=%d, want true, 3", app.mix.confirmed, app.mix.field)
 	}
 
 	// Second Enter replaces the queue and starts the mix.
-	next, _ = app.handleMixKey(tea.KeyMsg{Type: tea.KeyEnter})
+	next, _ = app.handleMixKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 	app = next.(App)
 	if app.mixFade == 0 || app.queue.Len() != 1 || app.queue.Tracks[0].ID != "plex:1" {
 		t.Fatalf("after confirmation Enter: mixFade=%d queue=%+v", app.mixFade, app.queue.Tracks)

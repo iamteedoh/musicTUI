@@ -22,7 +22,7 @@
 
 Play Plex, Spotify, Radio, Podcasts, YouTube Music, and SoundCloud from the terminal with **musicTUI** or from the [Linux desktop with **musicGUI**](#musicgui-on-linux). Both players share 1:1 feature parity along with your library connections, listening library, queue, playback position, themes, and 10-band equalizer.
 
-![musicTUI: 3-column workspace in Ghostty (Midnight Neon theme, demo data)](docs/musicTUI_gh.png)
+![musicTUI showing Eclipse in Ghostty with the Midnight Neon theme and fictional demo data](docs/musicTUI_gh.png)
 
 ![musicGUI: Linux desktop workspace (Midnight Neon theme, demo data)](docs/musicGUI_now_playing.png)
 
@@ -88,8 +88,8 @@ Both **musicTUI** (cross-platform terminal) and **musicGUI** (Linux desktop) sha
 - **Plex & Spotify playback:** stream original lossless/lossy files directly from your Plex server (no Spotify account required) and/or connect Spotify Premium to browse Liked Songs, search the catalog, and manage playlists.
 - **Native Streaming Studio (Radio, Podcasts, YouTube Music, SoundCloud, iHeartRadio):** search and play public streams through the native audio engine, equalizer, visualizers, and telemetry meters. Browse Podcasts with formatted **Episode Notes**, chapter timestamps, offline downloads, and per-show auto-downloads; use the 3-mode **YouTube Music Import Guide** (Playlist URL, Song links, or Google Takeout CSV); launch **Pandora** and **TIDAL** web players.
 - **DJ Automix:** build genre/year/decade mixes from your Plex library with configurable **2 to 12 second equal-power crossfades**.
-- **Sleek 3-Column Grid & Intuitive Navigation:** grouped `Player / Library / Streaming` sidebar, glowing active-pane rails & vertical grid dividers, symmetrical `← / →` spatial navigation, context-aware bottom shortcut pill, and full click/scroll mouse support.
-- **14 Audio Visualizers × 5 Response Modes + Vocal Contour:** embedded live visualizer right on Now Playing (`b`/`B` to switch scenes) plus borderless fullscreen mode (`v`). Cycle **Blend**, **Vocal focus**, **Rhythm only**, **Beats only**, and **Original** (`Shift+V`), with **Volume-reactive visualizers** (`pactl`/`wpctl` on Linux), **Visual intensity (0 to 200%)**, and theme-synced truecolor bloom.
+- **Three-column navigation** groups Player, Library and Streaming in the sidebar. Move between panels with **← / →** or use the mouse. The footer shows the shortcuts for the active panel in the theme's accent color on the terminal background.
+- **15 terminal visualizers × 5 response modes + Vocal Contour** — embedded live visualizer right on Now Playing (`b`/`B` to switch scenes) plus borderless fullscreen mode (`v`). Cycle **Blend**, **Vocal focus**, **Rhythm only**, **Beats only**, and **Original** (`Shift+V`), with **Volume-reactive visualizers** (`pactl`/`wpctl` on Linux), **Visual intensity (0 to 200%)**, and theme-synced truecolor bloom.
 - **Audio Telemetry & Interactive 10-Band Equalizer:** toggle live stereo `L`/`R` dBFS peak meters, Low/Mid/High bands, Energy sparkline, BPM, queue time left, and session timer (`T`), plus an interactive 10-band graphic EQ (`31 Hz to 16 kHz`, `±12 dB`, presets, bypass, Flat reset) with **`E`**.
 - **Accurate Synced Lyrics:** live clock interpolation + `240 ms` display lead matching across TUI and GUI, centered word-timed highlighting, manual scroll + **`Enter`-to-seek**, `100 ms` / line timing offsets, two-line caption overlay in fullscreen visualizer mode, and automatic LRCLIB lookup for YouTube Music & SoundCloud streams.
 - **17 Themes & Live Theme Picker (`Ctrl+T`):** `Auto` plus 16 built-in themes (including **Midnight Neon**, **Synthwave**, and **Kanagawa**) with live swatch preview and synchronized visualizer palettes.
@@ -271,7 +271,7 @@ release updater is for the terminal player.
   Drag **Visual intensity** to preview your current scene at the same listening volume. **0%** holds a still frame, **100%** is the default and **200%** gives the strongest response. Use the reset arrow to return to 100%. The slider changes only the visuals. Turning the switch off keeps your saved intensity for next time.
 
   On Linux, the GUI follows the player slider and the default output's volume and mute through `pactl` (PulseAudio or PipeWire's PulseAudio service). With only `wpctl` available it checks the WirePlumber output once a second during playback. Without either tool it follows the player slider alone. This feature never adjusts your system volume.
-- Choose one of ten EQ presets or Flat, drag/adjust any of the ten bands (`31 Hz to 16 kHz`) by up to `±12 dB`, or reset a band (`0` / double-click). Bypass keeps the curve intact. Both musicGUI and musicTUI (**`E`** or **Equalizer** in the sidebar) provide the full interactive 10-band graphic EQ.
+- Both players use the same ten EQ presets plus Flat. In musicTUI press **`E`** or choose **Equalizer** in the sidebar. Whenever the EQ is visible, **`p`** advances a preset, **`P`** goes back, **`b`** toggles bypass while keeping the curve, and **`R`** resets to Flat. You can also click those labels. The shortcuts work after restarting or pressing **Esc** to leave the faders. Click the graph to focus the faders again. Use **←/→** to choose a band, **↑/↓** to adjust it by 1 dB, or **`0`** to zero it. In musicGUI you can also drag a fader and double-click to zero it.
 - Press **?** for shortcuts, **`Ctrl+T`** for themes (TUI), and **`q` / `Ctrl+C`** (TUI) or **`Ctrl+Q`** (GUI) to quit.
 
 The Linux build has been exercised on Omarchy with Hyprland and in an X11
@@ -309,7 +309,7 @@ musicTUI supports **Spotify Premium** with two sign-in options and two playback 
 | Audio quality | Up to 320 kbps Ogg Vorbis | Up to **24-bit / 44.1 kHz lossless FLAC** |
 | External binary | None (embedded Rust bridge) | Official Spotify `soloist` binary (90-day build lifetime) |
 | `aes key` refusals | Affected accounts may fail with audio-key errors | Uses Spotify's official playback engine |
-| 10-band EQ, 14 visualizers & meters | Linux, macOS, Windows | **Linux via PipeWire capture** (`pactl` + `parec`/`pw-record`); direct OS audio on macOS/Windows |
+| 10-band EQ, visualizers & meters | Linux, macOS, Windows | **Linux via PipeWire capture** (`pactl` + `parec`/`pw-record`); direct OS audio on macOS/Windows |
 
 To enable the optional **Spotify Soloist** backend:
 1. Download the official binary: `musicTUI --soloist-install`
@@ -389,7 +389,7 @@ On wide terminals (`>= 112` columns), **musicTUI** mirrors **musicGUI**'s three-
 - **Left column (`MENU`):** Grouped navigation (`PLAYER`, `LIBRARY`, `STREAMING`, plus `Settings` and `Shortcuts`).
 - **Center column (`NOW PLAYING` / active view):** Now Playing embeds the live audio visualizer, Audio Telemetry strip (`T`), and optional inline 10-band Equalizer (`E`). Other views fill the center column with your Plex library, Liked Songs, Playlists, DJ Automix, Equalizer, Radio, Podcasts, YouTube Music, SoundCloud, or iHeartRadio.
 - **Right column (`QUEUE · LYRICS`):** Album/station cover art over tabbed **Queue** and **Lyrics** panes (`W` hides/shows the panel).
-- **Top header & bottom transport:** Search box (`/`), connection dot, Theme pill (`Ctrl+T`), `T`/`E`/`W` quick toggles on top; seek bar, playback clock, volume, and a **context-aware Focus Pill + shortcuts** at the bottom.
+- **Player controls** include search (`/`), connection status, the theme picker (`Ctrl+T`) and `T`/`E`/`W` toggles at the top. The seek bar, playback clock, volume, active panel and shortcuts sit at the bottom.
 
 Whichever pane currently owns your keyboard lights up with a glowing accent top rail (`━━ ● NOW PLAYING ━━`), a highlighted vertical divider (`┃`), and a matching Focus Pill in the bottom bar so you always know where you are and which shortcuts apply.
 
@@ -422,7 +422,7 @@ The local `session.json` file in the configuration directory contains listening 
 | Key | What It Does |
 |-----|-------------|
 | **Space** | Play, pause, or resume the current track or stream |
-| **n** / **p** | Skip to the next or previous track |
+| **n** / **p** | Skip to the next or previous track. With the EQ visible, use the keyboard's Previous button or hide the EQ with **E** before pressing **p**. |
 | **<** / **>** | Seek backward or forward 10 seconds (or click the progress bar) |
 | **m** | Mute or unmute audio (outside playlist move & fullscreen visualizer) |
 | **Enter** | Play the selected track (in Plex, Liked Songs, Search, Playlist, Queue, or Streaming views) |
@@ -607,7 +607,7 @@ When Plex has timed lyrics, musicTUI uses them first. For missing or untimed Ple
 
 ## Album Artwork
 
-The listening view uses native album artwork on supported Kitty, Sixel and iTerm2 terminals when there is room. Text-only terminals use a clean song header. The library can still show a larger character rendering of the cover.
+The listening view uses native album artwork on supported Kitty, Sixel and iTerm2 terminals when there is room. Kitty and Ghostty use the measured character size to fit the cover and preserve fine detail. The player sends the image once and replaces its placement as you resize the window or switch to fullscreen. Run `musicTUI --artwork-probe FILE` to compare the original and transmitted pixel dimensions. When a cover is missing, the right panel can show an illustrated vinyl record. Text-only terminals use a clean song header. The library can still show a larger character rendering of the cover.
 
 The library previews the selected cover while playback is idle. Once a song is loaded, the cover follows the playing song.
 
@@ -653,9 +653,11 @@ The two compose: run the app with `MUSICTUI_ARTWORK_DEBUG=1`, play the track who
 
 ## Audio Visualizer
 
-The live visualizer runs right inside **Now Playing** (press **b** / **B** or click `◀ Scene ▶` to switch scenes, **Shift+V** to cycle the 5 vocal/percussion response modes, **T** to toggle Audio Telemetry, and **E** to toggle the inline 10-band EQ). Press **v** during playback to expand into the borderless fullscreen listening view with cover art, track details, and live captions; press **f** for the animation alone, **m** / **M** to cycle all 14 scenes, and **Esc** to return.
+In **Now Playing**, press **b** / **B** or click `◀ Scene ▶` to switch scenes. With the inline EQ open, **b** toggles bypass and **B** still changes scenes. **Shift+V** cycles the 5 response modes, **T** toggles Audio Telemetry, and **E** shows or hides the EQ. Press **v** during playback for fullscreen with cover art, track details, and live captions. Press **f** for the animation alone, **m** / **M** to cycle all 15 terminal scenes, and **Esc** to return.
 
-**Visualizer Response Modes (`Shift+V`)**, shared 1:1 with `musicGUI` across all 14 scenes:
+**Eclipse** opens in Now Playing unless you already selected another scene. During playback, press **v**, then **z** to jump to Eclipse. Press **f** for just the animation. Bass expands the dark core, treble lifts the corona, and seven layers of light move across a star field. The animation uses terminal cells and works without a graphics protocol. Use **Ctrl+T** to preview a palette such as Midnight Neon.
+
+**Visualizer response modes (`Shift+V`)** work across all 15 terminal scenes and the 14 desktop scenes.
 - **Blend:** Full mix with a warm luminous **Vocal Contour** trace layered across the scene.
 - **Vocal focus:** Amplifies the vocal trace and dims backing instruments between vocal phrases.
 - **Rhythm only:** Reacts to kicks, snares, and cymbals (Oscilloscope & Liquid trace recent drum envelopes).
@@ -664,10 +666,11 @@ The live visualizer runs right inside **Now Playing** (press **b** / **B** or cl
 
 **Volume-reactive visualizers & Visual intensity (`0 to 200%`):** enabled by default under **Settings**, following player volume plus Linux system output volume/mute via `pactl` or `wpctl` without ever modifying your system volume. Theme palettes automatically synchronize the visualizer's truecolor bloom colors.
 
-**Mariposa** opens first in fullscreen listening view. The song determines the veins in a pair of luminous wings. Bass opens the wings, high frequencies lift the scales and each band shapes a different point along the edge. The colors come from the album cover, with a teal and violet palette for monochrome or missing covers. Press **b** inside the fullscreen listening view to jump straight back to Mariposa.
+**Mariposa** opens on the first fullscreen visit if you have no saved scene. The song determines the veins in a pair of luminous wings. Bass opens the wings, high frequencies lift the scales and each band shapes a different point along the edge. The colors come from the album cover, with a teal and violet palette for monochrome or missing covers. Press **b** inside the fullscreen listening view to jump straight back to Mariposa.
 
 | Key in listening view | Scene | What to look for |
 | --- | --- | --- |
+| **z** | Eclipse | A moving disc of light around a dark core |
 | **1** | Nebula | Drifting clouds that open around the loudest bands |
 | **2** | Loom | Three strands of light weave together as the music changes their width and brightness |
 | **3** | Pulsar | An expanding core surrounded by ripples |
@@ -723,22 +726,23 @@ Settings are saved automatically to `config.toml` and shared between **musicTUI*
 
 ## Media Keys (Linux)
 
-On Linux, if your keyboard has media playback buttons (Play/Pause, Next, Previous, Stop), musicTUI supports them automatically through the MPRIS standard.
+**musicGUI and musicTUI** register separately with the Linux desktop over MPRIS. Start a song and use your keyboard's media buttons, even while another window has focus. No keyboard setup or special device permissions are needed. The desktop can see the current title, artist, album, duration and playback status.
 
 | Media Key | What It Does |
 |-----------|-------------|
-| Play/Pause button | Toggle play/pause |
-| Next Track button | Skip to next track |
-| Previous Track button | Go to previous track |
-| Stop button | Stop playback |
+| Play/Pause | Toggle playback. Separate Play and Pause buttons request just that state. |
+| Next / Previous | Move through the active track list, even with the EQ open. Live radio leaves the saved queue alone. |
+| Stop | Stop the song and keep it ready to restart, or end the active stream and return to the paused queue. |
 
-This also works with the `playerctl` command-line tool:
-```
+The desktop can also send seek and player-volume commands through MPRIS. Both apps handle buttons sent directly to the focused window. In musicTUI this requires a terminal that forwards media keys through the Kitty keyboard protocol. Direct Fast Forward and Rewind move 10 seconds on seekable tracks. Volume and mute normally belong to the desktop. If forwarded to the player, they adjust its own volume in 5% steps or toggle mute.
+
+If you have `playerctl`, you can list active players and target either one.
+
+```sh
+playerctl --list-all
 playerctl --player=musicTUI play-pause
-playerctl --player=musicTUI next
+playerctl --player=musicGUI next
 ```
-
-> Media keys are only supported on Linux with D-Bus. On macOS and Windows, use the in-app keyboard shortcuts instead.
 
 ---
 
@@ -806,12 +810,15 @@ Hold **Shift** for uppercase letters. While typing, letters go into the text fie
 | Key | Action |
 |-----|--------|
 | **Ctrl+T** | Open live-preview Theme Picker (17 themes with swatches) |
-| **b** / **B** | Cycle visualizer scenes on Now Playing (or jump to Mariposa in fullscreen `v`) |
+| **z** | Jump to Eclipse in the fullscreen visualizer |
+| **b** / **B** | Cycle scenes on Now Playing. Use **B** with the EQ open. In fullscreen, **b** selects Mariposa. |
 | **Shift+V** | Cycle 5 visualizer response modes (`Blend`, `Vocal focus`, `Rhythm only`, `Beats only`, `Original`) |
 | **v** | Open or close the fullscreen listening / visualizer view |
 | **m** / **M** | Mute/unmute audio (or cycle scenes in fullscreen `v`; move track in Spotify playlist) |
 | **1 to 9**, **0**, **f** | Jump to a numbered scene or toggle scene-only mode in fullscreen `v` |
 | **E** | Toggle inline 10-band Equalizer on Now Playing, or open Equalizer view |
+| **p** / **P** | Next or previous preset whenever the EQ is visible |
+| **b** / **R** | Toggle bypass or reset to Flat whenever the EQ is visible |
 | **T** | Toggle Audio Telemetry strip (`L`/`R` dBFS, bands, energy sparkline, BPM, timer) |
 | **W** | Toggle the right Queue/Lyrics side panel |
 | **<** / **>** | Seek backward or forward 10 seconds |
@@ -821,7 +828,7 @@ Hold **Shift** for uppercase letters. While typing, letters go into the text fie
 | **F2** | Playlists |
 | **F3** or **Shift+Q** | Open or close the [queue](#the-queue) |
 | **Ctrl+C** / **q** | Quit (`q` outside text fields) |
-| **P** or **Ctrl+P** | Open Plex Music |
+| **P** or **Ctrl+P** | Open Plex Music. Use **Ctrl+P** with the EQ open. |
 | **[** / **]** | Delay or advance lyrics by 100 ms |
 | **{** / **}** | Delay or advance lyrics by about one line |
 | **Backslash (`\`)** | Reset lyric timing |
@@ -830,7 +837,7 @@ Hold **Shift** for uppercase letters. While typing, letters go into the text fie
 | **Tab** / **Shift+Tab** | Cycle focus forward / backward (`Sidebar ↔ Main View ↔ Queue`) |
 | **/** | Search active source (Plex filter, Spotify search, or Radio/Podcasts/YouTube/SoundCloud/iHeart search) |
 | **Space** | Start queue, pause, or resume |
-| **n** / **p** | Next / previous track |
+| **n** / **p** | Next / previous track outside the equalizer |
 | **+** / **=** / **-** | Volume up / down (5%) |
 | **s** / **r** | Shuffle upcoming songs once / cycle repeat mode |
 | **l** | Toggle inline lyrics (or 2-line captions in fullscreen `v`) |
@@ -933,7 +940,9 @@ Common causes:
 - **Permissions (macOS):** on first launch, macOS may need to grant the binary permission to access audio output.
 
 ### Media keys don't work
-Media keys only work on Linux with D-Bus. On macOS and Windows, use the in-app keyboard shortcuts.
+When several players are open, the desktop chooses which one receives media keys. Select musicTUI or musicGUI in your desktop media controls. On Omarchy, **Shift+Play/Pause** cycles sources. To check Next and Previous, start a list with **L** so the queue has more than one song.
+
+Global playback buttons need a Linux desktop with a D-Bus session and media-key bindings. On other systems, musicTUI can handle media keys forwarded by the terminal. If the terminal or OS intercepts them, use **Space**, **n**, and **p** with the EQ closed.
 
 ---
 

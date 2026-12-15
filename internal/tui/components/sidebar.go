@@ -96,7 +96,7 @@ func (s Sidebar) BuildRows(th theme.Theme, activeView model.View, focused bool, 
 		pad := strings.Repeat(" ", max(0, width-3-lipgloss.Width(label)))
 		switch {
 		case isSel:
-			return lipgloss.NewStyle().Foreground(th.Accent).Background(ctrl.RowBg).Bold(true).Render("▸ " + label + pad + " ")
+			return accent.Render("▌") + lipgloss.NewStyle().Foreground(ctrl.RowFg).Background(ctrl.RowBg).Bold(true).Render(" "+label+pad+" ")
 		case isActive:
 			// Unfocused active view: sleek accent bar + bold text without a solid fill,
 			// so focus state is unmistakable at a glance.
@@ -104,10 +104,8 @@ func (s Sidebar) BuildRows(th theme.Theme, activeView model.View, focused bool, 
 			txt := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Render(" " + label + pad + " ")
 			return bar + txt
 		default:
-			if focused {
-				return dim.Render("  " + label + pad + " ")
-			}
-			return lipgloss.NewStyle().Foreground(th.FgMuted).Render("  " + label + pad + " ")
+			icon := lipgloss.NewStyle().Foreground(th.AccentDim).Render(it.Icon)
+			return "  " + icon + dim.Render(strings.TrimPrefix(label, it.Icon)+pad+" ")
 		}
 	}
 
@@ -124,7 +122,9 @@ func (s Sidebar) BuildRows(th theme.Theme, activeView model.View, focused bool, 
 			if focused {
 				secStyle = accent
 			}
-			mainRows = append(mainRows, SidebarRow{ItemIdx: -1, Text: " " + secStyle.Render(strings.ToUpper(it.Section))})
+			section := strings.ToUpper(it.Section)
+			rule := lipgloss.NewStyle().Foreground(th.Border).Render(strings.Repeat("─", max(0, width-len(section)-4)))
+			mainRows = append(mainRows, SidebarRow{ItemIdx: -1, Text: " " + secStyle.Render(section) + "  " + rule})
 			lastSec = it.Section
 		}
 		mainRows = append(mainRows, SidebarRow{ItemIdx: i, Text: renderItem(i, it)})
@@ -156,7 +156,6 @@ func (s Sidebar) BuildRows(th theme.Theme, activeView model.View, focused bool, 
 	for len(out) < height {
 		out = append(out, SidebarRow{ItemIdx: -1, Text: ""})
 	}
-	_ = accent
 	return out
 }
 

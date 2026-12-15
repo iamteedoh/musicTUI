@@ -901,6 +901,7 @@ function page() {
   }
   if (view === 'keys')
     return `<div class="box"><h2>Keyboard shortcuts</h2>${Object.entries({
+      'Keyboard media buttons': 'Play / Pause · Previous · Next · Stop',
       'Play / pause': 'Space',
       'Next / previous': 'N / P',
       'Volume / mute': '+ − / M',
@@ -1323,7 +1324,26 @@ seek.onchange = () => {
   activeLineIdx = -2
   send('seek', '', 0, { Value: +seek.value })
 }
+// A compositor can send the button via MPRIS or leave it to this window.
+// Handle the latter even when focus is in a search field or a dialog.
+const mediaButtons = new Set([
+  'MediaPlayPause', 'MediaPlay', 'MediaPause', 'MediaTrackNext', 'MediaTrackPrevious', 'MediaStop',
+  'MediaFastForward', 'MediaRewind', 'AudioVolumeUp', 'AudioVolumeDown', 'AudioVolumeMute',
+])
+const repeatableButtons = new Set(['MediaFastForward', 'MediaRewind', 'AudioVolumeUp', 'AudioVolumeDown'])
+function mediaButton(e) {
+  // WebKitGTK reports XF86AudioPlay as MediaPlay on a combined play/pause key.
+  let button = e.key
+  if (button === 'MediaPlay' && e.code === 'MediaPlayPause') button = e.code
+  if (!mediaButtons.has(button)) button = e.code
+  if (!mediaButtons.has(button)) return false
+  e.preventDefault()
+  if (!e.repeat || repeatableButtons.has(button)) send('media', button)
+  return true
+}
+
 document.addEventListener('keydown', (e) => {
+  if (mediaButton(e)) return
   const k = e.key
   if (e.ctrlKey && k === 'q') {
     e.preventDefault()

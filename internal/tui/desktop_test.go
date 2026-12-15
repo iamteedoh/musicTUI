@@ -105,6 +105,47 @@ func TestDesktopVocalAndPercussionSignalsAreIndependentOfBeat(t *testing.T) {
 	}
 }
 
+func TestDesktopMediaButtons(t *testing.T) {
+	d := Desktop{a: queueFixture(t), Covers: newCovers(), emit: func(string, any) {}}
+	d.a.desktop = true
+	d.a.queue.SetQueue(d.a.plex.all, 0)
+	d.a.stageSong(0, 12000)
+	d.a.modal.ShowConfirm("Replace queue?", "Keep this dialog open", components.ActionReplaceQueue, "")
+	d.Update(Action{Op: "media", Key: "MediaTrackNext"})
+	if d.a.queue.Index != 1 || !d.a.modal.Active {
+		t.Fatal("the window's media button should work through an open dialog")
+	}
+	d.a.stageSong(1, 12000)
+	d.live = &broadcast{
+		item:    studio.Item{Kind: "radio", ID: "radio", Title: "Station", Live: true},
+		playing: true, cancel: func() {},
+	}
+	for _, button := range []string{"MediaTrackNext", "MediaTrackPrevious", "MediaPlay", "MediaRewind"} {
+		d.Update(Action{Op: "media", Key: button})
+		if d.live == nil || !d.live.playing || d.a.queue.Index != 1 {
+			t.Fatalf("%s interrupted live radio or moved the parked queue", button)
+		}
+	}
+	d.Update(Action{Op: "media", Key: "MediaStop"})
+	if d.live != nil || d.a.queue.Index != 1 || d.a.playback.Position != 12*time.Second {
+		t.Fatal("Stop should only end the active station")
+	}
+}
+
+func TestDesktopPlayUsesVisibleSelection(t *testing.T) {
+	for _, action := range []Action{{Op: "transport", Key: " "}, {Op: "media", Key: "MediaPlay"}} {
+		d := Desktop{a: queueFixture(t)}
+		d.a.desktop = true
+		d.a.navigate(model.ViewPlaylists)
+		p := d.a.activeLists()
+		p.Mode, p.Tracks, p.TrackSelected = components.PlaylistModeTracks, d.a.plex.all, 2
+		d.Update(action)
+		if song := d.a.queue.Current(); song == nil || song.ID != "plex:3" || d.a.view != model.ViewPlaylists {
+			t.Fatalf("%s failed to play the highlighted playlist song: %v", action.Op, song)
+		}
+	}
+}
+
 func TestDesktopSessionHandoff(t *testing.T) {
 	a := queueFixture(t)
 	d := Desktop{a: a, Covers: newCovers()}
@@ -170,6 +211,22 @@ func TestDesktopDataBoundary(t *testing.T) {
 	d.Update(Action{Op: "row", Key: "enter", Index: 500})
 	if !d.a.queue.IsEmpty() || d.a.plex.list.Selected != 0 {
 		t.Fatal("stale row changed selection")
+	}
+}
+
+func TestDesktopPresetParity(t *testing.T) {
+	a := queueFixture(t)
+	a.navigate(model.ViewEqualizer)
+	d := Desktop{a: queueFixture(t), Covers: newCovers()}
+	// Use the exact table supplied to musicGUI's preset menu.
+	for i, p := range d.snapshot()["Presets"].([]config.Preset) {
+		if i != 0 {
+			pressControls(&a, "p")
+		}
+		d.Update(Action{Op: "eq", Gains: p.Gains})
+		if a.config.Equalizer.Name() != p.Name || a.config.ActiveEQ() != d.a.config.ActiveEQ() || d.snapshot()["EQ"] != a.config.Equalizer {
+			t.Fatalf("%s: GUI %v, terminal %v", p.Name, d.a.config.Equalizer, a.config.Equalizer)
+		}
 	}
 }
 

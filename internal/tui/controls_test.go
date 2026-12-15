@@ -14,22 +14,24 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/iamteedoh/musicTUI/internal/audio"
 	"github.com/iamteedoh/musicTUI/internal/config"
 	"github.com/iamteedoh/musicTUI/internal/model"
 	"github.com/iamteedoh/musicTUI/internal/plex"
 	sp "github.com/iamteedoh/musicTUI/internal/spotify"
+	"github.com/iamteedoh/musicTUI/internal/theme"
 	"github.com/iamteedoh/musicTUI/internal/tui/components"
+	"github.com/muesli/termenv"
 )
 
 func pressControls(a *App, keys ...string) {
 	for _, s := range keys {
-		key := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
-		specials := map[string]tea.KeyType{"enter": tea.KeyEnter, "up": tea.KeyUp, "down": tea.KeyDown, "left": tea.KeyLeft, "right": tea.KeyRight, "esc": tea.KeyEsc, "F2": tea.KeyF2, "F3": tea.KeyF3, "tab": tea.KeyTab}
+		key := tea.KeyPressMsg{Text: s}
+		specials := map[string]rune{"enter": tea.KeyEnter, "up": tea.KeyUp, "down": tea.KeyDown, "left": tea.KeyLeft, "right": tea.KeyRight, "esc": tea.KeyEsc, "F2": tea.KeyF2, "F3": tea.KeyF3, "tab": tea.KeyTab}
 		if k, ok := specials[s]; ok {
-			key = tea.KeyMsg{Type: k}
+			key = tea.KeyPressMsg{Code: k}
 		}
 		m, _ := a.Update(key)
 		*a = m.(App)
@@ -156,7 +158,7 @@ func TestPlexPlaylistControlsAreScoped(t *testing.T) {
 		t.Fatal("Spotify management leaked into Plex playlist")
 	}
 	pressControls(&a, "t")
-	if !strings.Contains(stripANSI(a.View()), "From Spotify") {
+	if !strings.Contains(stripANSI(a.View().Content), "From Spotify") {
 		t.Fatal("Spotify selection inaccessible")
 	}
 	pressControls(&a, "t")
@@ -179,7 +181,7 @@ func TestControlLayoutsAndSearchTyping(t *testing.T) {
 		pressControls(&a, key)
 		for _, size := range [][2]int{{42, 14}, {53, 18}, {80, 24}, {122, 42}} {
 			a.width, a.height = size[0], size[1]
-			if f := a.View(); lipgloss.Width(f) > a.width || lipgloss.Height(f) != a.height {
+			if f := a.View().Content; lipgloss.Width(f) > a.width || lipgloss.Height(f) != a.height {
 				t.Fatalf("bad layout after %s at %v", key, size)
 			}
 		}
@@ -287,7 +289,7 @@ func TestHighlightMovesThroughStationaryPages(t *testing.T) {
 			visible := func() ([]string, int) {
 				var songs []string
 				selected := -1
-				for row, line := range strings.Split(stripANSI(a.View()), "\n") {
+				for row, line := range strings.Split(stripANSI(a.View().Content), "\n") {
 					if name := songName.FindString(line); name != "" {
 						songs = append(songs, name)
 						if strings.Contains(line, "›") {
@@ -430,7 +432,7 @@ func TestRepeatIndicatorAlwaysFits(t *testing.T) {
 			a.width, a.height = size[0], size[1]
 			for _, immersive := range []bool{false, true} {
 				a.immersive = immersive
-				frame := a.View()
+				frame := a.View().Content
 				if !strings.Contains(stripANSI(frame), "r Repeat "+strings.ToLower(mode.String())) || lipgloss.Width(frame) > a.width || lipgloss.Height(frame) != a.height {
 					t.Fatalf("mode %v clipped at %v, listening %t", mode, size, a.immersive)
 				}
@@ -455,6 +457,29 @@ func TestPlayNowAndNextReuseQueuedSong(t *testing.T) {
 	}
 }
 
+func TestShortcutLegendsKeepTerminalBackground(t *testing.T) {
+	old := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(old) })
+	a := queueFixture(t)
+	a.width, a.height = 165, 40
+	a.view, a.focus = model.ViewHome, model.FocusContent
+	a.theme = theme.ForTerminal("midnight_neon", "#111b21")
+	a.playback.Track = &a.plex.all[0]
+	footer := a.footer(a.width, a.playback, false)
+	keys := lipgloss.NewStyle().Foreground(a.theme.Controls().KeyFg).Bold(true)
+	for _, key := range []string{"b/B", "Space", "Ctrl+T", "?"} {
+		if !strings.Contains(footer, keys.Render(key)) {
+			t.Errorf("missing unshaded, accent-colored %q in %q", key, footer)
+		}
+	}
+	for _, line := range []string{footer, a.titleBar(), components.TrackHints(a.theme, a.width)} {
+		if !strings.Contains(line, "38;2;") || strings.Contains(line, "48;2;") {
+			t.Errorf("expected colored text on the terminal background, got %q", line)
+		}
+	}
+}
+
 func TestLegendsHaveBreathingRoom(t *testing.T) {
 	a := queueFixture(t)
 	for len(a.plex.all) < 100 {
@@ -464,7 +489,7 @@ func TestLegendsHaveBreathingRoom(t *testing.T) {
 	a.playback.Track = &a.plex.all[0]
 	for _, size := range [][2]int{{175, 63}, {110, 42}, {80, 24}, {74, 18}, {42, 14}} {
 		a.width, a.height = size[0], size[1]
-		frame := strings.Split(stripANSI(a.View()), "\n")
+		frame := strings.Split(stripANSI(a.View().Content), "\n")
 		if len(frame) != a.height {
 			t.Fatalf("%v: wrong height", size)
 		}

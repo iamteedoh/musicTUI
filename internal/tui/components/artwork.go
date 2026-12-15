@@ -32,6 +32,7 @@ type Artwork struct {
 	// to the terminal between frames (it must bypass Bubble Tea's diffing).
 	style          ArtworkStyle
 	kittyID        uint32
+	kittyReady     string // encoded off the UI loop, consumed on first placement
 	transmittedURL string // image URL already transmitted under kittyID
 	placedCols     int
 	placedRows     int
@@ -70,12 +71,13 @@ type Artwork struct {
 
 type rgbColor struct{ R, G, B uint8 }
 type ArtworkResult struct {
-	Img    image.Image
-	Pixels [][]rgbColor
-	Gray   [][]uint8
-	W, H   int
-	URL    string
-	Err    string
+	Img        image.Image
+	kittyReady string
+	Pixels     [][]rgbColor
+	Gray       [][]uint8
+	W, H       int
+	URL        string
+	Err        string
 }
 
 func NewArtwork() Artwork { return Artwork{} }
@@ -92,6 +94,7 @@ func (a *Artwork) LoadURL(url string) bool {
 	a.wantURL = ""
 	a.err = ""
 	a.img = nil
+	a.kittyReady = ""
 	return a.loading
 }
 
@@ -124,6 +127,13 @@ func (a *Artwork) Sleeve(th theme.Theme, width, height int, compact bool) string
 	if compact {
 		return ""
 	}
+	if a.style == StyleKitty && !a.loading && height >= 6 {
+		// One stable ID across resizes and track changes. Never assign
+		// the illustration to a.img, which belongs to the cover loader.
+		if grid := a.placeKitty(vinyl(), "musictui:vinyl", width, height); grid != "" {
+			return grid
+		}
+	}
 	return record(th, width, height)
 }
 
@@ -138,13 +148,37 @@ func (a *Artwork) SetError(url, err string) {
 }
 
 func (a *Artwork) SetFullImage(img image.Image, url string) {
+	a.SetResult(ArtworkResult{Img: img, URL: url})
+}
+
+// Prepare runs in the cover loader. Copy the sizing information under
+// the lock, then release it before filtering and encoding the PNG.
+func (a *Artwork) Prepare(r ArtworkResult) ArtworkResult {
+	if r.Img == nil || r.Err != "" {
+		return r
+	}
+	a.mu.RLock()
+	prepare := a.style == StyleKitty && a.imageURL == r.URL && a.transmittedURL != r.URL
+	w, h := a.cellW, a.cellH
+	a.mu.RUnlock()
+	if prepare {
+		r.kittyReady = encodeKittyCover(r.Img, r.URL, w, h)
+	}
+	return r
+}
+
+// SetResult publishes the original and its prepared transmission together.
+// A slow response must never overwrite the next track's cover.
+func (a *Artwork) SetResult(r ArtworkResult) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if url != a.imageURL {
-		return
+	if r.URL != a.imageURL {
+		return false
 	}
-	a.img = img
+	a.img = r.Img
+	a.kittyReady = r.kittyReady
 	a.loading = false
+	return true
 }
 
 func (a *Artwork) SetAlbumInfo(album, artist string) {
@@ -200,6 +234,12 @@ func (a *Artwork) NativeGraphics() bool {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return a.style == StyleKitty || a.style == StyleITerm2 || (a.style == StyleSixel && a.cellW > 0 && a.cellH > 0)
+}
+
+func (a *Artwork) UsesKitty() bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.style == StyleKitty
 }
 
 // UsesSixel reports whether the cover is painted as a sixel image, whose pixels
@@ -402,40 +442,46 @@ func (a *Artwork) View(th theme.Theme, width, height int) string {
 // (flushed out-of-band by the app layer). Falls back to quadrant blocks if
 // PNG encoding fails. Caller must hold a.mu.
 func (a *Artwork) renderPlaceholders(width, height int) string {
-	bounds := a.img.Bounds()
+	if grid := a.placeKitty(a.img, a.imageURL, width, height); grid != "" {
+		return grid
+	}
+	return a.renderBlocks(width, height)
+}
+
+func (a *Artwork) placeKitty(img image.Image, url string, width, height int) string {
+	bounds := img.Bounds()
 	srcW := bounds.Dx()
 	srcH := bounds.Dy()
 	if srcW == 0 || srcH == 0 {
 		return ""
 	}
 
-	// Same 1-wide × 2-tall cell aspect math as the block renderer, capped by
-	// the diacritic table so every cell stays addressable.
-	cellsW, cellsH := kittyGridSize(srcW, srcH, width-2, height)
+	cellsW, cellsH := kittyGrid(srcW, srcH, width-2, height, a.cellW, a.cellH)
 
-	id := kittyImageID(a.imageURL)
+	id := kittyImageID(url)
 
 	// Reconcile terminal-side state: transmit on a new image, re-place on a
 	// grid-size change. Cache hits in the app's view cache skip this whole
 	// function, so escapes are only queued when something actually changed.
-	if a.transmittedURL != a.imageURL {
+	if a.transmittedURL != url {
+		tx := a.kittyReady
+		if tx == "" || url != a.imageURL {
+			// The built-in sleeve and directly supplied images have no loader.
+			tx = encodeKittyCover(img, url, a.cellW, a.cellH)
+		}
+		if tx == "" {
+			return ""
+		}
+		a.kittyReady = ""
 		if a.kittyID != 0 && a.kittyID != id {
 			artworkDebugf("kitty: delete id=%d (cover changed)", a.kittyID)
 			a.oob.WriteString(kittyDelete(a.kittyID))
 		}
-		tx, stats, err := kittyTransmit(id, a.img, 2)
-		if err != nil {
-			// The "chunky block art" half of MUS-34: nothing reaches the
-			// terminal, the panel deliberately falls back to character art.
-			artworkDebugf("kitty: png encode FAILED for %s; falling back to block art: %v", a.imageURL, err)
-			return a.renderBlocks(width, height)
-		}
-		artworkDebugf("kitty: transmit id=%d src=%dx%d grid=%dx%d png=%dB b64=%d chunks=%d url=%s",
-			id, srcW, srcH, cellsW, cellsH, stats.PNGBytes, stats.B64Chars, stats.Chunks, a.imageURL)
+		artworkDebugf("kitty: transmit id=%d grid=%dx%d", id, cellsW, cellsH)
 		a.oob.WriteString(tx)
 		a.oob.WriteString(kittyPlacement(id, cellsW, cellsH, 2))
 		a.kittyID = id
-		a.transmittedURL = a.imageURL
+		a.transmittedURL = url
 		a.placedCols, a.placedRows = cellsW, cellsH
 	} else if a.placedCols != cellsW || a.placedRows != cellsH {
 		artworkDebugf("kitty: re-place id=%d grid=%dx%d (was %dx%d)", id, cellsW, cellsH, a.placedCols, a.placedRows)

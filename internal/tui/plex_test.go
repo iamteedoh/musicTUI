@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/iamteedoh/musicTUI/internal/config"
@@ -27,28 +27,28 @@ func TestPlexInputOwnsPlaybackKeys(t *testing.T) {
 	t.Setenv(config.DirEnvVar, t.TempDir())
 	a := NewApp(config.Default(), "", "test")
 	a.width, a.height = 80, 24
-	press := func(msg tea.KeyMsg) { m, _ := a.Update(msg); a = m.(App) }
-	typeIn := func(s string) { press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}) }
+	press := func(msg tea.KeyPressMsg) { m, _ := a.Update(msg); a = m.(App) }
+	typeIn := func(s string) { press(tea.KeyPressMsg{Text: s}) }
 	typeIn("p")
 	if a.onboard.Active || a.view != model.ViewPlex || a.auth != nil {
 		t.Fatal("Plex should work without Spotify")
 	}
 	typeIn("m")
 	typeIn("https://example.org")
-	press(tea.KeyMsg{Type: tea.KeyEnter})
+	press(tea.KeyPressMsg{Code: tea.KeyEnter})
 	for _, r := range "qvrnsp/l" {
 		typeIn(string(r))
 	}
-	if strings.Contains(a.View(), "qvrnsp/l") || a.plex.token != "qvrnsp/l" || a.immersive || a.queue.Shuffle {
+	if strings.Contains(a.View().Content, "qvrnsp/l") || a.plex.token != "qvrnsp/l" || a.immersive || a.queue.Shuffle {
 		t.Fatal("token leaked or playback shortcut consumed input")
 	}
-	press(tea.KeyMsg{Type: tea.KeyEsc})
+	press(tea.KeyPressMsg{Code: tea.KeyEsc})
 	a.openPlex()
 	a.plex.stage = plexBrowse
 	a.plex.all = []model.Track{{Name: "Sky", Album: &model.AlbumRef{Name: "One"}}, {Name: "Earth", Album: &model.AlbumRef{Name: "Seven"}}}
 	typeIn("/")
 	typeIn("seven")
-	press(tea.KeyMsg{Type: tea.KeyEnter})
+	press(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if len(a.plex.list.Tracks) != 1 || a.plex.list.Tracks[0].Name != "Earth" {
 		t.Fatal("filter missed album")
 	}
@@ -70,19 +70,19 @@ func TestResponsivePlayerAndTiming(t *testing.T) {
 		for _, mode := range []model.FocusMode{model.FocusSidebar, model.FocusContent, model.FocusRight} {
 			a.focus = mode
 			for _, a.immersive = range []bool{true, false} {
-				frame := a.View()
+				frame := a.View().Content
 				if lipgloss.Width(frame) > a.width || lipgloss.Height(frame) != a.height {
 					t.Fatalf("layout %v focus %d spectrum %v got %dx%d\n%s", size, mode, a.immersive, lipgloss.Width(frame), lipgloss.Height(frame), frame)
 				}
 			}
 		}
 	}
-	if strings.Contains(stripANSI(a.View()), "› hello") {
+	if strings.Contains(stripANSI(a.View().Content), "› hello") {
 		t.Fatal("early highlight during intro")
 	}
-	m, _ := a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
+	m, _ := a.Update(tea.KeyPressMsg{Text: "]"})
 	a = m.(App)
-	if !strings.Contains(stripANSI(a.View()), "› hello") {
+	if !strings.Contains(stripANSI(a.View().Content), "› hello") {
 		t.Fatal("100 ms offset had no effect")
 	}
 	a.positionAt = time.Now().Add(-time.Second)
@@ -94,7 +94,7 @@ func TestResponsivePlayerAndTiming(t *testing.T) {
 func TestBrowsingQueueDoesNotSkipTracks(t *testing.T) {
 	a := App{focus: model.FocusRight}
 	a.queue.SetQueue([]model.Track{{ID: "a"}, {ID: "b"}, {ID: "c"}}, 0)
-	m, _ := a.handleRightKey(tea.KeyMsg{Type: tea.KeyDown})
+	m, _ := a.handleRightKey(tea.KeyPressMsg{Code: tea.KeyDown})
 	a = m.(App)
 	if a.queueCursor != 1 || a.queue.Current().ID != "a" || a.queue.Next().ID != "b" {
 		t.Fatal("browsing changed the playback index")
@@ -105,41 +105,41 @@ func TestWizardNavigationAndStaleSignIn(t *testing.T) {
 	t.Setenv(config.DirEnvVar, t.TempDir())
 	a := NewApp(config.Default(), "", "test")
 	a.width, a.height = 42, 14
-	press := func(k tea.KeyMsg) tea.Cmd { m, cmd := a.Update(k); a = m.(App); return cmd }
+	press := func(k tea.KeyPressMsg) tea.Cmd { m, cmd := a.Update(k); a = m.(App); return cmd }
 	a.openPlex()
-	if !strings.Contains(stripANSI(a.View()), "Open Plex sign-in") || strings.Contains(a.View(), "Token") {
+	if !strings.Contains(stripANSI(a.View().Content), "Open Plex sign-in") || strings.Contains(a.View().Content, "Token") {
 		t.Fatal("setup should offer browser sign-in first")
 	}
-	if cmd := press(tea.KeyMsg{Type: tea.KeyEnter}); cmd == nil || a.plex.cancel == nil {
+	if cmd := press(tea.KeyPressMsg{Code: tea.KeyEnter}); cmd == nil || a.plex.cancel == nil {
 		t.Fatal("no PIN request")
 	}
 	stale := a.plex.generation
 	a.plex.pin = plex.PIN{ID: 123, Code: "AZ89"}
-	frame := stripANSI(a.View())
+	frame := stripANSI(a.View().Content)
 	if !strings.Contains(frame, "A  Z  8  9") || !strings.Contains(frame, "plex.tv/link") || lipgloss.Height(frame) != a.height {
 		t.Fatalf("small PIN screen:\n%s", frame)
 	}
-	press(tea.KeyMsg{Type: tea.KeyEsc})
+	press(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m, cmd := a.Update(plexResult{generation: stale, servers: []plex.Server{{Name: "Old"}}})
 	a = m.(App)
 	if a.plex.stage != plexSetup || len(a.plex.servers) != 0 || a.plex.cancel != nil || cmd != nil {
 		t.Fatal("late result reopened wizard")
 	}
-	press(tea.KeyMsg{Type: tea.KeyEnter})
+	press(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m, _ = a.Update(plexResult{generation: a.plex.generation, servers: []plex.Server{{Name: "Studio", Owned: true}, {Name: "Home"}}})
 	a = m.(App)
-	if !strings.Contains(stripANSI(a.View()), "2 / 3") {
+	if !strings.Contains(stripANSI(a.View().Content), "2 / 3") {
 		t.Fatal("server step missing")
 	}
-	press(tea.KeyMsg{Type: tea.KeyDown})
-	press(tea.KeyMsg{Type: tea.KeyEnter})
+	press(tea.KeyPressMsg{Code: tea.KeyDown})
+	press(tea.KeyPressMsg{Code: tea.KeyEnter})
 	p := plex.Profile{Server: "https://selected", Token: "hidden"}
 	m, _ = a.Update(plexResult{generation: a.plex.generation, profile: p, choices: []plex.Library{{Key: "1", Title: "Albums"}}})
 	a = m.(App)
-	if a.plex.stage != plexPicker || !strings.Contains(stripANSI(a.View()), "Albums") || plex.Load().Server != "" {
+	if a.plex.stage != plexPicker || !strings.Contains(stripANSI(a.View().Content), "Albums") || plex.Load().Server != "" {
 		t.Fatal("library step should not save yet")
 	}
-	press(tea.KeyMsg{Type: tea.KeyEsc})
+	press(tea.KeyPressMsg{Code: tea.KeyEsc})
 	if a.plex.stage != plexServers || a.plex.selected != 1 {
 		t.Fatal("forgot server selection")
 	}
@@ -158,13 +158,13 @@ func TestLineSyncAcrossViewsAndRestarts(t *testing.T) {
 	if a.lyricPosition() != 3500 || a.lyrics.LineInterval != 2000 {
 		t.Fatal("early playhead or invalid line interval")
 	}
-	press := func(r rune) { m, _ := a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}}); a = m.(App) }
+	press := func(r rune) { m, _ := a.Update(tea.KeyPressMsg{Text: string(r)}); a = m.(App) }
 	press('{')
 	for _, view := range []model.View{model.ViewHome, model.ViewLyrics, model.ViewPlex} {
 		a.view = view
 		a.plex.stage = plexBrowse
 		for _, a.immersive = range []bool{true, false} {
-			if !strings.Contains(stripANSI(a.View()), "› Zero ‹") {
+			if !strings.Contains(stripANSI(a.View().Content), "› Zero ‹") {
 				t.Fatalf("incorrect cue in %v immersive=%v", view, a.immersive)
 			}
 		}
@@ -201,7 +201,7 @@ func TestFineLyricDelayAfterLineReset(t *testing.T) {
 		t.Fatal("unexpected cue spacing")
 	}
 	for _, key := range "\\[[[[[" {
-		m, _ := a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{key}})
+		m, _ := a.Update(tea.KeyPressMsg{Text: string(key)})
 		a = m.(App)
 	}
 	a.config = config.Load()
@@ -211,7 +211,7 @@ func TestFineLyricDelayAfterLineReset(t *testing.T) {
 	}{{5569, ""}, {5570, "A"}, {8649, "A"}, {8650, "B"}, {13539, "B"}, {13540, "C"}, {22660, "E"}, {25810, "F"}} {
 		a.playback.Position = time.Duration(cue.ms) * time.Millisecond
 		for _, a.immersive = range []bool{false, true} {
-			rendered := stripANSI(a.View())
+			rendered := stripANSI(a.View().Content)
 			if (cue.want == "" && strings.Contains(rendered, "› A ‹")) || (cue.want != "" && !strings.Contains(rendered, "› "+cue.want+" ‹")) {
 				t.Fatalf("position %d ms, expanded %v: expected %q", cue.ms, a.immersive, cue.want)
 			}
@@ -231,7 +231,7 @@ func TestEnterKeepsTheBrowserAnchored(t *testing.T) {
 		a.playback.Track = nil
 		a.status = ""
 		index := func() int {
-			f := stripANSI(a.View())
+			f := stripANSI(a.View().Content)
 			for i, s := range strings.Split(f, "\n") {
 				if strings.Contains(s, "Following track") {
 					return i
@@ -245,7 +245,7 @@ func TestEnterKeepsTheBrowserAnchored(t *testing.T) {
 		for _, status := range []string{"Loading track...", "", strings.Repeat("a very long error\n", 20)} {
 			a.status = status
 			a.lyrics.Loading = status != ""
-			if got := index(); got != start || lipgloss.Height(a.View()) != h {
+			if got := index(); got != start || lipgloss.Height(a.View().Content) != h {
 				t.Fatalf("height %d: row %d moved to %d", h, start, got)
 			}
 		}
@@ -263,7 +263,7 @@ func TestListeningSceneKeysAndGeometry(t *testing.T) {
 	a.onboard.Close()
 	a.playback.Track = &model.Track{ID: "a", Name: "Song", Duration: 2 * time.Minute}
 	a.lyrics.SetLyrics(lyrics.Parse("[00:00]one\n[00:03]two"), "a")
-	press := func(k rune) { m, _ := a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{k}}); a = m.(App) }
+	press := func(k rune) { m, _ := a.Update(tea.KeyPressMsg{Text: string(k)}); a = m.(App) }
 	press('v')
 	if !a.immersive || a.viz.Style() != "Mariposa" {
 		t.Fatal("missing opening scene")
@@ -277,13 +277,17 @@ func TestListeningSceneKeysAndGeometry(t *testing.T) {
 		for _, dim := range [][2]int{{42, 14}, {65, 20}, {108, 38}} {
 			a.width, a.height = dim[0], dim[1]
 			for j := range 2 {
-				f := a.View()
+				f := a.View().Content
 				if lipgloss.Width(f) > a.width || lipgloss.Height(f) != a.height || strings.Contains(stripANSI(f), "› one ‹") != (j == 0) {
 					t.Fatalf("layout or lyrics %v %s %d", dim, want, j)
 				}
 				press('f')
 			}
 		}
+	}
+	press('z')
+	if a.viz.Style() != "Eclipse" || config.Load().VisualizerScene != "Eclipse" {
+		t.Fatal("Eclipse scene not selected or saved")
 	}
 	press('b')
 	press('M')
@@ -376,7 +380,7 @@ func TestRetryPlainLyricsAndIgnoreLateFailure(t *testing.T) {
 	a.playback.Track = &track
 	a.queuePlex = a.plex.client
 	a.lyrics.SetLyrics(lyrics.Parse("plain"), track.ID)
-	m, cmd := a.Update(tea.KeyMsg{Type: tea.KeyCtrlR})
+	m, cmd := a.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
 	a = m.(App)
 	if cmd == nil || !a.lyrics.Loading {
 		t.Fatal("could not retry untimed lyrics")

@@ -17,41 +17,16 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/iamteedoh/musicTUI/internal/audio"
 	"github.com/iamteedoh/musicTUI/internal/lyrics"
-	"github.com/iamteedoh/musicTUI/internal/model"
 	"github.com/iamteedoh/musicTUI/internal/mpris"
 	"github.com/iamteedoh/musicTUI/internal/studio"
 	"github.com/iamteedoh/musicTUI/internal/tui/components"
 )
 
 // Streaming selections never overwrite the saved Plex/Spotify queue.
-type streamList struct {
-	tracks []studio.Selection
-	at     int
-	repeat model.RepeatMode
-}
-
-func (q streamList) next(step int, automatic bool) (int, bool) {
-	if len(q.tracks) == 0 {
-		return 0, false
-	}
-	if automatic && q.repeat == model.RepeatTrack {
-		return q.at, true
-	}
-	i := q.at + step
-	if q.repeat == model.RepeatContext {
-		i = (i + len(q.tracks)) % len(q.tracks)
-	}
-	return i, i >= 0 && i < len(q.tracks)
-}
-func (q streamList) music() bool {
-	if len(q.tracks) == 0 {
-		return false
-	}
-	return q.tracks[q.at].Streaming()
-}
+type streamList = tuiStreamList
 
 // A full pipe applies backpressure to the decoder and network reader. The
 // next track can connect early without staging a song on disk or opening a
@@ -468,6 +443,12 @@ func (d *Desktop) handleStream(msg tea.Msg) (bool, tea.Cmd) {
 	if b == nil {
 		return false, nil
 	}
+	seek := func(ms int64) {
+		if d.tune(b.list, ms) != nil {
+			d.a.reportSeek(ms)
+		}
+		d.emit("state", d.snapshot())
+	}
 	skip := func(step int) {
 		list := b.list
 		if i, ok := list.next(step, false); ok {
@@ -502,30 +483,35 @@ func (d *Desktop) handleStream(msg tea.Msg) (bool, tea.Cmd) {
 		}
 	}
 	if m, ok := msg.(mprisCommandMsg); ok {
-		if b.list.music() && (m.Cmd == mpris.CmdNext || m.Cmd == mpris.CmdPrevious) {
-			if m.Cmd == mpris.CmdNext {
-				skip(1)
-			} else {
-				skip(-1)
-			}
-			if d.a.mprisServer != nil {
-				return true, listenMprisCmd(d.a.mprisServer)
-			}
-			return true, nil
+		switch m.Cmd {
+		case mpris.CmdVolumeUp, mpris.CmdVolumeDown, mpris.CmdMute, mpris.CmdSetVolume:
+			return false, nil // Shared player volume is propagated to this stream.
 		}
-		if m.Cmd == mpris.CmdPlayPause || m.Cmd == mpris.CmdStop {
-			if m.Cmd == mpris.CmdPlayPause {
-				toggle()
-			} else {
-				d.stopBroadcast()
-				d.emit("state", d.snapshot())
+		cmd, listen := d.a.mediaButton(m, b.playing, b.buffering)
+		switch cmd {
+		case mpris.CmdPlayPause:
+			toggle()
+		case mpris.CmdNext, mpris.CmdPrevious:
+			if b.list.music() {
+				if cmd == mpris.CmdNext {
+					skip(1)
+				} else {
+					skip(-1)
+				}
 			}
-			if d.a.mprisServer != nil {
-				return true, listenMprisCmd(d.a.mprisServer)
+		case mpris.CmdStop:
+			d.stopBroadcast()
+			d.emit("state", d.snapshot())
+		case mpris.CmdRewind, mpris.CmdForward, mpris.CmdSeek, mpris.CmdSetPosition:
+			if target, next, ok := d.mediaState().SeekTarget(m.Command); ok {
+				if next {
+					skip(1)
+				} else {
+					seek(target)
+				}
 			}
-			return true, nil
 		}
-		d.stopBroadcast()
+		return true, listen
 	}
 	if action {
 		switch x.Op {
@@ -562,9 +548,8 @@ func (d *Desktop) handleStream(msg tea.Msg) (bool, tea.Cmd) {
 				return true, nil
 			}
 		case "seek":
-			if b.item.MS > 0 {
-				d.tune(b.list, max(0, min(int64(x.Value), b.item.MS-1)))
-				d.emit("state", d.snapshot())
+			if !b.item.Live && b.item.MS > 0 {
+				seek(max(0, min(int64(x.Value), b.item.MS-1)))
 			}
 			return true, nil
 		case "lyrics":

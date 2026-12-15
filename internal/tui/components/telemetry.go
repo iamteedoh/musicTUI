@@ -136,8 +136,8 @@ func renderMeterBar(th theme.Theme, fill float64, width int, color lipgloss.Colo
 		return ""
 	}
 	lit := min(width, max(0, int(math.Round(clamp01(fill)*float64(width)))))
-	on := lipgloss.NewStyle().Foreground(color).Render(strings.Repeat("━", lit))
-	off := lipgloss.NewStyle().Foreground(th.ProgressBg).Render(strings.Repeat("─", width-lit))
+	on := lipgloss.NewStyle().Foreground(color).Render(strings.Repeat("▰", lit))
+	off := lipgloss.NewStyle().Foreground(th.ProgressBg).Render(strings.Repeat("▱", width-lit))
 	return on + off
 }
 
@@ -170,7 +170,7 @@ func (t *Telemetry) View(th theme.Theme, width int, queueRemainingMs int64) stri
 	val := lipgloss.NewStyle().Foreground(th.Fg).Bold(true)
 	accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
 
-	bpmStr := "0"
+	bpmStr := "—"
 	if t.bpm > 0 {
 		bpmStr = fmt.Sprintf("%d", t.bpm)
 	}
@@ -197,27 +197,23 @@ func (t *Telemetry) View(th theme.Theme, width int, queueRemainingMs int64) stri
 		return ansi.Truncate(r1, width, "…") + "\n" + ansi.Truncate(r2, width, "…")
 	}
 
-	// Full musicGUI telemetry layout (2 sleek rows with Stereo L/R, Energy sparkline, Tempo, Low/Mid/High, Queue left, Listening)
-	meterW := 8
-	sparkW := min(18, max(8, width-68))
-	bandGlyphs := []rune("▁▂▃▄▅▆▇█")
+	// Stack the levels and clocks in fixed columns. A change in elapsed
+	// time must not shift the meters, even on hour-long queues.
+	meterW := min(18, 7+(width-68)/4)
+	meter := func(ch string, level float64, db string, ink lipgloss.Color) string {
+		return " " + dim.Render(ch) + " " + renderMeterBar(th, level, meterW, ink) + " " + val.Render(fmt.Sprintf("%3s", db))
+	}
 	bandChar := func(v float64, c lipgloss.Color) string {
-		g := bandGlyphs[min(7, max(0, int(math.Round(v*7))))]
+		g := []rune(" ▁▂▃▄▅▆▇█")[min(8, max(0, int(math.Round(v*8))))]
 		return lipgloss.NewStyle().Foreground(c).Render(string(g) + string(g))
 	}
-	bands := bandChar(t.bass, th.Success) + " " + bandChar(t.mids, th.Accent) + " " + bandChar(t.highs, th.BorderFocused)
-
-	row1 := fmt.Sprintf(" %s %s %s  │ %s %s │ %s %s │ %s %s │ %s %s",
-		dim.Render("L"), renderMeterBar(th, t.leftNorm, meterW, th.Success), dim.Render(fmt.Sprintf("%3s", t.leftDB)),
-		dim.Render("Energy"), val.Render(fmt.Sprintf("%3s", energyPct)),
-		dim.Render("BPM"), accent.Render(fmt.Sprintf("%3s", bpmStr)),
-		dim.Render("L·M·H"), bands,
-		dim.Render("Left"), val.Render(remStr),
-	)
-	row2 := fmt.Sprintf(" %s %s %s  │ %s │ %s %s",
-		dim.Render("R"), renderMeterBar(th, t.rightNorm, meterW, th.Accent), dim.Render(fmt.Sprintf("%3s", t.rightDB)),
-		renderSparkline(th, t.trace[:], sparkW),
-		dim.Render("Listening"), val.Render(sesStr),
-	)
-	return ansi.Truncate(row1, width, "…") + "\n" + ansi.Truncate(row2, width, "…")
+	bands := bandChar(t.bass, th.Success) + bandChar(t.mids, th.Accent) + bandChar(t.highs, th.BorderFocused)
+	sep := lipgloss.NewStyle().Foreground(th.Border).Render("  │  ")
+	energy := dim.Render("Energy ") + val.Render(fmt.Sprintf("%3s", energyPct))
+	bpm := dim.Render("BPM ") + accent.Render(fmt.Sprintf("%3s", bpmStr))
+	left := dim.Render("Left ") + val.Render(remStr)
+	session := dim.Render("Listening ") + val.Render(sesStr)
+	row1 := meter("L", t.leftNorm, t.leftDB, th.Success) + sep + energy + sep + bpm
+	row2 := meter("R", t.rightNorm, t.rightDB, th.Accent) + sep + renderSparkline(th, t.trace[:], 10) + sep + dim.Render("L·M·H ") + bands
+	return ansi.Truncate(StatusBar(row1, left+" ", width, th), width, "…") + "\n" + ansi.Truncate(StatusBar(row2, session+" ", width, th), width, "…")
 }

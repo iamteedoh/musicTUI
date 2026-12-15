@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/iamteedoh/musicTUI/internal/model"
@@ -211,8 +211,8 @@ func (a *App) ensureMixIndex() tea.Cmd {
 	}
 }
 
-func (a App) handleMixKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	key := msg.String()
+func (a App) handleMixKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	key := keyName(msg)
 	m := a.mix
 	if m == nil {
 		return a, nil

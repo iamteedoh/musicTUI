@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/iamteedoh/musicTUI/internal/model"
@@ -92,8 +92,8 @@ func (a App) contextActions() []components.Hint {
 }
 
 // Enter dispatches through the same handler as the displayed shortcut.
-func (a App) actionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	key := msg.String()
+func (a App) actionKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	key := keyName(msg)
 	switch key {
 	case "up", "k":
 		a.actionIndex = max(0, a.actionIndex-1)
@@ -105,12 +105,12 @@ func (a App) actionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		for i, item := range a.actions {
 			if (key == "enter" && a.actionIndex == i) || (key != "enter" && (key == item.Key || key == "f2" && item.Key == "F2")) {
 				a.actions = nil
-				k := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(item.Key)}
+				k := tea.KeyPressMsg{Text: item.Key}
 				switch item.Key {
 				case "Enter":
-					k = tea.KeyMsg{Type: tea.KeyEnter}
+					k = tea.KeyPressMsg{Code: tea.KeyEnter}
 				case "F2":
-					k = tea.KeyMsg{Type: tea.KeyF2}
+					k = tea.KeyPressMsg{Code: tea.KeyF2}
 				}
 				return a.handleKey(k)
 			}
@@ -281,14 +281,25 @@ func (a App) footer(w int, pb model.PlaybackState, setup bool) string {
 	case a.eqFocused || a.view == model.ViewEqualizer:
 		add("←→", "band")
 		add("↑↓", "±1 dB")
-		add("p", "preset")
+		add("p/P", "preset")
 		add("b", "bypass")
 		add("R", "flat")
-		add("Esc", "sidebar")
+		if a.eqFocused {
+			add("Esc", "back")
+		} else {
+			add("Esc", "sidebar")
+		}
 		addPlay()
 	case a.view == model.ViewHome:
 		if pb.Track != nil {
-			add("b/B", "scene")
+			if a.eqVisible() {
+				add("B", "scene")
+				add("p/P", "preset")
+				add("b", "bypass")
+				add("R", "flat")
+			} else {
+				add("b/B", "scene")
+			}
 			add("V", "mode")
 			add("v", "full")
 			add("E", "EQ")
@@ -380,6 +391,11 @@ func (a App) footer(w int, pb model.PlaybackState, setup bool) string {
 			volText = "Muted "
 		}
 		right = dim.Render(volText)
+		if w >= 106 {
+			n := min(10, max(0, (pb.Volume+5)/10))
+			right = lipgloss.NewStyle().Foreground(th.Accent).Render(strings.Repeat("▰", n)) +
+				lipgloss.NewStyle().Foreground(th.Border).Render(strings.Repeat("▱", 10-n)) + "  " + right
+		}
 	}
 	avail := max(10, w-lipgloss.Width(badge)-lipgloss.Width(right)-4)
 	line := " " + badge + "   " + components.ShortcutStrip(th, avail, hints)

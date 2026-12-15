@@ -20,12 +20,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/iamteedoh/musicTUI/internal/audio"
 	"github.com/iamteedoh/musicTUI/internal/config"
 	"github.com/iamteedoh/musicTUI/internal/importbackend"
 	"github.com/iamteedoh/musicTUI/internal/importcore/oauth"
 	"github.com/iamteedoh/musicTUI/internal/model"
+	"github.com/iamteedoh/musicTUI/internal/mpris"
 	sp "github.com/iamteedoh/musicTUI/internal/spotify"
 	"github.com/iamteedoh/musicTUI/internal/studio"
 	"github.com/iamteedoh/musicTUI/internal/termcap"
@@ -77,6 +78,7 @@ type ytGoogleCredsMsg struct {
 func NewDesktop(cfg config.Config, path, version string) *Desktop {
 	a := newPlayer(cfg, path, version, termcap.Caps{})
 	a.desktop = true
+	a.startSession("musicGUI")
 	a.onboard.Close()
 	return &Desktop{a: a, Covers: newCovers(), done: make(chan error, 1), ytImportCfg: cfg.Import}
 }
@@ -116,10 +118,10 @@ func (d *Desktop) Start(emit func(string, any)) {
 		d.done <- err
 	}()
 }
-func (d *Desktop) Send(x Action) { d.program.Send(x) }
-func (d *Desktop) Close() error  { d.program.Quit(); return <-d.done }
-func (d *Desktop) Init() tea.Cmd { return d.a.initialize(false) }
-func (d *Desktop) View() string  { return "" }
+func (d *Desktop) Send(x Action)  { d.program.Send(x) }
+func (d *Desktop) Close() error   { d.program.Quit(); return <-d.done }
+func (d *Desktop) Init() tea.Cmd  { return d.a.initialize(false) }
+func (d *Desktop) View() tea.View { return tea.View{} }
 
 func (d *Desktop) Signal() Signal {
 	var out Signal
@@ -138,6 +140,12 @@ func (d *Desktop) Signal() Signal {
 }
 
 func (d *Desktop) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if d.a.mprisServer != nil {
+		defer d.publishMedia()
+	}
+	if x, ok := msg.(Action); ok && x.Op == "media" {
+		msg = directButton(mpris.MediaCommand(x.Key))
+	}
 	if level, ok := msg.(outputVolumeMsg); ok {
 		if level.ctx.Err() == nil {
 			d.emit("outputVolume", level.percent)
@@ -283,20 +291,20 @@ func (d *Desktop) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return d, cmd
 }
 
-func keyMsg(key string) tea.KeyMsg {
+func keyMsg(key string) tea.KeyPressMsg {
 	switch key {
 	case "enter":
-		return tea.KeyMsg{Type: tea.KeyEnter}
+		return tea.KeyPressMsg{Code: tea.KeyEnter}
 	case "esc":
-		return tea.KeyMsg{Type: tea.KeyEsc}
+		return tea.KeyPressMsg{Code: tea.KeyEsc}
 	case "down":
-		return tea.KeyMsg{Type: tea.KeyDown}
+		return tea.KeyPressMsg{Code: tea.KeyDown}
 	case "left":
-		return tea.KeyMsg{Type: tea.KeyLeft}
+		return tea.KeyPressMsg{Code: tea.KeyLeft}
 	case "ctrl+o":
-		return tea.KeyMsg{Type: tea.KeyCtrlO}
+		return tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl}
 	}
-	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)}
+	return tea.KeyPressMsg{Text: key}
 }
 
 func (a App) act(x Action) (tea.Model, tea.Cmd) {
@@ -446,18 +454,19 @@ func (a App) act(x Action) (tea.Model, tea.Cmd) {
 		}
 		return a.handleRightKey(key)
 	case "transport":
-		if x.Key == " " && a.queue.IsEmpty() && a.playback.Track == nil {
-			if t := a.preview(); t != nil {
-				return a.trackAction("enter", []model.Track{*t}, 0)
-			}
-			return a, nil
-		}
-		// Transport and lyric controls must work while a search field or provider wizard is open.
+		// Preserve the selected preview when starting playback with an empty queue.
 		switch x.Key {
-		case " ", "n", "p", "s", "r", "-", "+", "=", "[", "]", "{", "}", "\\":
+		case " ":
+			return a.transportButton(mpris.CmdPlayPause)
+		case "n":
+			return a.transportButton(mpris.CmdNext)
+		case "p":
+			return a.transportButton(mpris.CmdPrevious)
+		case "s", "r", "-", "+", "=", "[", "]", "{", "}", "\\":
 		default:
 			return a, nil
 		}
+		// These shortcuts must also work while a search field or provider wizard is open.
 		view, focus, setup := a.view, a.focus, a.importsetup
 		a.view, a.focus = model.ViewHome, model.FocusSidebar
 		a.importsetup.Active = false
@@ -466,32 +475,8 @@ func (a App) act(x Action) (tea.Model, tea.Cmd) {
 		next.view, next.focus, next.importsetup = view, focus, setup
 		return next, cmd
 	case "seek":
-		t := a.playback.Track
-		if t == nil || t.Duration <= 0 {
-			return a, nil
-		}
-		ms := uint32(max(0, min(int64(x.Value), t.Duration.Milliseconds()-1, int64(^uint32(0)))))
-		a.playback.Position = time.Duration(ms) * time.Millisecond
-		a.edit.changed = true
-		if a.resumePending || a.engine == nil {
-			return a, nil
-		}
-		if a.soloistActive && a.soloist != nil {
-			if err := a.soloist.Seek(ms); err != nil {
-				a.status = "Seek failed"
-			}
-		} else if t.PlexPart != "" {
-			if !a.playback.IsPlaying {
-				_ = a.engine.Stop()
-				a.resumePending = true
-				return a, nil
-			}
-			if _, err := a.playPlex(*t, false, ms); err != nil {
-				a.status = "Seek failed"
-			}
-		} else if err := a.engine.Seek(ms); err != nil {
-			a.status = "Seek failed"
-		}
+		cmd := a.seekTo(int64(x.Value))
+		return a, cmd
 	case "volume":
 		a.setVolumeAll(x.Value)
 	case "eq":
@@ -623,22 +608,15 @@ func (a App) act(x Action) (tea.Model, tea.Cmd) {
 	return a, nil
 }
 
-func (a App) preview() *model.Track {
-	if t := a.playback.Track; t != nil {
-		return t
+func (d *Desktop) publishMedia() {
+	d.a.mprisServer.Update(d.mediaState())
+}
+
+func (d *Desktop) mediaState() mpris.State {
+	if b := d.live; b != nil {
+		return streamMediaState(b.item, b.list, b.playing, b.idle, b.position, d.a.playback.Volume)
 	}
-	if !a.queue.IsEmpty() {
-		return &a.queue.Tracks[0]
-	}
-	if t := a.featuredTrack(); t != nil {
-		return t
-	}
-	if a.plex.stage == plexBrowse {
-		if t := a.plex.list.SelectedTrack(); t != nil {
-			return t
-		}
-	}
-	return a.library.SelectedTrack()
+	return d.a.mediaState()
 }
 
 func (a App) noticeMessage() string {

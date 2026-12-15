@@ -8,17 +8,19 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/iamteedoh/musicTUI/internal/audio"
 	"github.com/iamteedoh/musicTUI/internal/config"
 	"github.com/iamteedoh/musicTUI/internal/lyrics"
 	"github.com/iamteedoh/musicTUI/internal/model"
+	"github.com/iamteedoh/musicTUI/internal/mpris"
 	"github.com/iamteedoh/musicTUI/internal/studio"
 	"github.com/iamteedoh/musicTUI/internal/theme"
 	"github.com/iamteedoh/musicTUI/internal/tui/components"
@@ -32,20 +34,20 @@ func TestParityThemePickerPreviewSaveAndCancel(t *testing.T) {
 	origTheme := app.config.Theme
 
 	// Open theme picker with Ctrl+T
-	m, _ := app.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
+	m, _ := app.Update(tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl})
 	app = m.(App)
 	if !app.themePicker.Active {
 		t.Fatal("Ctrl+T did not open theme picker")
 	}
 	// Move down and verify live preview updates theme immediately
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	app = m.(App)
 	previewed := app.config.Theme
 	if previewed == origTheme {
 		t.Fatalf("scrolling theme picker should live-preview a different theme, still %q", previewed)
 	}
 	// Cancel with Esc restores original theme
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	app = m.(App)
 	if app.themePicker.Active {
 		t.Fatal("Esc did not close theme picker")
@@ -55,19 +57,19 @@ func TestParityThemePickerPreviewSaveAndCancel(t *testing.T) {
 	}
 
 	// Re-open, select MidnightNeon, and persist on Enter
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
+	m, _ = app.Update(tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl})
 	app = m.(App)
 	for range len(app.themePicker.Options) {
 		if app.themePicker.CurrentKey() == "midnight_neon" {
 			break
 		}
-		m, _ = app.Update(tea.KeyMsg{Type: tea.KeyDown})
+		m, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 		app = m.(App)
 	}
 	if app.themePicker.CurrentKey() != "midnight_neon" {
 		t.Fatal("Midnight Neon theme missing from theme picker options")
 	}
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	app = m.(App)
 	if app.themePicker.Active || app.config.Theme != "midnight_neon" || app.theme.Name != "Midnight Neon" {
 		t.Fatalf("Enter did not apply Midnight Neon theme: active=%v key=%q name=%q", app.themePicker.Active, app.config.Theme, app.theme.Name)
@@ -153,19 +155,19 @@ func TestParityEqualizerInteractiveControlsAndPersistence(t *testing.T) {
 	}
 
 	// Adjust band 0 up +3 dB with Shift+Up, move right to band 1, down -1 dB, toggle bypass, reset to Flat
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'K'}})
+	m, _ = app.Update(tea.KeyPressMsg{Text: "K"})
 	app = m.(App)
 	if app.config.Equalizer[0] != 3 {
 		t.Fatalf("band 0 = %d, want 3", app.config.Equalizer[0])
 	}
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRight})
+	m, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyRight})
 	app = m.(App)
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	app = m.(App)
 	if app.config.Equalizer[1] != -1 {
 		t.Fatalf("band 1 = %d, want -1", app.config.Equalizer[1])
 	}
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'b'}})
+	m, _ = app.Update(tea.KeyPressMsg{Text: "b"})
 	app = m.(App)
 	if !app.config.Bypass {
 		t.Fatal("b did not toggle EQ bypass on")
@@ -173,10 +175,329 @@ func TestParityEqualizerInteractiveControlsAndPersistence(t *testing.T) {
 	if got := ansi.Strip(app.eq.View(app.theme, app.config, 80, 16, true)); !strings.Contains(got, "BYPASSED") {
 		t.Fatalf("EQ view missing BYPASSED badge:\n%s", got)
 	}
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
+	m, _ = app.Update(tea.KeyPressMsg{Text: "R"})
 	app = m.(App)
 	if app.config.Bypass || app.config.Equalizer != (config.Gains{}) {
 		t.Fatalf("R did not reset EQ to Flat: bypass=%v eq=%v", app.config.Bypass, app.config.Equalizer)
+	}
+}
+
+func TestEQPresetKeysAndRenderedLevels(t *testing.T) {
+	for _, inline := range []bool{false, true} {
+		a := queueFixture(t)
+		if inline {
+			a.navigate(model.ViewHome)
+			a.playback.Track = &a.plex.all[0]
+		}
+		pressControls(&a, "E", "b")
+		if a.eqFocused != inline || !a.config.Bypass {
+			t.Fatalf("inline=%t: EQ did not take focus", inline)
+		}
+		for i := range config.Presets {
+			pressControls(&a, "p")
+			want := config.Presets[(i+1)%len(config.Presets)]
+			if a.config.Bypass || a.config.ActiveEQ() != want.Gains || config.Load().ActiveEQ() != want.Gains {
+				t.Fatalf("inline=%t: %s active=%v, want %v", inline, want.Name, a.config.ActiveEQ(), want.Gains)
+			}
+			// At 75 cols there is a 5-cell scale and ten 7-cell faders.
+			// Read the actual glyphs, independently of the renderer's math.
+			for _, h := range []int{6, 9, 18} {
+				rows := strings.Split(ansi.Strip(a.equalizerView(75, h, true)), "\n")
+				if len(rows) != h || !strings.Contains(rows[0], want.Name) {
+					t.Fatalf("%s missing in %v", want.Name, rows)
+				}
+				db := strings.Fields(rows[1])
+				if len(db) != 11 || db[0] != "dB" {
+					t.Fatalf("missing level readout: %s", rows[1])
+				}
+				for band, gain := range want.Gains {
+					label := fmt.Sprintf("%+d", gain)
+					if gain == 0 {
+						label = "0"
+					}
+					filled := 0
+					for _, row := range rows[2 : h-1] {
+						glyph := []rune(row)[8+band*7]
+						filled += slices.Index([]rune("│▁▂▃▄▅▆▇█"), glyph)
+					}
+					if db[band+1] != label || filled*24 != (gain+12)*(h-3)*8 {
+						t.Fatalf("%s band %d: readout %s, height %d/8 cells at h=%d, want %s dB", want.Name, band, db[band+1], filled, h, label)
+					}
+				}
+			}
+		}
+		for i := len(config.Presets) - 1; i >= 0; i-- {
+			pressControls(&a, "P")
+			if a.config.ActiveEQ() != config.Presets[i].Gains || a.view == model.ViewPlex {
+				t.Fatalf("inline=%t: P did not select %s", inline, config.Presets[i].Name)
+			}
+		}
+	}
+}
+
+func TestVisibleEQShortcutsWithoutFaderFocus(t *testing.T) {
+	for _, view := range []model.View{model.ViewHome, model.ViewEqualizer} {
+		a := queueFixture(t)
+		a.width, a.height = 164, 43
+		a.navigate(view)
+		a.config.ShowEQ = true // Restored from a previous launch.
+		a.queue.SetQueue(a.plex.all, 1)
+		a.stageSong(1, 12000)
+		scene := a.viz.Style()
+		for _, focus := range []model.FocusMode{model.FocusContent, model.FocusSidebar} {
+			a.focus = focus
+			pressControls(&a, "p")
+			if a.config.Equalizer.Name() != "Bass Boost" || a.queue.Index != 1 {
+				t.Fatal("p skipped a track instead of changing the displayed preset")
+			}
+			pressControls(&a, "P")
+			if a.view != view || a.config.Equalizer.Name() != "Flat" {
+				t.Fatal("P left the EQ or failed to select the previous preset")
+			}
+			pressControls(&a, "p", "b")
+			if !a.config.Bypass || a.viz.Style() != scene {
+				t.Fatal("b did not bypass the visible EQ")
+			}
+			pressControls(&a, "R")
+			if a.config.Bypass || config.Load().Equalizer.Name() != "Flat" {
+				t.Fatal("R did not reset and save Flat")
+			}
+		}
+		a.focus = model.FocusContent
+		pressControls(&a, "v", "b")
+		if !a.immersive || a.config.Bypass || a.viz.Style() != "Mariposa" {
+			t.Fatal("hidden EQ stole the fullscreen b shortcut")
+		}
+	}
+}
+
+func TestInlineEQFocusAndFooter(t *testing.T) {
+	a := queueFixture(t)
+	a.navigate(model.ViewHome)
+	a.width, a.height = 140, 42
+	a.playback.Track = &a.plex.all[0]
+	pressControls(&a, "E")
+	m, _ := a.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	a = m.(App)
+	pressControls(&a, "down", "p")
+	if a.eqFocused || a.focus != model.FocusSidebar || a.config.Equalizer.Name() != "Bass Boost" {
+		t.Fatal("only the shortcut letters should remain active after leaving the faders")
+	}
+	pressControls(&a, "tab")
+	lines := strings.Split(ansi.Strip(a.View().Content), "\n")
+	footer := lines[len(lines)-1]
+	i := strings.Index(footer, "b bypass")
+	if i < 0 {
+		t.Fatalf("missing footer shortcut: %s", footer)
+	}
+	m, _ = a.Update(tea.MouseClickMsg{X: lipgloss.Width(footer[:i]), Y: a.height - 1, Button: tea.MouseLeft})
+	a = m.(App)
+	if !a.config.Bypass {
+		t.Fatal("footer click did not bypass the EQ")
+	}
+	pressControls(&a, "E", "E", "esc", "R")
+	if a.eqFocused || !a.config.ShowEQ || a.config.Bypass || a.config.Equalizer.Name() != "Flat" {
+		t.Fatal("Esc should release the arrow keys and leave R active while the panel is visible")
+	}
+}
+
+func TestMediaKeysBypassEQAndTextInput(t *testing.T) {
+	a := queueFixture(t)
+	a.navigate(model.ViewHome)
+	a.queue.SetQueue(a.plex.all, 1)
+	a.stageSong(1, 12000)
+	a.config.ShowEQ, a.eqFocused = true, true
+	curve := config.Presets[1].Gains
+	a.config.Equalizer = curve
+	press := func(key rune, repeat bool) {
+		m, _ := a.Update(tea.KeyPressMsg{Code: key, IsRepeat: repeat})
+		a = m.(App)
+	}
+	press(tea.KeyMediaPrev, false)
+	press(tea.KeyMediaNext, true)
+	if a.queue.Index != 0 || a.config.Equalizer != curve || !a.eqFocused {
+		t.Fatal("Previous, or a held Next, changed the EQ or skipped the wrong track")
+	}
+	press(tea.KeyMediaNext, false)
+	press(tea.KeyMediaNext, false)
+	if a.queue.Index != 2 {
+		t.Fatal("two separate Next presses should advance twice")
+	}
+
+	a.navigate(model.ViewPlex)
+	a.plex.filtering, a.plex.query = true, "song"
+	a.stageSong(2, 12000)
+	a.playback.Volume = 55
+	press(tea.KeyMediaRewind, false)
+	press(tea.KeyRaiseVol, true)
+	if a.playback.Position != 2*time.Second || a.playback.Volume != 60 {
+		t.Fatal("rewind or volume did not reach playback in a text field")
+	}
+	press(tea.KeyMediaFastForward, true)
+	press(tea.KeyLowerVol, false)
+	press(tea.KeyMute, false)
+	press(tea.KeyMute, true)
+	if a.playback.Position != 12*time.Second || a.playback.Volume != 0 || a.plex.query != "song" {
+		t.Fatal("media keys changed the filter or repeated the mute toggle")
+	}
+	press(tea.KeyMute, false)
+	a.playback.IsPlaying, a.resumePending = true, false
+	if got := a.mediaState(); got.Status != "Playing" || got.CanNext || !got.CanPrevious || got.PositionUS != 12000000 {
+		t.Fatalf("unexpected desktop status %+v", got)
+	}
+	press(tea.KeyMediaStop, false)
+	if got := a.mediaState(); got.Status != "Stopped" || got.PositionUS != 0 || !got.CanPlay || a.queue.Index != 2 ||
+		!a.resumePending || a.playback.Volume != 55 || got.Track.ID != a.queue.Current().ID {
+		t.Fatalf("Stop should leave the same song ready to play from zero, got %+v", got)
+	}
+}
+
+func TestMediaDeliveryAndDedicatedPlayPause(t *testing.T) {
+	for _, directFirst := range []bool{false, true} {
+		a := queueFixture(t)
+		a.queue.SetQueue(a.plex.all, 0)
+		for _, direct := range []bool{directFirst, !directFirst} {
+			var msg tea.Msg = mprisCommandMsg{Command: mpris.Command{Cmd: mpris.CmdNext}}
+			if direct {
+				msg = tea.KeyPressMsg{Code: tea.KeyMediaNext}
+			}
+			m, _ := a.Update(msg)
+			a = m.(App)
+		}
+		if a.queue.Index != 1 {
+			t.Fatalf("one key delivered via two paths advanced to %d", a.queue.Index)
+		}
+	}
+	for _, tc := range []struct {
+		key              rune
+		playing, loading bool
+		want             mpris.MediaCommand
+	}{
+		{tea.KeyMediaPlay, true, false, ""},
+		{tea.KeyMediaPlay, false, true, ""},
+		{tea.KeyMediaPlay, false, false, mpris.CmdPlayPause},
+		{tea.KeyMediaPause, false, false, ""},
+		{tea.KeyMediaPause, true, false, mpris.CmdPlayPause},
+		{tea.KeyMediaPlayPause, true, false, mpris.CmdPlayPause},
+	} {
+		var a App
+		cmd := terminalMediaKey(tea.KeyPressMsg{Code: tc.key})
+		got, _ := a.mediaButton(directButton(cmd), tc.playing, tc.loading)
+		if got != tc.want {
+			t.Errorf("key %v playing=%t loading=%t: got %q, want %q", tc.key, tc.playing, tc.loading, got, tc.want)
+		}
+	}
+}
+
+func TestMediaKeysProtectParkedQueue(t *testing.T) {
+	a := queueFixture(t)
+	a.queue.SetQueue(a.plex.all, 1)
+	a.stageSong(1, 12000)
+	a.studio.live = &tuiBroadcast{item: studio.Item{Kind: "radio", ID: "radio", Title: "Station", Live: true}, playing: true}
+	for _, cmd := range []mpris.MediaCommand{mpris.CmdPrevious, mpris.CmdNext, mpris.CmdPlay, mpris.CmdSeek} {
+		m, _ := a.Update(mprisCommandMsg{Command: mpris.Command{Cmd: cmd, Value: 1_000_000}})
+		a = m.(App)
+		if got := a.mediaState(); got.Track.Title != "Station" || got.CanNext || got.CanPrevious || got.Status != "Playing" {
+			t.Fatalf("radio lost its place on %v: %+v", cmd, got)
+		}
+	}
+	m, _ := a.Update(mprisCommandMsg{Command: mpris.Command{Cmd: mpris.CmdStop}})
+	a = m.(App)
+	if a.isStreaming() || a.queue.Index != 1 || a.mediaState().Status != "Paused" || a.playback.Position != 12*time.Second {
+		t.Fatal("stopping a station should restore the paused queue")
+	}
+}
+
+func TestDesktopSeeksFollowTheCurrentSong(t *testing.T) {
+	a := queueFixture(t)
+	a.queue.SetQueue(a.plex.all, 1)
+	a.stageSong(1, 12000)
+	send := func(c mpris.Command) {
+		m, _ := a.Update(mprisCommandMsg{Command: c})
+		a = m.(App)
+	}
+	send(mpris.Command{Cmd: mpris.CmdSeek, Value: -20_000_000})
+	if a.playback.Position != 0 || !a.resumePending {
+		t.Fatal("rewind must clamp without starting a paused song")
+	}
+	send(mpris.Command{Cmd: mpris.CmdSetPosition, Value: 5_000_000, TrackID: a.queue.Current().ID})
+	send(mpris.Command{Cmd: mpris.CmdSeek, Value: 10_000_000})
+	send(mpris.Command{Cmd: mpris.CmdSetPosition, Value: 0, TrackID: "previous-song"})
+	send(mpris.Command{Cmd: mpris.CmdSetVolume, Value: 46})
+	if state := a.mediaState(); state.PositionUS != 15_000_000 || state.Status != "Paused" || state.Volume != 46 {
+		t.Fatalf("unexpected state after seek and stale controller event: %+v", state)
+	}
+	send(mpris.Command{Cmd: mpris.CmdSeek, Value: 60_000_000})
+	if a.queue.Index != 2 {
+		t.Fatal("seeking past the end did not advance to the next song")
+	}
+}
+
+func TestClickEQShortcutLabels(t *testing.T) {
+	for _, view := range []model.View{model.ViewHome, model.ViewEqualizer} {
+		a := queueFixture(t)
+		a.navigate(view)
+		a.config.ShowEQ = true
+		a.playback.Track = &a.plex.all[0]
+		click := func(label string, offset int) {
+			t.Helper()
+			for y, line := range strings.Split(ansi.Strip(a.View().Content), "\n") {
+				if i := strings.Index(line, label); i >= 0 && strings.Contains(line, "Equalizer") {
+					x := lipgloss.Width(line[:i]) + offset
+					m, _ := a.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+					a = m.(App)
+					return
+				}
+			}
+			t.Fatalf("missing %q in EQ header", label)
+		}
+		for _, w := range []int{170, 108} {
+			a.width, a.height = w, 42
+			a.config.HideSidePanel = w < 112
+			click("p/P preset", 0)
+			if a.config.Equalizer.Name() != "Bass Boost" {
+				t.Fatal("click on p did not advance")
+			}
+			click("p/P preset", 2)
+			if a.config.Equalizer.Name() != "Flat" {
+				t.Fatal("click on P did not go back")
+			}
+			click("b bypass", 5)
+			if !a.config.Bypass {
+				t.Fatal("click on bypass was ignored")
+			}
+			click("R flat", 0)
+			if a.config.Bypass {
+				t.Fatal("click on R did not reset")
+			}
+		}
+	}
+}
+
+func TestEQFitAndFocus(t *testing.T) {
+	a := queueFixture(t)
+	a.navigate(model.ViewHome)
+	pressControls(&a, "E")
+	if a.view != model.ViewEqualizer || a.eqFocused {
+		t.Fatal("no track should open the dedicated EQ")
+	}
+	a.navigate(model.ViewHome)
+	a.playback.Track = &a.plex.all[0]
+	a.height = 21
+	pressControls(&a, "E")
+	if a.view != model.ViewEqualizer {
+		t.Fatal("short window captured keys for an invisible EQ")
+	}
+	a.config.Equalizer = config.Gains{-12, 12, -12, 12, 0, 10, 11, 12, -1, -10}
+	a.config.Bypass = true
+	a.eq.Selected = 9
+	for _, w := range []int{16, 24, 32, 39, 40, 44, 45, 51, 68, 80, 112} {
+		for _, h := range []int{3, 5, 6, 7, 9, 14, 21} {
+			frame := a.equalizerView(w, h, true)
+			if lipgloss.Width(frame) > w || lipgloss.Height(frame) > h || !strings.Contains(ansi.Strip(frame), "-10") {
+				t.Fatalf("last gain lost or EQ larger than %dx%d:\n%s", w, h, frame)
+			}
+		}
 	}
 }
 
@@ -275,24 +596,24 @@ func TestParityMuteSeekAndMouseInteractions(t *testing.T) {
 	app.resumePending = true // avoid invoking bridge process
 
 	// Mute & unmute with m
-	m, _ := app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}})
+	m, _ := app.Update(tea.KeyPressMsg{Text: "m"})
 	app = m.(App)
 	if app.playback.Volume != 0 {
 		t.Fatalf("m did not mute volume: %d", app.playback.Volume)
 	}
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}})
+	m, _ = app.Update(tea.KeyPressMsg{Text: "m"})
 	app = m.(App)
 	if app.playback.Volume != 70 {
 		t.Fatalf("second m did not restore volume 70: %d", app.playback.Volume)
 	}
 
 	// Seek forward 10s with > and back 10s with <
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'>'}})
+	m, _ = app.Update(tea.KeyPressMsg{Text: ">"})
 	app = m.(App)
 	if got := app.playback.Position; got < 59*time.Second || got > 61*time.Second {
 		t.Fatalf("> seek position = %v, want ~60s", got)
 	}
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'<'}})
+	m, _ = app.Update(tea.KeyPressMsg{Text: "<"})
 	app = m.(App)
 	if got := app.playback.Position; got < 49*time.Second || got > 51*time.Second {
 		t.Fatalf("< seek position = %v, want ~50s", got)
@@ -300,7 +621,7 @@ func TestParityMuteSeekAndMouseInteractions(t *testing.T) {
 
 	// Mouse click on seek bar midpoint (~50% of 200s = ~100s)
 	seekRow := app.height - 4 // height >= 28
-	m, _ = app.Update(tea.MouseMsg{X: app.width / 2, Y: seekRow, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m, _ = app.Update(tea.MouseClickMsg{X: app.width / 2, Y: seekRow, Button: tea.MouseLeft})
 	app = m.(App)
 	if got := app.playback.Position; got < 95*time.Second || got > 105*time.Second {
 		t.Fatalf("mouse click on seek bar midpoint -> %v, want ~100s", got)
@@ -312,7 +633,7 @@ func TestParityMuteSeekAndMouseInteractions(t *testing.T) {
 	if tabRow < 0 {
 		t.Fatalf("expected valid tabRow at 140x42, got %d", tabRow)
 	}
-	m, _ = app.Update(tea.MouseMsg{X: rightX + rightW*3/4, Y: tabRow, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m, _ = app.Update(tea.MouseClickMsg{X: rightX + rightW*3/4, Y: tabRow, Button: tea.MouseLeft})
 	app = m.(App)
 	if app.rightTab != 1 {
 		t.Fatalf("clicking Lyrics tab did not switch rightTab to 1, got %d", app.rightTab)
@@ -354,7 +675,7 @@ func TestParityStudioViewsAndMixRenderWithinBounds(t *testing.T) {
 			app.view = v
 			app.focus = model.FocusContent
 			app.sidebar.SelectView(v)
-			out := app.View()
+			out := app.View().Content
 			lines := strings.Split(out, "\n")
 			if len(lines) != sz[1] {
 				t.Fatalf("view=%v size=%dx%d rendered %d rows, want %d", v, sz[0], sz[1], len(lines), sz[1])
@@ -373,7 +694,7 @@ func TestParityStudioViewsAndMixRenderWithinBounds(t *testing.T) {
 	app.studio.ytGuide.active = true
 	for mode := range 3 {
 		app.studio.ytGuide.mode = mode
-		out := ansi.Strip(app.View())
+		out := ansi.Strip(app.View().Content)
 		if !strings.Contains(out, "YouTube Music") {
 			t.Fatalf("YouTube Import Guide mode %d missing header", mode)
 		}
@@ -383,7 +704,7 @@ func TestParityStudioViewsAndMixRenderWithinBounds(t *testing.T) {
 	app.view = model.ViewPodcasts
 	ep := app.studio.rows[0]
 	app.studio.episodeView = &ep
-	out := ansi.Strip(app.View())
+	out := ansi.Strip(app.View().Content)
 	if !strings.Contains(out, "Deep Systems Episode") || !strings.Contains(out, "Welcome to musicTUI") {
 		t.Fatalf("Podcast formatted episode notes view missing content:\n%s", out)
 	}
@@ -463,60 +784,60 @@ func TestParitySpatialNavigationGridAndSceneKeys(t *testing.T) {
 	app.playback.IsPlaying = true
 
 	// Sidebar focus shows active ▸ MENU hairline header and SIDEBAR badge (borderless gutters)
-	sideFrame := ansi.Strip(app.View())
+	sideFrame := ansi.Strip(app.View().Content)
 	if !strings.Contains(sideFrame, "▸ MENU") || !strings.Contains(sideFrame, "SIDEBAR") {
 		t.Fatalf("sidebar focus rail/badge missing:\n%s", sideFrame)
 	}
 
 	// Pressing Right from wide vertical sidebar enters Center (Now Playing)
-	m, _ := app.Update(tea.KeyMsg{Type: tea.KeyRight})
+	m, _ := app.Update(tea.KeyPressMsg{Code: tea.KeyRight})
 	app = m.(App)
 	if app.focus != model.FocusContent || app.view != model.ViewHome {
 		t.Fatalf("→ from wide sidebar should enter FocusContent(ViewHome), got focus=%v view=%v", app.focus, app.view)
 	}
-	centerFrame := ansi.Strip(app.View())
+	centerFrame := ansi.Strip(app.View().Content)
 	if !strings.Contains(centerFrame, "▸ NOW PLAYING") || !strings.Contains(centerFrame, "b/B") {
 		t.Fatalf("center focus rail or scene hint missing:\n%s", centerFrame)
 	}
 
 	// Pressing F toggles Focus layout (hiding sidebar) and ← restores it cleanly
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'F'}})
+	m, _ = app.Update(tea.KeyPressMsg{Text: "F"})
 	app = m.(App)
 	if !app.config.HideSidebar {
 		t.Fatal("F did not enable Focus layout (HideSidebar)")
 	}
-	focusFrame := ansi.Strip(app.View())
+	focusFrame := ansi.Strip(app.View().Content)
 	if strings.Contains(focusFrame, "MENU ──") {
 		t.Fatalf("MENU header should be hidden in Focus layout:\n%s", focusFrame)
 	}
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	m, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
 	app = m.(App)
 	if app.config.HideSidebar || app.focus != model.FocusSidebar {
 		t.Fatalf("← in Focus layout should restore and focus sidebar, got hide=%v focus=%v", app.config.HideSidebar, app.focus)
 	}
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRight})
+	m, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyRight})
 	app = m.(App)
 
 	// Pressing b on Now Playing cycles visualizer scene immediately
 	beforeScene := app.viz.Style()
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'b'}})
+	m, _ = app.Update(tea.KeyPressMsg{Text: "b"})
 	app = m.(App)
 	if app.viz.Style() == beforeScene {
 		t.Fatalf("b on Now Playing did not cycle visualizer scene (still %q)", beforeScene)
 	}
 
 	// Pressing Right enters Queue (FocusRight), Left returns to Center, Left returns to Sidebar
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyRight})
+	m, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyRight})
 	app = m.(App)
 	if app.focus != model.FocusRight {
 		t.Fatalf("→ from center should enter FocusRight, got %v", app.focus)
 	}
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	m, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
 	app = m.(App)
 	if app.focus != model.FocusContent {
 		t.Fatalf("← from right should return to FocusContent, got %v", app.focus)
 	}
-	m, _ = app.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	m, _ = app.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
 	app = m.(App)
 	if app.focus != model.FocusSidebar {
 		t.Fatalf("← from center should return to FocusSidebar, got %v", app.focus)
@@ -540,14 +861,14 @@ func TestParityCodeRabbitRegressions(t *testing.T) {
 	}
 	app.focus = model.FocusRight
 	app.queueCursor = 2
-	m, _ := app.handleRightKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	m, _ := app.handleRightKey(tea.KeyPressMsg{Text: "x"})
 	app = m.(App)
 	if app.queueCursor != 0 {
 		t.Fatalf("stopBroadcast did not clamp queueCursor: got %d, want 0", app.queueCursor)
 	}
 	// Even if cursor is forced out of range, handleRightKey clamps without panicking
 	app.queueCursor = 99
-	m, _ = app.handleRightKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	m, _ = app.handleRightKey(tea.KeyPressMsg{Text: "d"})
 	app = m.(App)
 
 	// 2. Automix confirmation resets when queue changes or leaving view
@@ -580,7 +901,7 @@ func TestParityCodeRabbitRegressions(t *testing.T) {
 	app.studio.ytShowingRes = true
 	app.studio.loading = true
 	pendingSerial := app.studio.serial
-	m, _ = app.handleStudioKey(tea.KeyMsg{Type: tea.KeyEsc})
+	m, _ = app.handleStudioKey(tea.KeyPressMsg{Code: tea.KeyEsc})
 	app = m.(App)
 	if app.studio.serial == pendingSerial || app.studio.loading {
 		t.Fatal("Esc from YouTube results did not invalidate pending request")
@@ -660,6 +981,7 @@ func BenchmarkMiniVizFrameAllScenes(b *testing.B) {
 
 func BenchmarkBrowserView3ColumnFrame(b *testing.B) {
 	app := NewApp(config.Default(), "", "bench")
+	app.onboard.Active = false // Benchmark playback even on clean machines.
 	app.width, app.height = 160, 48
 	app.theme = theme.MidnightNeon()
 	app.syncVizTheme()
@@ -696,6 +1018,73 @@ func BenchmarkBrowserView3ColumnFrame(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		app.viz.Update(true)
-		_ = app.View()
+		_ = app.View().Content
+	}
+}
+
+func TestTerminalInputAndWelcome(t *testing.T) {
+	app := NewApp(config.Default(), "", "test")
+	app.onboard.Start()
+	for _, size := range [][2]int{{42, 14}, {54, 20}, {55, 21}, {80, 24}, {112, 34}, {160, 48}} {
+		app.width, app.height = size[0], size[1]
+		v := app.View()
+		if !v.AltScreen || v.MouseMode != tea.MouseModeCellMotion {
+			t.Fatal("terminal modes were lost")
+		}
+		if lipgloss.Height(v.Content) != app.height || lipgloss.Width(v.Content) > app.width || !strings.Contains(ansi.Strip(v.Content), "Explore the player") {
+			t.Fatalf("welcome does not fit %v: %q", size, ansi.Strip(v.Content))
+		}
+	}
+	next, _ := app.Update(tea.PasteMsg{Content: "P"})
+	app = next.(App)
+	if !app.onboard.Active {
+		t.Fatal("pasting triggered Plex setup")
+	}
+	app.onboard.StartAtClientID("")
+	next, _ = app.Update(tea.PasteMsg{Content: "ai\x00b\n23"})
+	app = next.(App)
+	if app.onboard.ClientID() != "aib23" {
+		t.Fatal("paste lost characters or retained controls")
+	}
+	app.onboard.Close()
+	app.view = model.ViewHome
+	app.focus = model.FocusContent
+	next, _ = app.Update(tea.KeyReleaseMsg{Code: 'v'})
+	if next.(App).immersive {
+		t.Fatal("key release triggered a shortcut")
+	}
+	if keyName(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}) != " " || keyName(tea.KeyPressMsg{Code: 'v', Mod: tea.ModShift, Text: "V"}) != "V" {
+		t.Fatal("space or shifted hotkey mismatch")
+	}
+}
+
+func TestPlaybackFrameCacheAndResize(t *testing.T) {
+	app := NewApp(config.Default(), "", "test")
+	app.onboard.Close()
+	app.artwork.SetStyle(components.StyleKitty)
+	app.playback.Track = &model.Track{Name: "光の軌道", Duration: 4 * time.Minute}
+	app.config.ShowEQ = true
+	app.focus = model.FocusContent
+	for _, size := range [][2]int{{42, 14}, {80, 24}, {111, 26}, {112, 32}, {152, 42}, {160, 48}, {80, 24}} {
+		app.width, app.height = size[0], size[1]
+		for _, resume := range []bool{true, false} {
+			app.resumePending = resume
+			frame := app.View().Content
+			if lipgloss.Height(frame) != app.height || lipgloss.Width(frame) > app.width {
+				t.Fatalf("frame overflowed %v resume=%v", size, resume)
+			}
+			if app.width >= 80 && !strings.ContainsRune(frame, '\U0010EEEE') {
+				t.Fatal("missing Kitty placement after resize")
+			}
+		}
+	}
+	app.width, app.height = 160, 48
+	before := ansi.Strip(app.View().Content)
+	app.config.Bypass = true
+	app.config.ToggleSource("radio")
+	app.sidebar.SetHiddenSources(app.config.HiddenSourceList())
+	after := ansi.Strip(app.View().Content)
+	if !strings.Contains(before, "◈ Radio") || strings.Contains(after, "◈ Radio") || !strings.Contains(after, "BYPASSED") {
+		t.Fatal("stale navigation or EQ after settings changed")
 	}
 }

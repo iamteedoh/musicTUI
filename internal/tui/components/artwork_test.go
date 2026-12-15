@@ -192,3 +192,92 @@ func TestArtworkFitsPanel(t *testing.T) {
 		}
 	}
 }
+
+func TestKittyVinylYieldsToRealArtwork(t *testing.T) {
+	var a Artwork
+	th := theme.MidnightNeon()
+	a.SetStyle(StyleKitty)
+	first := a.Sleeve(th, 40, 17, false)
+	if !strings.ContainsRune(first, placeholderRune) || !strings.Contains(a.TakeOOB(), "a=t,") {
+		t.Fatal("missing vinyl transmission")
+	}
+	a.Sleeve(th, 40, 17, false)
+	if a.TakeOOB() != "" {
+		t.Fatal("retransmitted an unchanged sleeve")
+	}
+	a.Sleeve(th, 32, 14, false)
+	if tx := a.TakeOOB(); !strings.Contains(tx, "a=p,") || strings.Contains(tx, "a=t,") {
+		t.Fatal("resize should only change the placement")
+	}
+	a.LoadURL("new-cover")
+	a.SetFullImage(fillImage(64, 64, color.RGBA{50, 90, 200, 255}), "new-cover")
+	cover := a.Sleeve(th, 40, 17, false)
+	tx := a.TakeOOB()
+	if first == cover || !strings.Contains(tx, "a=d,") || !strings.Contains(tx, "a=t,") || !strings.Contains(tx, "U=1") {
+		t.Fatal("cover did not replace vinyl")
+	}
+	a.LoadURL("")
+	a.SetStyle(StyleBlocks)
+	if s := a.Sleeve(th, 40, 17, false); strings.ContainsRune(s, placeholderRune) || a.TakeOOB() != "" {
+		t.Fatal("sent Kitty graphics on a block terminal")
+	}
+}
+
+func TestKittyCoverSampling(t *testing.T) {
+	// The rectangle has a nonzero origin and single-pixel stripes. A point
+	// sample would alias to solid black or white instead of mid-gray.
+	src := image.NewRGBA(image.Rect(17, 10, 737, 370))
+	for y := src.Rect.Min.Y; y < src.Rect.Max.Y; y++ {
+		for x := src.Rect.Min.X; x < src.Rect.Max.X; x++ {
+			v := uint8(x % 2 * 255)
+			src.SetRGBA(x, y, color.RGBA{v, v, v, 255})
+		}
+	}
+	got := kittyCover(src, 6, 12)
+	if got.Bounds().Size() != image.Pt(360, 180) {
+		t.Fatalf("lost aspect ratio or pixel budget: %v", got.Bounds())
+	}
+	if v := color.RGBAModel.Convert(got.At(160, 80)).(color.RGBA); v.R < 125 || v.R > 130 || v.A != 255 {
+		t.Fatalf("single-pixel pattern was not filtered: %v", v)
+	}
+	if kittyCover(src, 0, 0) != src || kittyCover(src, 18, 36) != src {
+		t.Fatal("resampled a small image or guessed the terminal cell size")
+	}
+}
+
+func TestPreparedKittyCoverSurvivesResize(t *testing.T) {
+	var a Artwork
+	a.SetStyle(StyleKitty)
+	a.SetCellSize(9, 20)
+	th := theme.MidnightNeon()
+	src := ProbeTestImage()
+	a.LoadURL("first")
+	first := a.Prepare(ArtworkResult{Img: src, URL: "first"})
+	if first.kittyReady == "" || a.TakeOOB() != "" {
+		t.Fatal("loader should encode but never write to the terminal")
+	}
+	a.LoadURL("second")
+	if a.SetResult(first) || a.Prepare(ArtworkResult{Img: src, URL: "first"}).kittyReady != "" {
+		t.Fatal("accepted stale artwork")
+	}
+	second := a.Prepare(ArtworkResult{Img: src, URL: "second"})
+	if !a.SetResult(second) || a.img != src {
+		t.Fatal("lost original artwork")
+	}
+	a.Sleeve(th, 44, 17, false)
+	if tx := a.TakeOOB(); !strings.HasPrefix(tx, second.kittyReady) || !strings.Contains(tx, ",p=1,c=38,r=17") || a.kittyReady != "" {
+		t.Fatal("first placement must consume the prepared PNG exactly once")
+	}
+	for _, size := range [][2]int{{12, 5}, {38, 16}, {44, 17}} {
+		a.Sleeve(th, size[0], size[1], false)
+		tx := a.TakeOOB()
+		if !strings.Contains(tx, ",p=1,") || strings.Contains(tx, "a=t,") || strings.Contains(tx, "a=d,") {
+			t.Fatalf("resizing should replace the same virtual placement: %.120q", tx)
+		}
+	}
+	a.SetStyle(StyleBlocks)
+	a.LoadURL("third")
+	if a.Prepare(ArtworkResult{Img: src, URL: "third"}).kittyReady != "" {
+		t.Fatal("block mode encoded an unused PNG")
+	}
+}

@@ -15,7 +15,8 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/iamteedoh/musicTUI/internal/config"
 	sp "github.com/iamteedoh/musicTUI/internal/spotify"
 	"github.com/iamteedoh/musicTUI/internal/termcap"
@@ -228,13 +229,14 @@ func runArtworkProbe(src string) {
 		os.Exit(1)
 	}
 
+	caps := termcap.Detect()
 	session, err := termcap.OpenProbeSession()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		fmt.Fprintln(os.Stderr, "The probe talks to the terminal directly; run it interactively, outside tmux.")
 		os.Exit(1)
 	}
-	report := components.ProbeKittyArtwork(label, img, session)
+	report := components.ProbeKittyArtwork(label, img, session, caps.CellW, caps.CellH)
 	session.Close()
 
 	printProbeReport(label, report)
@@ -252,6 +254,7 @@ func printProbeReport(label string, r components.KittyProbeReport) {
 		return
 	}
 	fmt.Printf("  image id      %d\n", r.ID)
+	fmt.Printf("  transmitted   %dx%d px\n", r.PixelW, r.PixelH)
 	fmt.Printf("  png payload   %d bytes → %d base64 chars in %d chunks\n", r.PNGBytes, r.B64Chars, r.Chunks)
 	fmt.Printf("  placement     %dx%d cells (virtual)\n", r.Cols, r.Rows)
 	fmt.Printf("  color profile %s\n", components.ColorProfileName())
@@ -409,7 +412,23 @@ func runTerminal(cfg config.Config, bridgePath string) {
 	out := tui.NewTermWriter(os.Stdout)
 	app.SetOutput(out)
 
-	p := tea.NewProgram(app, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithOutput(out))
+	options := []tea.ProgramOption{
+		tea.WithOutput(out),
+		// Reporting repeat events also enables releases. No control acts
+		// on key-up, so skip the extra Update and redraw entirely.
+		tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
+			if _, release := msg.(tea.KeyReleaseMsg); release {
+				return nil
+			}
+			return msg
+		}),
+	}
+	if app.UsesKitty() {
+		// Lip Gloss already adapts UI colors to the terminal. Do not let
+		// the renderer quantize (or strip under NO_COLOR) image IDs.
+		options = append(options, tea.WithColorProfile(colorprofile.TrueColor))
+	}
+	p := tea.NewProgram(app, options...)
 	final, err := p.Run()
 	if player, ok := final.(tui.App); ok {
 		player.Close()

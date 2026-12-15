@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/lipgloss"
 	spotifylib "github.com/zmb3/spotify/v2"
 	"golang.org/x/oauth2"
@@ -117,6 +117,7 @@ type App struct {
 
 	// MPRIS media keys
 	mprisServer *mpris.Server
+	lastMedia   mediaPress
 
 	// Versioning / self-update
 	version         string
@@ -160,7 +161,14 @@ type App struct {
 }
 
 func NewApp(cfg config.Config, bridgePath string, version string) App {
-	return newPlayer(cfg, bridgePath, version, termcap.Detect())
+	app := newPlayer(cfg, bridgePath, version, termcap.Detect())
+	app.startSession("musicTUI")
+	// The embedded stage has its own opening scene. An explicit choice
+	// still wins, and the first fullscreen visit keeps Mariposa.
+	if cfg.VisualizerScene == "" {
+		app.viz.SetStyleByName("Eclipse")
+	}
+	return app
 }
 
 func newPlayer(cfg config.Config, bridgePath, version string, caps termcap.Caps) App {
@@ -255,9 +263,16 @@ func newPlayer(cfg config.Config, bridgePath, version string, caps termcap.Caps)
 	if app.importClient == nil {
 		app.importv.MarkNotConfigured()
 	}
-	app.mprisServer = mpris.New(sessionProfile()) // nil if D-Bus unavailable
-	app.restoreBrowser()
 	return app
+}
+
+func (a *App) startSession(identity string) {
+	// A running peer checkpoints its queue before we read the bookmark.
+	a.mprisServer = mpris.New(sessionProfile(), identity)
+	a.restoreBrowser()
+	if a.mprisServer != nil {
+		a.mprisServer.Update(a.mediaState())
+	}
 }
 
 func (a App) Init() tea.Cmd {
@@ -287,10 +302,12 @@ func (a App) initialize(terminal bool) tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-type mprisCommandMsg struct{ Cmd mpris.MediaCommand }
 type sessionRequest struct{ reply chan bool }
 
 func listenMprisCmd(srv *mpris.Server) tea.Cmd {
+	if srv == nil {
+		return nil
+	}
 	return func() tea.Msg {
 		select {
 		case reply := <-srv.Requests():
@@ -299,7 +316,7 @@ func listenMprisCmd(srv *mpris.Server) tea.Cmd {
 			if !ok {
 				return nil
 			}
-			return mprisCommandMsg{Cmd: cmd}
+			return mprisCommandMsg{Command: cmd}
 		}
 	}
 }
@@ -307,7 +324,15 @@ func listenMprisCmd(srv *mpris.Server) tea.Cmd {
 // SetOutput gives the app the same writer Bubble Tea renders through, so
 // graphics payloads can be sequenced against frames rather than racing them.
 // Call before handing the model to tea.NewProgram.
-func (a *App) SetOutput(w *TermWriter) { a.out = w }
+func (a *App) SetOutput(w *TermWriter) {
+	a.out = w
+	if w != nil {
+		// View always enters the alternate screen on the first frame.
+		w.awaitAltScreen = true
+	}
+}
+
+func (a App) UsesKitty() bool { return a.artwork.UsesKitty() }
 
 // writeRawCmd writes escape sequences directly to the terminal, bypassing
 // Bubble Tea's renderer. Fallback for when no TermWriter is set (tests);
@@ -473,9 +498,24 @@ func (a *App) createEngine(token string) {
 }
 
 func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	m, cmd := a.update(msg)
+	// Desktop playback can have a separate foreground stream. Its loop
+	// publishes the combined state after handling the whole message.
+	if _, tick := msg.(TickMsg); !tick && !a.desktop && a.mprisServer != nil {
+		next := m.(App)
+		a.mprisServer.Update(next.mediaState())
+	}
+	return m, cmd
+}
+
+func (a App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
-	case tea.MouseMsg:
-		return a.handleMouse(msg)
+	case tea.MouseClickMsg:
+		return a.handleMouse(msg.Mouse())
+	case tea.MouseWheelMsg:
+		return a.handleMouse(msg.Mouse())
+	case tea.PasteMsg:
+		return a.handleKey(tea.KeyPressMsg{Code: pasteCode, Text: msg.Content})
 	case outputVolumeMsg:
 		if a.studio != nil && msg.ctx.Err() == nil {
 			a.studio.outputVol = msg.percent
@@ -585,7 +625,13 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, cmd
 	case plexResult:
 		return a.plexLoaded(msg)
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
+		if button := terminalMediaKey(msg); button != "" {
+			if msg.IsRepeat && button != mpris.CmdVolumeUp && button != mpris.CmdVolumeDown && button != mpris.CmdForward && button != mpris.CmdRewind {
+				return a, nil
+			}
+			return a.handleMedia(directButton(button))
+		}
 		// Remember the last library even if the listener quits from help,
 		// settings or the full-screen lyrics.
 		switch a.view {
@@ -594,68 +640,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return a.handleKey(msg)
 	case mprisCommandMsg:
-		if a.isStreaming() && !a.desktop {
-			var cmd tea.Cmd
-			switch msg.Cmd {
-			case mpris.CmdPlayPause:
-				cmd = a.streamTogglePlay()
-			case mpris.CmdNext:
-				cmd = a.streamSkip(1)
-			case mpris.CmdPrevious:
-				cmd = a.streamSkip(-1)
-			case mpris.CmdStop:
-				a.studio.stopBroadcast(&a)
-			}
-			if a.mprisServer != nil {
-				return a, tea.Batch(cmd, listenMprisCmd(a.mprisServer))
-			}
-			return a, cmd
-		}
-		var cmds []tea.Cmd
-		switch msg.Cmd {
-		case mpris.CmdPlayPause:
-			if a.playback.Track == nil && a.queue.Len() > 0 {
-				a.queue.Index = 0
-				track := a.queue.Tracks[0]
-				cmds = append(cmds, func() tea.Msg { return PlayTrackMsg{Track: track} })
-			} else if a.resumePending {
-				cmds = append(cmds, func() tea.Msg { return PlayTrackMsg{Track: *a.playback.Track} })
-			} else if a.soloistActive && a.soloist != nil {
-				if a.playback.IsPlaying {
-					_ = a.soloist.Pause()
-				} else {
-					_ = a.soloist.Resume()
-				}
-			} else if a.engine != nil {
-				if a.playback.IsPlaying {
-					_ = a.engine.Pause()
-				} else {
-					_ = a.engine.Resume()
-				}
-			}
-		case mpris.CmdNext:
-			if next := a.stepQueue(a.queue.Skip); next != nil {
-				cmds = append(cmds, func() tea.Msg { return PlayTrackMsg{Track: *next} })
-			}
-		case mpris.CmdPrevious:
-			if prev := a.stepQueue(a.queue.Previous); prev != nil {
-				cmds = append(cmds, func() tea.Msg { return PlayTrackMsg{Track: *prev} })
-			}
-		case mpris.CmdStop:
-			if a.soloistActive && a.soloist != nil {
-				_ = a.soloist.Stop()
-			} else if a.engine != nil {
-				_ = a.engine.Stop()
-			}
-		}
-		// Re-listen for next MPRIS command
-		if a.mprisServer != nil {
-			cmds = append(cmds, listenMprisCmd(a.mprisServer))
-		}
-		if len(cmds) > 0 {
-			return a, tea.Batch(cmds...)
-		}
-		return a, nil
+		return a.handleMedia(msg)
 	case tea.WindowSizeMsg:
 		a.width = msg.Width
 		a.height = msg.Height
@@ -710,19 +695,11 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := a.previewCover(); cmd != nil {
 			return a, tea.Batch(a.tickCmd(), cmd)
 		}
-		// Hand queued graphics escapes (kitty transmit/placement, or a sixel
-		// image) to the terminal writer, which paints them directly after the
-		// next frame. Writing them from a command goroutine instead would race
-		// Bubble Tea's renderer: the payload could tear, or land before the
-		// frame that blanks its cells and be erased by it.
-		if oob := a.artwork.TakeOOB(); oob != "" {
-			if a.out != nil {
-				a.out.Queue(oob)
-			} else {
+		if a.out == nil {
+			if oob := a.artwork.TakeOOB(); oob != "" {
 				return a, tea.Batch(a.tickCmd(), writeRawCmd(oob))
 			}
-		}
-		if a.out != nil {
+		} else {
 			// A frame identical to the last one is never written, so on a
 			// static screen a queued image would wait forever. After 100ms of
 			// no drawing, the blanks are certainly already on screen.
@@ -1147,8 +1124,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ArtworkLoadedMsg:
 		if msg.Result.Err != "" {
 			a.artwork.SetError(msg.Result.URL, msg.Result.Err)
-		} else if msg.Result.Img != nil {
-			a.artwork.SetFullImage(msg.Result.Img, msg.Result.URL)
+		} else if msg.Result.Img != nil && a.artwork.SetResult(msg.Result) {
 			a.viz.SetCover(a.artwork)
 		}
 		return a, nil
@@ -1345,7 +1321,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				a.nextFade = 0
 			} else {
 				if fetchArt {
-					artCmd = FetchArtworkCmd(artURL)
+					artCmd = FetchArtworkCmd(a.artwork, artURL)
 				}
 				if canSoloist {
 					soloistCmd, err = a.playSpotifySoloist(msg.Track, start)
@@ -1476,9 +1452,9 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return a, nil
 }
 
-func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (a App) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// Onboarding wizard takes over input while active
-	key := msg.String()
+	key := keyName(msg)
 	if a.onboard.Active && a.onboard.Step == 0 && (key == "p" || key == "P" || key == "ctrl+p") {
 		a.openPlex()
 		return a, nil
@@ -1501,8 +1477,14 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if a.modal.Active {
 		return a.handleModalKey(msg)
 	}
+	if a.eqFocused && (a.focus != model.FocusContent || !a.eqVisible()) {
+		a.eqFocused = false
+	}
 	if a.eqFocused {
-		return a.handleEQKey(msg)
+		switch key {
+		case "left", "right", "h", "l", "up", "down", "k", "j", "shift+up", "shift+down", "K", "J", "0", "backspace", "esc", "E":
+			return a.handleEQKey(msg)
+		}
 	}
 	if !a.immersive && isStudioView(a.view) && a.focus == model.FocusContent && a.studio != nil && (a.studio.typing || a.studio.ytGuide.active) {
 		return a.handleStudioKey(msg)
@@ -1517,6 +1499,14 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if a.edit.clear {
 		return a.handleRightKey(msg)
+	}
+	// Presets, bypass and reset belong to a visible EQ even after a
+	// restart or Esc. Only the band-editing keys require fader focus.
+	switch key {
+	case "p", "P", "b", "R":
+		if a.eqVisible() {
+			return a.handleEQKey(msg)
+		}
 	}
 	if a.view == model.ViewHelp && !a.immersive && key != "q" {
 		return a.handleContentKey(msg)
@@ -1610,8 +1600,12 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					return a, tea.ClearScreen
 				}
 				return a, nil
-			case "b":
-				a.viz.Mariposa()
+			case "b", "z":
+				if key == "z" {
+					a.viz.SetStyleByName("Eclipse")
+				} else {
+					a.viz.Mariposa()
+				}
 				a.config.VisualizerScene = a.viz.Style()
 				_ = config.Save(a.config)
 				return a, nil
@@ -1660,7 +1654,7 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Global keys
-	switch msg.String() {
+	switch keyName(msg) {
 	case "ctrl+c":
 		return a, tea.Quit
 	case "ctrl+u":
@@ -1700,6 +1694,7 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return a, tea.Quit
 		}
 	case "tab":
+		a.eqFocused = false
 		// In search with results: Tab toggles input/results focus
 		if a.view == model.ViewSearch && a.search.Results != nil && a.focus == model.FocusContent {
 			a.search.ResultsFocused = !a.search.ResultsFocused
@@ -1716,6 +1711,7 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return a, nil
 	case "shift+tab", "backtab":
+		a.eqFocused = false
 		// Reverse cycle: Sidebar ← Content ← Right
 		switch a.focus {
 		case model.FocusSidebar:
@@ -1742,13 +1738,7 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "E":
 		if !a.isSearchInputFocused() && !a.immersive {
-			if a.view == model.ViewHome && a.height >= 18 {
-				a.config.ShowEQ = !a.config.ShowEQ
-				a.eqFocused = a.config.ShowEQ
-				_ = config.Save(a.config)
-				return a, nil
-			}
-			return a.activateView(model.ViewEqualizer)
+			return a.toggleEQ()
 		}
 	case "T":
 		if !a.isSearchInputFocused() && !a.immersive {
@@ -1816,7 +1806,7 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return a, nil
 			}
 		}
-		switch msg.String() {
+		switch keyName(msg) {
 		case "left":
 			switch a.focus {
 			case model.FocusContent:
@@ -1847,50 +1837,11 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// silently cycled repeat mode instead of reconnecting.
 	if !a.isSearchInputFocused() && (a.immersive || a.view != model.ViewImport || a.focus == model.FocusRight || key != "r") {
 		studioOwnsP := isStudioView(a.view) && a.focus == model.FocusContent && !a.immersive && key == "p"
-		eqOwnsPR := a.view == model.ViewEqualizer && a.focus == model.FocusContent && (key == "p" || key == "r")
-		if !studioOwnsP && !eqOwnsPR {
-			switch msg.String() {
+		eqOwnsR := a.view == model.ViewEqualizer && a.focus == model.FocusContent && key == "r"
+		if !studioOwnsP && !eqOwnsR {
+			switch keyName(msg) {
 			case " ":
-				if a.isStreaming() && !a.desktop {
-					return a, a.streamTogglePlay()
-				}
-				if a.resumePending {
-					return a.resumePlayback()
-				}
-				if a.playback.Track == nil {
-					if a.queue.Len() > 0 {
-						return a.playAt(0)
-					}
-					if ts, i := a.selection(); i >= 0 && i < len(ts) {
-						return a.trackAction("enter", ts, i)
-					}
-					a.notice("Select a song to play")
-					return a, nil
-				}
-				if a.soloistActive && a.soloist != nil {
-					if a.playback.IsPlaying {
-						_ = a.soloist.Pause()
-					} else if a.playback.Track.Duration > 0 && a.playback.Position >= a.playback.Track.Duration {
-						if a.queue.Index+1 < a.queue.Len() {
-							return a.playAt(a.queue.Index + 1)
-						}
-						return a.playAt(a.queue.Index)
-					} else {
-						_ = a.soloist.Resume()
-					}
-				} else if a.engine != nil {
-					if a.playback.IsPlaying {
-						_ = a.engine.Pause()
-					} else if a.playback.Track.Duration > 0 && a.playback.Position >= a.playback.Track.Duration {
-						if a.queue.Index+1 < a.queue.Len() {
-							return a.playAt(a.queue.Index + 1)
-						}
-						return a.playAt(a.queue.Index)
-					} else {
-						_ = a.engine.Resume()
-					}
-				}
-				return a, nil
+				return a.transportButton(mpris.CmdPlayPause)
 			case "+", "=", "-":
 				step := 5
 				if key == "-" {
@@ -1919,22 +1870,9 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					return a, nil
 				}
 			case "n":
-				if a.isStreaming() && !a.desktop {
-					return a, a.streamSkip(1)
-				}
-				if a.stepQueue(a.queue.Skip) != nil {
-					return a.playAt(a.queue.Index)
-				}
-				a.notice("End of queue")
-				return a, nil
+				return a.transportButton(mpris.CmdNext)
 			case "p":
-				if a.isStreaming() && !a.desktop {
-					return a, a.streamSkip(-1)
-				}
-				if a.stepQueue(a.queue.Previous) != nil {
-					return a.playAt(a.queue.Index)
-				}
-				return a, nil
+				return a.transportButton(mpris.CmdPrevious)
 			case "s":
 				if a.isStreaming() && !a.desktop && a.studio.live.list.music() {
 					a.streamShuffle()
@@ -1952,7 +1890,7 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return a, nil
 			case "b", "B":
 				// Cycle visualizer scenes right from Now Playing (matching musicGUI's b/B).
-				if !a.immersive && a.view == model.ViewHome && a.focus == model.FocusContent && !a.eqFocused {
+				if !a.immersive && a.view == model.ViewHome && a.focus == model.FocusContent {
 					if key == "b" {
 						a.viz.NextStyle()
 					} else {
@@ -2005,8 +1943,8 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 }
 
-func (a App) handleOnboardKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	s := msg.String()
+func (a App) handleOnboardKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	s := keyName(msg)
 
 	switch s {
 	case "ctrl+c":
@@ -2110,8 +2048,8 @@ func (a App) handleOnboardKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return a, nil
 }
 
-func (a App) handleImportSetupKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	s := msg.String()
+func (a App) handleImportSetupKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	s := keyName(msg)
 
 	switch s {
 	case "ctrl+c":
@@ -2256,16 +2194,16 @@ func (a App) handleImportSetupKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return a, nil
 }
 
-func (a App) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if msg.String() == "enter" && a.modal.Action == components.ActionSavePlex {
+func (a App) handleModalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if keyName(msg) == "enter" && a.modal.Action == components.ActionSavePlex {
 		return a.submitPlexSave()
 	}
-	if a.modal.Action == components.ActionReplaceQueue && (msg.String() == "n" || msg.String() == "N" || msg.String() == "esc") {
+	if a.modal.Action == components.ActionReplaceQueue && (keyName(msg) == "n" || keyName(msg) == "N" || keyName(msg) == "esc") {
 		a.edit.replace = nil
 	}
 	switch a.modal.Kind {
 	case components.ModalConfirm:
-		switch msg.String() {
+		switch keyName(msg) {
 		case "y", "Y":
 			switch a.modal.Action {
 			case components.ActionReplaceQueue:
@@ -2313,7 +2251,7 @@ func (a App) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case components.ModalInput:
-		s := msg.String()
+		s := keyName(msg)
 		switch s {
 		case "enter":
 			name := strings.TrimSpace(a.modal.Input1)
@@ -2346,7 +2284,7 @@ func (a App) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case components.ModalPicker:
-		switch msg.String() {
+		switch keyName(msg) {
 		case "j", "down":
 			a.modal.Down()
 		case "k", "up":
@@ -2422,8 +2360,8 @@ func (a App) lyricsVisible() bool {
 	return a.showLyrics && a.playback.Track != nil
 }
 
-func (a App) handleNavKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
+func (a App) handleNavKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch keyName(msg) {
 	case "j", "down":
 		a.sidebar.Down()
 		v := a.sidebar.CurrentView()
@@ -2451,8 +2389,8 @@ func (a App) handleNavKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return a, nil
 }
 
-func (a App) managePlaylist(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
+func (a App) managePlaylist(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch keyName(msg) {
 	case "d", "x":
 		if a.playlist.Selected < len(a.playlist.Items) {
 			pl := a.playlist.Items[a.playlist.Selected]
@@ -2505,7 +2443,7 @@ func (a App) onViewEnter() tea.Cmd {
 	return nil
 }
 
-func (a App) handleContentKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (a App) handleContentKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if isStudioView(a.view) {
 		return a.handleStudioKey(msg)
 	}
@@ -2526,7 +2464,7 @@ func (a App) handleContentKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a.handlePlaylistKey(msg)
 	case model.ViewLyrics:
 		pos, _ := a.activeLyricTimes()
-		switch msg.String() {
+		switch keyName(msg) {
 		case "j", "down":
 			a.activeLyricsPtr().MoveCursor(1, pos)
 		case "k", "up":
@@ -2539,7 +2477,7 @@ func (a App) handleContentKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.focus = model.FocusSidebar
 		}
 	case model.ViewImport:
-		switch msg.String() {
+		switch keyName(msg) {
 		case "enter":
 			// Enter on the sidebar moves focus to content; Enter on
 			// content runs the import state machine.
@@ -2600,7 +2538,7 @@ func (a App) handleContentKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return a, nil
 		}
 	case model.ViewHelp:
-		switch msg.String() {
+		switch keyName(msg) {
 		case "j", "down":
 			a.help.ScrollDown()
 		case "k", "up":
@@ -2624,7 +2562,7 @@ func (a App) handleContentKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case model.ViewSettings:
-		switch msg.String() {
+		switch keyName(msg) {
 		case "j", "down":
 			a.settings.Down()
 		case "k", "up":
@@ -2665,7 +2603,7 @@ func (a App) handleContentKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.focus = model.FocusSidebar
 		}
 	default:
-		switch msg.String() {
+		switch keyName(msg) {
 		case "esc", "h":
 			a.focus = model.FocusSidebar
 		}
@@ -2804,8 +2742,8 @@ func (a *App) setTheme(key string) {
 	a.syncVizTheme()
 }
 
-func (a App) handleLibraryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
+func (a App) handleLibraryKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch keyName(msg) {
 	case "j", "down":
 		a.library.Down()
 		if a.library.NeedsMore() && a.client != nil {
@@ -2820,9 +2758,9 @@ func (a App) handleLibraryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return a, nil
 }
 
-func (a App) handleSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (a App) handleSearchKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if a.search.ResultsFocused {
-		key := msg.String()
+		key := keyName(msg)
 		switch key {
 		case "j", "down":
 			a.search.Down()
@@ -2871,7 +2809,7 @@ func (a App) handleSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Input mode
-	switch msg.String() {
+	switch keyName(msg) {
 	case "ctrl+u":
 		a.search.Clear()
 	case "backspace":
@@ -2892,7 +2830,7 @@ func (a App) handleSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	default:
 		// Any printable character (including space)
-		s := msg.String()
+		s := keyName(msg)
 		if len(s) == 1 && s[0] >= 32 && s[0] < 127 {
 			a.search.InputChar(rune(s[0]))
 		} else {
@@ -2904,28 +2842,28 @@ func (a App) handleSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return a, nil
 }
 
-func (a App) handlePlaylistKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if msg.String() == "t" {
+func (a App) handlePlaylistKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if keyName(msg) == "t" {
 		a.pls.selected = !a.pls.selected
 		a.status = ""
 		return a, a.onViewEnter()
 	}
 	if a.pls.selected {
-		return a.plexPlaylistKey(msg.String())
+		return a.plexPlaylistKey(keyName(msg))
 	}
 	if a.client == nil {
-		if msg.String() == "esc" || msg.String() == "h" {
+		if keyName(msg) == "esc" || keyName(msg) == "h" {
 			a.focus = model.FocusSidebar
 		}
 		return a, nil
 	}
 	if a.playlist.Mode == components.PlaylistModeList {
-		switch msg.String() {
+		switch keyName(msg) {
 		case "c", "e", "d", "x":
 			return a.managePlaylist(msg)
 		}
 	}
-	switch msg.String() {
+	switch keyName(msg) {
 	case "j", "down":
 		a.playlist.Down()
 	case "k", "up":
@@ -3044,8 +2982,9 @@ type viewCache struct {
 	// return empty lyrics on a second request for the same track.
 	recent      [8]components.Lyrics
 	lyricSource *plex.Client
-	title       panelMemo
-	art         panelMemo
+
+	welcome, home, nav, rail        panelMemo
+	progress, equalizer, title, art panelMemo
 
 	// artRows is the last frame's content of the screen rows the sixel cover
 	// occupies. Bubble Tea rewrites a whole line when any column on it changes,
@@ -3091,7 +3030,15 @@ func (a *App) prepareLyrics(t model.Track) tea.Cmd {
 	return a.fetchLyricsCmd(t)
 }
 
-func (a App) View() string {
+func (a App) View() tea.View {
+	v := tea.NewView(a.frame())
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
+	v.KeyboardEnhancements.ReportEventTypes = true
+	return v
+}
+
+func (a App) frame() string {
 	if a.width == 0 || a.height == 0 {
 		return ""
 	}
@@ -3100,6 +3047,12 @@ func (a App) View() string {
 		return lipgloss.NewStyle().MaxWidth(a.width).MaxHeight(a.height).Render("musicTUI · Resize to 42 × 14")
 	}
 	if a.onboard.Active {
+		if a.onboard.Step == 0 {
+			key := fmt.Sprintf("%s/%d/%d", a.theme.Name, a.width, a.height)
+			return a.cache.welcome.get(key, func() string {
+				return a.onboard.View(a.theme, a.width, a.height)
+			})
+		}
 		return a.onboard.View(a.theme, a.width, a.height)
 	}
 	if a.importsetup.Active {
@@ -3115,11 +3068,10 @@ func (a App) View() string {
 // repaintSixelIfClobbered re-queues the cover whenever Bubble Tea is about to
 // rewrite a line the image sits on.
 //
-// The renderer diffs by whole line, and the layout merges both columns
-// into one. So a changing track position in the center column rewrites the full
-// line (artwork cells included) and erases the pixels on it. The rows below,
-// whose neighbours happened to be static, survive: the cover appears sliced in
-// half (MUS-29).
+// A cursor-positioned image lives outside Bubble Tea's cell buffer. A
+// diff can erase the pixels on a changed row even if the image's blank
+// placeholder cells compare equal. Conservatively protect the whole row
+// so that a partial rewrite cannot slice the cover in half (MUS-29).
 //
 // Queuing here rather than from Update is deliberate: View runs immediately
 // before the renderer writes this frame, so TermWriter paints the image onto
@@ -3128,7 +3080,7 @@ func (a App) repaintSixelIfClobbered(frame string) {
 	if a.out == nil {
 		return
 	}
-	if a.modal.Active {
+	if a.modal.Active || a.themePicker.Active {
 		// A modal covers the artwork; painting over it would be wrong. Forget
 		// the rows so that dismissing it (which restores their previous
 		// content byte for byte) still counts as a change and repaints.
