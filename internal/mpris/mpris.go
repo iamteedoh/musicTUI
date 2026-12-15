@@ -4,25 +4,20 @@ package mpris
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
+	"math"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/godbus/dbus/v5/introspect"
-)
-
-// MediaCommand represents a media key action.
-type MediaCommand int
-
-const (
-	CmdPlayPause MediaCommand = iota
-	CmdNext
-	CmdPrevious
-	CmdStop
+	"github.com/godbus/dbus/v5/prop"
 )
 
 const (
-	busName      = "org.mpris.MediaPlayer2.musicTUI"
+	busPrefix    = "org.mpris.MediaPlayer2."
 	objectPath   = "/org/mpris/MediaPlayer2"
 	playerIface  = "org.mpris.MediaPlayer2.Player"
 	rootIface    = "org.mpris.MediaPlayer2"
@@ -30,19 +25,21 @@ const (
 	sessionIface = "io.github.iamteedoh.musicTUI.Session"
 )
 
-// Server registers musicTUI as an MPRIS media player on the session D-Bus.
+// Server registers one player as an MPRIS media player on the session D-Bus.
 // Media key presses from the desktop environment are sent to the Commands channel.
 type Server struct {
 	conn     *dbus.Conn
-	commands chan MediaCommand
+	commands chan Command
 	requests chan chan bool
 	profile  string
+	identity string
+	state    State
 	mu       sync.Mutex
 	closed   bool
 }
 
 // New creates and starts an MPRIS server. Returns nil if D-Bus is unavailable.
-func New(profile string) *Server {
+func New(profile, identity string) *Server {
 	conn, err := dbus.ConnectSessionBus()
 	if err != nil {
 		return nil
@@ -50,21 +47,43 @@ func New(profile string) *Server {
 
 	s := &Server{
 		conn:     conn,
-		commands: make(chan MediaCommand, 16),
+		commands: make(chan Command, 16),
 		profile:  profile,
+		identity: identity,
+		state:    State{Status: "Stopped"},
 		requests: make(chan chan bool),
 	}
 
-	// Export the MPRIS interfaces
-	conn.Export(s, objectPath, rootIface)
-	conn.Export(s, objectPath, playerIface)
-	conn.Export(s, objectPath, propsIface)
+	// Export each method only on its own interface. In particular, the
+	// MPRIS Seek command takes a time offset, unlike Go's io.Seeker.
+	button := func(cmd MediaCommand) func() *dbus.Error {
+		return func() *dbus.Error {
+			s.send(Command{Cmd: cmd})
+			return nil
+		}
+	}
+	noop := func() *dbus.Error { return nil }
+	for iface, methods := range map[string]map[string]any{
+		rootIface:  {"Raise": noop, "Quit": noop},
+		propsIface: {"Get": s.Get, "GetAll": s.GetAll, "Set": s.Set},
+		playerIface: {
+			"PlayPause": button(CmdPlayPause), "Play": button(CmdPlay), "Pause": button(CmdPause),
+			"Next": button(CmdNext), "Previous": button(CmdPrevious), "Stop": button(CmdStop),
+			"Seek": s.seekRelative, "SetPosition": s.SetPosition,
+		},
+	} {
+		if err := conn.ExportMethodTable(methods, objectPath, iface); err != nil {
+			conn.Close()
+			return nil
+		}
+	}
 
 	// Export introspection so D-Bus tools can discover us
-	conn.Export(introspect.NewIntrospectable(&introspect.Node{
+	info := introspect.NewIntrospectable(&introspect.Node{
 		Name: objectPath,
 		Interfaces: []introspect.Interface{
 			introspect.IntrospectData,
+			prop.IntrospectData,
 			{
 				Name: rootIface,
 				Methods: []introspect.Method{
@@ -76,6 +95,9 @@ func New(profile string) *Server {
 					{Name: "CanRaise", Type: "b", Access: "read"},
 					{Name: "HasTrackList", Type: "b", Access: "read"},
 					{Name: "Identity", Type: "s", Access: "read"},
+					{Name: "DesktopEntry", Type: "s", Access: "read"},
+					{Name: "SupportedUriSchemes", Type: "as", Access: "read"},
+					{Name: "SupportedMimeTypes", Type: "as", Access: "read"},
 				},
 			},
 			{
@@ -87,6 +109,14 @@ func New(profile string) *Server {
 					{Name: "Stop"},
 					{Name: "Play"},
 					{Name: "Pause"},
+					{Name: "Seek", Args: []introspect.Arg{{Name: "Offset", Type: "x", Direction: "in"}}},
+					{Name: "SetPosition", Args: []introspect.Arg{
+						{Name: "TrackId", Type: "o", Direction: "in"},
+						{Name: "Position", Type: "x", Direction: "in"},
+					}},
+				},
+				Signals: []introspect.Signal{
+					{Name: "Seeked", Args: []introspect.Arg{{Name: "Position", Type: "x"}}},
 				},
 				Properties: []introspect.Property{
 					{Name: "CanGoNext", Type: "b", Access: "read"},
@@ -95,26 +125,54 @@ func New(profile string) *Server {
 					{Name: "CanPause", Type: "b", Access: "read"},
 					{Name: "CanControl", Type: "b", Access: "read"},
 					{Name: "PlaybackStatus", Type: "s", Access: "read"},
+					{Name: "Position", Type: "x", Access: "read"},
+					{Name: "Volume", Type: "d", Access: "readwrite"},
+					{Name: "Metadata", Type: "a{sv}", Access: "read"},
+					{Name: "CanSeek", Type: "b", Access: "read"},
 				},
 			},
 		},
-	}), objectPath, "org.freedesktop.DBus.Introspectable")
-
-	// Request the bus name
-	reply, err := conn.RequestName(busName, dbus.NameFlagDoNotQueue)
-	if err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
-		// Ask the active player to flush its own private bookmark before
-		// this player reads it. Older versions simply lack this method.
-		if err == nil && reply == dbus.RequestNameReplyExists && profile != "" {
-			ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
-			defer cancel()
-			conn.Object(busName, objectPath).CallWithContext(ctx, sessionIface+".Checkpoint", dbus.FlagNoAutoStart, profile)
-		}
+	})
+	if err := conn.Export(info, objectPath, "org.freedesktop.DBus.Introspectable"); err != nil {
 		conn.Close()
 		return nil
 	}
 
+	// The two launchers need independent controls, even when sharing a
+	// profile. Ask the other launcher for its bookmark before restore.
+	name := busPrefix + identity
+	peer := busPrefix + "musicTUI"
+	if identity == "musicTUI" {
+		peer = busPrefix + "musicGUI"
+	}
+	reply, err := conn.RequestName(name, dbus.NameFlagDoNotQueue)
+	if err == nil && reply == dbus.RequestNameReplyExists {
+		// An earlier instance (possibly an installed build) owns the
+		// primary name. Do not take its keys or leave this one unreachable.
+		if s.checkpoint(name) {
+			peer = ""
+		}
+		reply, err = conn.RequestName(fmt.Sprintf("%s.instance%d", name, os.Getpid()), dbus.NameFlagDoNotQueue)
+	}
+	if err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
+		conn.Close()
+		return nil
+	}
+	if peer != "" {
+		s.checkpoint(peer)
+	}
 	return s
+}
+
+func (s *Server) checkpoint(name string) bool {
+	if s.profile == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+	defer cancel()
+	var saved bool
+	call := s.conn.Object(name, objectPath).CallWithContext(ctx, sessionIface+".Checkpoint", dbus.FlagNoAutoStart, s.profile)
+	return call.Store(&saved) == nil && saved
 }
 
 // A separate interface keeps this request out of the standard MPRIS API.
@@ -148,7 +206,7 @@ func (s *Server) ShareSession() {
 func (s *Server) Requests() <-chan chan bool { return s.requests }
 
 // Commands returns the channel that receives media key commands.
-func (s *Server) Commands() <-chan MediaCommand {
+func (s *Server) Commands() <-chan Command {
 	return s.commands
 }
 
@@ -163,7 +221,7 @@ func (s *Server) Close() {
 	}
 }
 
-func (s *Server) send(cmd MediaCommand) {
+func (s *Server) send(cmd Command) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.closed {
@@ -174,93 +232,157 @@ func (s *Server) send(cmd MediaCommand) {
 	}
 }
 
-// org.mpris.MediaPlayer2 methods
-func (s *Server) Raise() *dbus.Error { return nil }
-func (s *Server) Quit() *dbus.Error  { return nil }
-
-// org.mpris.MediaPlayer2.Player methods
-func (s *Server) PlayPause() *dbus.Error {
-	s.send(CmdPlayPause)
+func (s *Server) seekRelative(offset int64) *dbus.Error {
+	if offset != 0 {
+		s.send(Command{Cmd: CmdSeek, Value: offset})
+	}
 	return nil
 }
 
-func (s *Server) Play() *dbus.Error {
-	s.send(CmdPlayPause)
+func (s *Server) SetPosition(track dbus.ObjectPath, position int64) *dbus.Error {
+	s.mu.Lock()
+	current := s.state.Track
+	s.mu.Unlock()
+	if position >= 0 && position < current.LengthUS && track == trackPath(current.ID) {
+		s.send(Command{Cmd: CmdSetPosition, Value: position, TrackID: current.ID})
+	}
 	return nil
 }
 
-func (s *Server) Pause() *dbus.Error {
-	s.send(CmdPlayPause)
-	return nil
+// Seeked is a discrete event. Normal position samples never emit signals.
+func (s *Server) Seeked(us int64) {
+	s.mu.Lock()
+	s.state.PositionUS = us
+	s.mu.Unlock()
+	_ = s.conn.Emit(objectPath, playerIface+".Seeked", us)
 }
 
-func (s *Server) Next() *dbus.Error {
-	s.send(CmdNext)
-	return nil
+func trackPath(id string) dbus.ObjectPath {
+	// Source IDs may contain URL components. Only expose an opaque path.
+	return dbus.ObjectPath(fmt.Sprintf("%s/track/t%x", objectPath, sha256.Sum256([]byte(id))))
 }
 
-func (s *Server) Previous() *dbus.Error {
-	s.send(CmdPrevious)
-	return nil
+func metadata(track Track) map[string]dbus.Variant {
+	props := make(map[string]dbus.Variant)
+	if track == (Track{}) {
+		return props
+	}
+	props["mpris:trackid"] = dbus.MakeVariant(trackPath(track.ID))
+	props["xesam:title"] = dbus.MakeVariant(track.Title)
+	if track.Artist != "" {
+		props["xesam:artist"] = dbus.MakeVariant([]string{track.Artist})
+	}
+	if track.Album != "" {
+		props["xesam:album"] = dbus.MakeVariant(track.Album)
+	}
+	if track.LengthUS > 0 {
+		props["mpris:length"] = dbus.MakeVariant(track.LengthUS)
+	}
+	return props
 }
 
-func (s *Server) Stop() *dbus.Error {
-	s.send(CmdStop)
-	return nil
+// Update publishes transitions only. Playback ticks and visualizer frames
+// must never cause bus traffic or repeated metadata encoding.
+func (s *Server) Update(next State) {
+	s.mu.Lock()
+	old := s.state
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.state = next
+	s.mu.Unlock()
+	// Position is available on demand. MPRIS excludes it from
+	// PropertiesChanged, including while playback is advancing.
+	old.PositionUS = next.PositionUS
+	if old == next {
+		return
+	}
+
+	changed := make(map[string]dbus.Variant)
+	if next.Status != old.Status {
+		changed["PlaybackStatus"] = dbus.MakeVariant(next.Status)
+	}
+	if next.Track != old.Track {
+		changed["Metadata"] = dbus.MakeVariant(metadata(next.Track))
+	}
+	if next.CanPlay != old.CanPlay {
+		changed["CanPlay"] = dbus.MakeVariant(next.CanPlay)
+		changed["CanPause"] = dbus.MakeVariant(next.CanPlay)
+	}
+	if next.CanNext != old.CanNext {
+		changed["CanGoNext"] = dbus.MakeVariant(next.CanNext)
+	}
+	if next.CanPrevious != old.CanPrevious {
+		changed["CanGoPrevious"] = dbus.MakeVariant(next.CanPrevious)
+	}
+	if next.CanSeek != old.CanSeek {
+		changed["CanSeek"] = dbus.MakeVariant(next.CanSeek)
+	}
+	if next.Volume != old.Volume {
+		changed["Volume"] = dbus.MakeVariant(float64(next.Volume) / 100)
+	}
+	_ = s.conn.Emit(objectPath, propsIface+".PropertiesChanged", playerIface, changed, []string{})
 }
 
 // org.freedesktop.DBus.Properties
-func (s *Server) Get(iface, prop string) (dbus.Variant, *dbus.Error) {
-	switch iface {
-	case rootIface:
-		switch prop {
-		case "CanQuit":
-			return dbus.MakeVariant(false), nil
-		case "CanRaise":
-			return dbus.MakeVariant(false), nil
-		case "HasTrackList":
-			return dbus.MakeVariant(false), nil
-		case "Identity":
-			return dbus.MakeVariant("musicTUI"), nil
-		}
-	case playerIface:
-		switch prop {
-		case "CanGoNext":
-			return dbus.MakeVariant(true), nil
-		case "CanGoPrevious":
-			return dbus.MakeVariant(true), nil
-		case "CanPlay":
-			return dbus.MakeVariant(true), nil
-		case "CanPause":
-			return dbus.MakeVariant(true), nil
-		case "CanControl":
-			return dbus.MakeVariant(true), nil
-		case "PlaybackStatus":
-			return dbus.MakeVariant("Playing"), nil
-		}
+func (s *Server) Get(iface, name string) (dbus.Variant, *dbus.Error) {
+	if iface == playerIface && name == "Position" {
+		s.mu.Lock()
+		pos := s.state.PositionUS
+		s.mu.Unlock()
+		return dbus.MakeVariant(pos), nil
 	}
-	return dbus.MakeVariant(""), nil
+	props, err := s.GetAll(iface)
+	if err != nil {
+		return dbus.Variant{}, err
+	}
+	if v, ok := props[name]; ok {
+		return v, nil
+	}
+	return dbus.Variant{}, prop.ErrPropNotFound
 }
 
 func (s *Server) GetAll(iface string) (map[string]dbus.Variant, *dbus.Error) {
-	props := make(map[string]dbus.Variant)
 	switch iface {
 	case rootIface:
-		props["CanQuit"] = dbus.MakeVariant(false)
-		props["CanRaise"] = dbus.MakeVariant(false)
-		props["HasTrackList"] = dbus.MakeVariant(false)
-		props["Identity"] = dbus.MakeVariant("musicTUI")
+		return map[string]dbus.Variant{
+			"CanQuit":             dbus.MakeVariant(false),
+			"CanRaise":            dbus.MakeVariant(false),
+			"HasTrackList":        dbus.MakeVariant(false),
+			"Identity":            dbus.MakeVariant(s.identity),
+			"DesktopEntry":        dbus.MakeVariant(s.identity),
+			"SupportedUriSchemes": dbus.MakeVariant([]string{}),
+			"SupportedMimeTypes":  dbus.MakeVariant([]string{}),
+		}, nil
 	case playerIface:
-		props["CanGoNext"] = dbus.MakeVariant(true)
-		props["CanGoPrevious"] = dbus.MakeVariant(true)
-		props["CanPlay"] = dbus.MakeVariant(true)
-		props["CanPause"] = dbus.MakeVariant(true)
-		props["CanControl"] = dbus.MakeVariant(true)
-		props["PlaybackStatus"] = dbus.MakeVariant("Playing")
+		s.mu.Lock()
+		state := s.state
+		s.mu.Unlock()
+		return map[string]dbus.Variant{
+			"CanGoNext":      dbus.MakeVariant(state.CanNext),
+			"CanGoPrevious":  dbus.MakeVariant(state.CanPrevious),
+			"CanPlay":        dbus.MakeVariant(state.CanPlay),
+			"CanPause":       dbus.MakeVariant(state.CanPlay),
+			"CanControl":     dbus.MakeVariant(true),
+			"CanSeek":        dbus.MakeVariant(state.CanSeek),
+			"Volume":         dbus.MakeVariant(float64(state.Volume) / 100),
+			"PlaybackStatus": dbus.MakeVariant(state.Status),
+			"Position":       dbus.MakeVariant(state.PositionUS),
+			"Metadata":       dbus.MakeVariant(metadata(state.Track)),
+		}, nil
 	}
-	return props, nil
+	return nil, prop.ErrIfaceNotFound
 }
 
-func (s *Server) Set(iface, prop string, value dbus.Variant) *dbus.Error {
-	return nil
+func (s *Server) Set(iface, name string, value dbus.Variant) *dbus.Error {
+	if iface == playerIface && name == "Volume" {
+		level, ok := value.Value().(float64)
+		if !ok || math.IsNaN(level) || math.IsInf(level, 0) {
+			return prop.ErrInvalidArg
+		}
+		s.send(Command{Cmd: CmdSetVolume, Value: int64(math.Round(max(0, min(level, 1)) * 100))})
+		return nil
+	}
+	return prop.ErrReadOnly
 }

@@ -206,8 +206,8 @@ func TestScenesAnimateAndFadeWhenPaused(t *testing.T) {
 		d.Magnitudes[i] = .3 + .6*float32(i%10)/10
 	}
 	s.Write(d)
-	for style := mariposa; style <= digitalRain; style++ {
-		if style == oscilloscope {
+	for style := mariposa; style < styleCount; style++ {
+		if style == oscilloscope || style == columns || style == orbit {
 			continue
 		} // a steady signal should trace steadily
 		v := NewMiniVisualizer()

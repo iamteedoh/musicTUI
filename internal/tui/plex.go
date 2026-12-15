@@ -14,7 +14,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/iamteedoh/musicTUI/internal/model"
@@ -202,8 +202,8 @@ func (b *plexBrowser) clearFilter() {
 	}
 }
 
-func editField(field *string, msg tea.KeyMsg) {
-	switch msg.String() {
+func editField(field *string, msg tea.KeyPressMsg) {
+	switch keyName(msg) {
 	case "backspace":
 		_, n := utf8.DecodeLastRuneInString(*field)
 		*field = (*field)[:len(*field)-n]
@@ -212,15 +212,15 @@ func editField(field *string, msg tea.KeyMsg) {
 	case " ":
 		*field += " "
 	default:
-		if msg.Type == tea.KeyRunes && !msg.Alt && len(*field) < 2048 {
+		if msg.Text != "" && msg.Mod&tea.ModAlt == 0 && len(*field) < 2048 {
 			*field += string(typedRunes(msg))
 		}
 	}
 }
 
-func (a App) handlePlexKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (a App) handlePlexKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	b := &a.plex
-	key := msg.String()
+	key := keyName(msg)
 	if key == "ctrl+c" || (key == "q" && b.stage != plexManual && !b.filtering) {
 		if b.cancel != nil {
 			b.cancel()
@@ -582,18 +582,18 @@ func (a App) playPlex(t model.Track, fetchArt bool, start uint32) (tea.Cmd, erro
 	}
 	var art tea.Cmd
 	if fetchArt {
-		art = plexCoverCmd(c, t.Album.ImageURL)
+		art = plexCoverCmd(a.artwork, c, t.Album.ImageURL)
 	}
 	return art, a.engine.MixPlexAt(url, token, start, a.nextFade)
 }
 
-func plexCoverCmd(c *plex.Client, path string) tea.Cmd {
+func plexCoverCmd(art *components.Artwork, c *plex.Client, path string) tea.Cmd {
 	return func() tea.Msg {
 		img, err := c.Cover(context.Background(), path)
 		r := components.ArtworkResult{URL: path, Img: img}
 		if err != nil {
 			r.Err = "Cover unavailable"
 		}
-		return ArtworkLoadedMsg{Result: r}
+		return ArtworkLoadedMsg{Result: art.Prepare(r)}
 	}
 }

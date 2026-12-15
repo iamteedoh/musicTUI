@@ -11,7 +11,7 @@ import (
 	"math/rand"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/iamteedoh/musicTUI/internal/model"
 	"github.com/iamteedoh/musicTUI/internal/tui/components"
 )
@@ -231,8 +231,8 @@ func (a *App) clearQueue(keep bool) {
 	a.setRepeat(model.RepeatOff)
 }
 
-func (a App) handleRightKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	key := msg.String()
+func (a App) handleRightKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	key := keyName(msg)
 	// Streaming queue navigation when a YouTube/SoundCloud streaming queue is active.
 	if a.isStreaming() && a.studio.live.list.music() {
 		b := a.studio.live

@@ -17,6 +17,7 @@ var styles = [styleCount]struct {
 	name     string
 	from, to float64
 }{
+	eclipse:        {"Eclipse", 164, 349},
 	aurora:         {"Aurora", 170, 331},
 	mariposa:       {"Mariposa", 167, 315},
 	nebula:         {"Nebula", 182, 330},
@@ -98,6 +99,8 @@ func (v *MiniVisualizer) scene(cols, rows int, dt float64, data *audio.SpectrumD
 	}
 	c.t, c.travel = m.time, m.travel
 	switch v.style {
+	case eclipse:
+		c.eclipse()
 	case mariposa:
 		c.mariposa()
 	case nebula:
@@ -507,6 +510,92 @@ func (v *MiniVisualizer) drawContour(cells, rows int) {
 				}
 			}
 			px, py = x, y
+		}
+	}
+}
+
+// Eclipse uses one projected orbit per spectral layer. The far half of
+// each ring disappears behind the core, while the near half crosses it.
+// Keep the cost proportional to the screen width, even in fullscreen.
+func (c canvas) eclipse() {
+	r := max(1., c.radius*(.5+.07*c.bass+.045*c.pulse))
+	tilt := (-.15 + .05*math.Sin(.45*c.t)) * min(1., 3*c.cy/c.cx)
+	// Occult the stars behind the disc. The brightest stars diffract into
+	// tiny crosses on tall canvases without adding another animation clock.
+	for i := range c.w * c.h / 110 {
+		u := seed(i)
+		x, y := c.cx*(2*u-1), c.cy*(2*seed(i+720)-1)
+		if x*x+y*y < (r+2)*(r+2) {
+			continue
+		}
+		hue := seed(i + 391)
+		light := 3 + 2*math.Sin(c.t+float64(i)) + 8*c.band(u)
+		c.point(c.cx+x, c.cy+y, hue, light)
+		if i%23 == 0 && c.h > 54 {
+			for _, d := range [...]float64{-1, 1} {
+				c.point(c.cx+x+d, c.cy+y, hue, light*.7)
+				c.point(c.cx+x, c.cy+y+d, hue, light*.7)
+			}
+		}
+	}
+	// An irregular corona. The treble band stretches the individual rays.
+	for i := range int(tau*r*1.45) + 1 {
+		u := float64(i) / (tau * r * 1.45)
+		s, co := math.Sincos(tau * u)
+		hue := .5 + .43*co
+		e := c.band(frac(u + .5))
+		wave := math.Sin(9*tau*u - 2*c.travel)
+		l := 1.05 + (.045+.15*c.highs+.13*e)*(.6+.4*wave)*seed(i)
+		c.point(c.cx+co*r*l, c.cy+s*r*l, hue, 5+6*e)
+		c.point(c.cx+co*r, c.cy+s*r, hue, 13+2*wave)
+		// Curved echoes peel away from the rim in the upper hemisphere.
+		if s < 0 && r > 6 {
+			arc := 1 - s*(.19+.06*c.mids) + .04*wave
+			c.point(c.cx+co*r*arc, c.cy+s*r*arc, hue, 4+4*e+2*wave)
+			c.point(c.cx+co*r*(arc+.09), c.cy+s*r*(arc+.09), hue, 2+3*wave+4*c.pulse)
+		}
+	}
+	// Differential rotation and foreshortening produce a bright braided
+	// plane. Project x directly to avoid undersampling the widest arcs.
+	for layer := range 7 {
+		v := float64(layer) / 6
+		span := r*1.22 + v*(c.cx-r*1.22)*.98
+		phase := c.travel*(2.6-1.65*v) + 8*v
+		for i := range c.w {
+			x := float64(i) - c.cx
+			u := x / span
+			if math.Abs(u) >= 1 {
+				continue
+			}
+			depth := math.Sqrt(1 - u*u)
+			band := c.band(float64(i) / float64(c.w))
+			ripple := math.Sin(phase+u*7) * (.025 + .11*band)
+			height := r * (.18 + .16*v + ripple) * depth
+			mid := x * tilt
+			hue := .5 + .42*x/c.cx + .075*math.Sin(phase+u*3)
+			power := (1 - .48*v) * (10 + 4*band + 3*math.Cos(phase-6*u))
+			if x*x+(mid-height)*(mid-height) > r*r {
+				c.point(c.cx+x, c.cy+mid-height, hue, power*.64)
+			}
+			c.point(c.cx+x, c.cy+mid+height, hue, power)
+		}
+	}
+	// The disc evaporates into two spectral wings towards the edges.
+	for i := range c.w {
+		x := float64(i) - c.cx
+		d := math.Abs(x)
+		if d < r {
+			continue
+		}
+		u := (d - r) / max(1., c.cx-r)
+		e := c.band(.5 + .5*x/c.cx)
+		y := c.cy + x*tilt
+		l := (1 - u) * (.18 + .48*e) * c.cy
+		c.point(float64(i), y, .5+.47*x/c.cx, 14-7*u)
+		for j := range int(l) {
+			k := i*31 + j
+			offset := l*(seed(k)-.5)*2 + math.Sin(seed(k+1)*tau+c.travel)*2
+			c.point(float64(i), y+offset, .5+.47*x/c.cx, 3+7*seed(k+3)*e)
 		}
 	}
 }

@@ -20,7 +20,7 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/iamteedoh/musicTUI/internal/audio"
@@ -34,8 +34,7 @@ import (
 	"github.com/iamteedoh/musicTUI/internal/tui/components"
 )
 
-// tuiStreamList mirrors musicGUI's streamList so streaming playback never
-// overwrites the saved Plex/Spotify queue.
+// Both players park the saved Plex/Spotify queue while a stream is active.
 type tuiStreamList struct {
 	tracks []studio.Selection
 	at     int
@@ -346,7 +345,7 @@ func (s *tuiStudio) stopBroadcast(a *App) {
 	}
 }
 
-func studioCoverCmd(cat *studio.Catalog, path string) tea.Cmd {
+func studioCoverCmd(art *components.Artwork, cat *studio.Catalog, path string) tea.Cmd {
 	if cat == nil || path == "" {
 		return nil
 	}
@@ -356,7 +355,7 @@ func studioCoverCmd(cat *studio.Catalog, path string) tea.Cmd {
 		if err != nil {
 			r.Err = "Cover unavailable"
 		}
-		return ArtworkLoadedMsg{Result: r}
+		return ArtworkLoadedMsg{Result: art.Prepare(r)}
 	}
 }
 
@@ -540,7 +539,7 @@ func (a *App) tuneStream(list tuiStreamList, start int64) tea.Cmd {
 	if track.Item.Art != "" {
 		a.artwork.SetAlbumInfo(track.Item.Title, track.Item.Detail)
 		if a.artwork.LoadURL(track.Item.Art) {
-			if cmd := studioCoverCmd(s.ensureCatalog(), track.Item.Art); cmd != nil {
+			if cmd := studioCoverCmd(a.artwork, s.ensureCatalog(), track.Item.Art); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
 		}
@@ -698,11 +697,15 @@ func (a *App) streamSkip(step int) tea.Cmd {
 
 func (a *App) streamSeek(ms int64) tea.Cmd {
 	b := a.studio.live
-	if b == nil || b.item.MS <= 0 {
+	if b == nil || b.item.Live || b.item.MS <= 0 {
 		return nil
 	}
 	target := max(0, min(ms, b.item.MS-1))
-	return a.tuneStream(b.list, target)
+	cmd := a.tuneStream(b.list, target)
+	if a.studio.live != b && a.studio.live != nil {
+		a.reportSeek(target)
+	}
+	return cmd
 }
 
 func (a *App) streamShuffle() {
@@ -1024,9 +1027,9 @@ func (a App) appendStudioTrack(item studio.Item) (tea.Model, tea.Cmd) {
 	return a, nil
 }
 
-func (a App) handleStudioKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (a App) handleStudioKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	s := a.studio
-	key := msg.String()
+	key := keyName(msg)
 
 	// YouTube Music Import Guide modal takes priority while active
 	if s.ytGuide.active {
@@ -1636,9 +1639,9 @@ func (a App) handleYTAccountMsg(msg tuiYTAccountMsg) (tea.Model, tea.Cmd) {
 	return a, nil
 }
 
-func (a App) handleYTGuideKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (a App) handleYTGuideKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	g := &a.studio.ytGuide
-	key := msg.String()
+	key := keyName(msg)
 	if g.acctWaitingAuth {
 		if key == "esc" {
 			if g.acctAuthCancel != nil {
@@ -1827,9 +1830,9 @@ func (a App) handleYTGuideKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return a, nil
 }
 
-func (a App) handleYTAccountGuideKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (a App) handleYTAccountGuideKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	g := &a.studio.ytGuide
-	key := msg.String()
+	key := keyName(msg)
 
 	if !g.acctConfigured || g.acctEditing {
 		switch key {

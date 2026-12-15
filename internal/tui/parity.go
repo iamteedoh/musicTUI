@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/iamteedoh/musicTUI/internal/audio"
@@ -249,6 +249,12 @@ func (a App) activeLyricTimes() (posMs, motionMs int64) {
 	return live, live
 }
 
+func (a *App) reportSeek(ms int64) {
+	if a.mprisServer != nil {
+		a.mprisServer.Seeked(ms * 1000)
+	}
+}
+
 func (a *App) seekTo(targetMs int64) tea.Cmd {
 	if a.studio != nil && a.studio.live != nil {
 		a.studio.live.lyrics.ResetManualScroll()
@@ -264,26 +270,25 @@ func (a *App) seekTo(targetMs int64) tea.Cmd {
 	a.positionAt = time.Now()
 	a.edit.changed = true
 	a.lyrics.ResetManualScroll()
-	if a.soloistActive && a.soloist != nil {
-		if err := a.soloist.Seek(ms); err != nil {
-			a.notice("Seek failed")
-		}
-		return nil
+	var err error
+	switch {
+	case a.resumePending:
+		// A bookmarked song stays paused until Play.
+	case a.soloistActive && a.soloist != nil:
+		err = a.soloist.Seek(ms)
+	case a.engine == nil:
+	case t.PlexPart != "" && !a.playback.IsPlaying:
+		_ = a.engine.Stop()
+		a.resumePending = true
+	case t.PlexPart != "":
+		_, err = a.playPlex(*t, false, ms)
+	default:
+		err = a.engine.Seek(ms)
 	}
-	if a.resumePending || a.engine == nil {
-		return nil
-	}
-	if t.PlexPart != "" {
-		if !a.playback.IsPlaying {
-			_ = a.engine.Stop()
-			a.resumePending = true
-			return nil
-		}
-		if _, err := a.playPlex(*t, false, ms); err != nil {
-			a.notice("Seek failed")
-		}
-	} else if err := a.engine.Seek(ms); err != nil {
+	if err != nil {
 		a.notice("Seek failed")
+	} else {
+		a.reportSeek(clamped)
 	}
 	return nil
 }
@@ -339,8 +344,8 @@ func (a *App) applyEQAll() {
 	}
 }
 
-func (a App) handleThemePickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
+func (a App) handleThemePickerKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch keyName(msg) {
 	case "ctrl+c":
 		return a, tea.Quit
 	case "j", "down":
@@ -369,8 +374,47 @@ func (a *App) previewTheme(key string) {
 	a.syncVizTheme()
 }
 
-func (a App) handleEQKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	key := msg.String()
+func (a App) canShowInlineEQ() bool {
+	return a.view == model.ViewHome && a.focus != model.FocusRight && !a.immersive && a.actions == nil &&
+		a.bodyHeight() >= 18 && (a.playback.Track != nil || a.isStreaming())
+}
+
+func (a App) eqVisible() bool {
+	if a.desktop || a.immersive || a.actions != nil || a.focus == model.FocusRight {
+		return false
+	}
+	return a.view == model.ViewEqualizer || (a.config.ShowEQ && a.canShowInlineEQ())
+}
+
+func (a App) inlineEQHeight(h int) int {
+	if a.config.ShowEQ && h >= 18 {
+		return min(9, max(6, h/3))
+	}
+	return 0
+}
+
+func (a App) equalizerView(w, h int, focused bool) string {
+	key := fmt.Sprintf("%s/%d/%d/%t/%v/%t/%d", a.theme.Name, w, h, a.config.Bypass, a.config.Equalizer, focused, a.eq.Selected)
+	return a.cache.equalizer.get(key, func() string {
+		return a.eq.View(a.theme, a.config, w, h, focused)
+	})
+}
+
+func (a App) toggleEQ() (tea.Model, tea.Cmd) {
+	if !a.canShowInlineEQ() {
+		return a.activateView(model.ViewEqualizer)
+	}
+	a.config.ShowEQ = !a.config.ShowEQ
+	a.eqFocused = a.config.ShowEQ
+	if a.eqFocused {
+		a.focus = model.FocusContent
+	}
+	_ = config.Save(a.config)
+	return a, nil
+}
+
+func (a App) handleEQKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	key := keyName(msg)
 	switch key {
 	case "left", "h":
 		a.eq.Left()
@@ -419,6 +463,9 @@ func (a App) handleEQKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		a.notice("Equalizer reset to Flat")
 	case "esc", "E":
 		if a.eqFocused {
+			if key == "E" {
+				return a.toggleEQ()
+			}
 			a.eqFocused = false
 		} else {
 			a.focus = model.FocusSidebar
@@ -427,15 +474,18 @@ func (a App) handleEQKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return a, nil
 }
 
-// nowPlayingStageView renders the sleek musicGUI-parity Now Playing stage:
-// track metadata + embedded live visualizer + scene/response bar + telemetry + optional EQ.
-func (a App) nowPlayingStageView(w, h int) string {
+// Keep the three title rows and the controls stationary as the song changes.
+func (a App) nowPlayingRows(w, h int) []string {
 	th := a.theme
 	pb := a.activePlayback()
 	if pb.Track == nil && !a.isStreaming() {
 		a.home.Plex = a.plex.profile.Library.Title
 		a.home.Version = a.version
-		return a.home.View(th, w, h)
+		if a.home.AuthURL != "" || a.home.AppOwnerNotPremium {
+			return fitRows(a.home.View(th, w, h), w, h)
+		}
+		key := fmt.Sprintf("%s/%d/%d/%q/%q/%s/%s", th.Name, w, h, a.home.Username, a.home.Plex, a.version, a.home.UpdateAvailable)
+		return fitRows(a.cache.home.get(key, func() string { return a.home.View(th, w, h) }), w, h)
 	}
 	accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
 	bright := lipgloss.NewStyle().Foreground(th.Fg).Bold(true)
@@ -443,7 +493,7 @@ func (a App) nowPlayingStageView(w, h int) string {
 	muted := lipgloss.NewStyle().Foreground(th.FgMuted)
 
 	// Eyebrow label matching musicGUI's playbackLabel()
-	eyebrow := "♪  NOW PLAYING"
+	eyebrow := "▶  PLAYING"
 	if a.isStreaming() {
 		b := a.studio.live
 		if b.idle != "" {
@@ -489,29 +539,27 @@ func (a App) nowPlayingStageView(w, h int) string {
 		chips = append(chips, muted.Render(src))
 	}
 
-	var metaLines []string
-	metaHeader := " " + accent.Render(eyebrow)
-	if len(chips) > 0 {
-		metaHeader += muted.Render("  ·  ") + strings.Join(chips, muted.Render("  ·  "))
+	center := func(line string) string {
+		return lipgloss.PlaceHorizontal(w, lipgloss.Center, ansi.Truncate(line, w-2, "…"))
 	}
-	metaLines = append(metaLines, metaHeader)
+	status := accent.Render(eyebrow)
+	if len(chips) > 0 {
+		status += muted.Render("  ╱  ") + strings.Join(chips, muted.Render("  ·  "))
+	}
+	metaLines := []string{center(status)}
 	if pb.Track != nil {
-		metaLines = append(metaLines, " "+bright.Render(marqueeText(pb.Track.Name, max(8, w-2), a.marqueeTick)))
-		sub := pb.Track.ArtistNames()
+		name := bright.Render(marqueeText(pb.Track.Name, w-2, a.marqueeTick))
+		sub := dim.Render(pb.Track.ArtistNames())
 		if pb.Track.Album != nil && pb.Track.Album.Name != "" {
 			if sub != "" {
-				sub += "  ·  "
+				sub += muted.Render("  ·  ")
 			}
-			sub += pb.Track.Album.Name
+			sub += muted.Render(pb.Track.Album.Name)
 		}
-		metaLines = append(metaLines, " "+dim.Render(ansi.Truncate(sub, max(8, w-2), "…")))
+		metaLines = append(metaLines, center(name), center(sub))
 	}
 
-	// Reserve space for optional Telemetry (2 rows + 1 gap) and optional inline EQ (8 rows + 1 gap)
-	eqH := 0
-	if a.config.ShowEQ && h >= 18 {
-		eqH = min(9, max(6, h/3))
-	}
+	eqH := a.inlineEQHeight(h)
 	telH := 0
 	if a.config.TelemetryEnabled() && h-len(metaLines)-eqH >= 10 {
 		telH = 2
@@ -526,35 +574,50 @@ func (a App) nowPlayingStageView(w, h int) string {
 	}
 	vizH := max(3, h-used-1)
 
-	var out []string
+	blank := strings.Repeat(" ", w)
+	out := make([]string, 0, h)
 	out = append(out, metaLines...)
-	out = append(out, "")
+	out = append(out, blank)
 
-	// Live Visualizer canvas right inside the Now Playing stage!
-	if vizH >= 3 {
-		out = append(out, fitRows(a.viz.View(th, w, vizH), w, vizH)...)
+	// The canvas always emits exactly w cells per row. Avoid a second
+	// parse of every Braille dot and background escape on the way out.
+	if vizH >= 8 && !a.isStreaming() && (a.resumePending || (!pb.IsPlaying && a.viz.Style() == "Eclipse")) {
+		key := fmt.Sprintf("standby/%s/%d/%d", th.Name, w, vizH)
+		still := a.cache.home.get(key, func() string {
+			return lipgloss.Place(w, vizH, lipgloss.Center, lipgloss.Center, components.Overture(th, w, min(vizH, 24)))
+		})
+		out = append(out, strings.Split(still, "\n")...)
+	} else {
+		out = append(out, strings.Split(a.viz.View(th, w, vizH), "\n")...)
 	}
 
-	// Scene & Response toolbar: calm typography without filled pill boxes
-	respLabel := lipgloss.NewStyle().Foreground(th.Accent).Render(a.viz.ResponseLabel())
-	sceneLeft := " " + dim.Render("◀") + " " + bright.Render(a.viz.Style()) + " " + dim.Render("▶") + muted.Render("  ·  ") + respLabel
-	sceneRight := muted.Render("b scene   V mode   E EQ   T meters   F focus   v full ")
-	if w < 78 {
-		sceneRight = muted.Render("b scene   V mode   F focus   v full ")
+	// Keep scene and response in separate, stable mouse targets.
+	scene := accent.Render("◀ ") + bright.Render(a.viz.Style()) + accent.Render(" ▶")
+	scene = lipgloss.PlaceHorizontal(22, lipgloss.Center, scene)
+	left := scene + muted.Render("│ ") + accent.Render(a.viz.ResponseLabel())
+	right := ""
+	sceneKeys := "b/B"
+	if eqH > 0 {
+		sceneKeys = "B"
 	}
-	out = append(out, components.StatusBar(sceneLeft, sceneRight, w, th))
+	for _, label := range []string{sceneKeys + " scene   V mode   v full ", sceneKeys + " scene   v full ", "v full "} {
+		if lipgloss.Width(left)+len(label)+2 <= w {
+			right = dim.Render(label)
+			break
+		}
+	}
+	out = append(out, ansi.Truncate(components.StatusBar(left, right, w, th), w, ""))
 
 	if telH > 0 {
-		out = append(out, "")
+		out = append(out, blank)
 		tel := a.telemetry.View(th, w, a.activeQueueRemainingMs())
 		out = append(out, fitRows(tel, w, telH)...)
 	}
 	if eqH > 0 {
-		out = append(out, "")
-		eqStr := a.eq.View(th, a.config, w, eqH, a.eqFocused)
-		out = append(out, fitRows(eqStr, w, eqH)...)
+		out = append(out, blank)
+		out = append(out, fitRows(a.equalizerView(w, eqH, a.eqFocused), w, eqH)...)
 	}
-	return strings.Join(out, "\n")
+	return out[:h]
 }
 
 // streamQueueView renders the active streaming queue (matching musicGUI's queue() when StreamRows is active).
@@ -615,26 +678,44 @@ func (a App) streamQueueView(w, h int) string {
 	return strings.Join(rows, "\n")
 }
 
-// handleMouse provides musicGUI-like point-and-click and scroll wheel ergonomics in the terminal.
-func (a App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+// Use the actual rendered labels so omitted shortcuts have no click targets.
+func eqShortcutAt(line string, x int) string {
+	line = ansi.Strip(line)
+	for _, label := range []string{"p/P preset", "b bypass", "R flat"} {
+		i := strings.Index(line, label)
+		if i < 0 {
+			continue
+		}
+		offset := x - lipgloss.Width(line[:i])
+		if offset >= 0 && offset < len(label) {
+			if label[0] == 'p' && offset == 2 {
+				return "P"
+			}
+			return label[:1]
+		}
+	}
+	return ""
+}
+
+func (a App) handleMouse(msg tea.Mouse) (tea.Model, tea.Cmd) {
 	if a.onboard.Active || a.importsetup.Active {
 		return a, nil
 	}
 	// Theme picker mouse wheel / click
 	if a.themePicker.Active {
-		if msg.Button == tea.MouseButtonWheelUp {
+		if msg.Button == tea.MouseWheelUp {
 			a.themePicker.Up()
 			a.previewTheme(a.themePicker.CurrentKey())
-		} else if msg.Button == tea.MouseButtonWheelDown {
+		} else if msg.Button == tea.MouseWheelDown {
 			a.themePicker.Down()
 			a.previewTheme(a.themePicker.CurrentKey())
 		}
 		return a, nil
 	}
 	// Scroll wheel navigates the active list, queue, lyrics, episode notes, or settings
-	if msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown {
+	if msg.Button == tea.MouseWheelUp || msg.Button == tea.MouseWheelDown {
 		delta := 1
-		if msg.Button == tea.MouseButtonWheelUp {
+		if msg.Button == tea.MouseWheelUp {
 			delta = -1
 		}
 		if a.focus == model.FocusRight || a.view == model.ViewQueue {
@@ -703,7 +784,7 @@ func (a App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 
-	if msg.Action != tea.MouseActionPress || msg.Button != tea.MouseButtonLeft {
+	if msg.Button != tea.MouseLeft {
 		return a, nil
 	}
 	if a.immersive || a.modal.Active {
@@ -711,10 +792,7 @@ func (a App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Click on the progress/seek bar row (near bottom of browserView)
-	pad := 1
-	if a.width >= 110 {
-		pad = 3
-	}
+	pad, _, sidebarW, centerW, _ := a.browserColumns()
 	inner := a.width - 2*pad
 	seekRow := a.height - 3
 	if a.height >= 28 {
@@ -735,7 +813,7 @@ func (a App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			return a, a.streamTogglePlay()
 		}
 		if a.playback.Track != nil || a.resumePending {
-			return a.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+			return a.handleKey(tea.KeyPressMsg{Text: " "})
 		}
 		return a, nil
 	}
@@ -754,13 +832,7 @@ func (a App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			_ = config.Save(a.config)
 			return a, nil
 		case msg.X >= rx-6 && msg.X < rx-3:
-			if a.view == model.ViewHome && a.height >= 18 {
-				a.config.ShowEQ = !a.config.ShowEQ
-				a.eqFocused = a.config.ShowEQ
-				_ = config.Save(a.config)
-				return a, nil
-			}
-			return a.activateView(model.ViewEqualizer)
+			return a.toggleEQ()
 		case msg.X >= rx-9 && msg.X < rx-6:
 			a.config.HideTelemetry = !a.config.HideTelemetry
 			_ = config.Save(a.config)
@@ -787,6 +859,37 @@ func (a App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			a.sidebar.SelectView(model.ViewSearch)
 			return a, nil
 		}
+	}
+
+	centerX := pad
+	if sidebarW > 0 {
+		centerX += sidebarW + 4
+	}
+	if a.eqVisible() {
+		eqY, eqH := top, a.bodyHeight()
+		if a.view == model.ViewHome {
+			eqH = a.inlineEQHeight(eqH)
+			eqY += a.bodyHeight() - eqH
+		}
+		// Measure the displayed labels, including any that fit in a narrow footer.
+		key := ""
+		if msg.Y == a.height-1 {
+			key = eqShortcutAt(a.footer(inner, a.activePlayback(), false), msg.X-pad)
+		} else if msg.X >= centerX && msg.X < centerX+centerW && msg.Y >= eqY && msg.Y < eqY+eqH {
+			a.focus = model.FocusContent
+			a.eqFocused = a.view == model.ViewHome
+			if msg.Y == eqY {
+				header, _, _ := strings.Cut(a.equalizerView(centerW, eqH, true), "\n")
+				key = eqShortcutAt(header, msg.X-centerX)
+			}
+			if key == "" {
+				return a, nil
+			}
+		}
+		if key != "" {
+			return a.handleEQKey(tea.KeyPressMsg{Text: key})
+		}
+		a.eqFocused = false
 	}
 
 	// Click on wide left sidebar item
@@ -826,18 +929,11 @@ func (a App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Click in center content area focuses Center (and handles Now Playing scene/mode toolbar clicks)
-	centerX := pad
-	if a.sidebarVisible(setup) {
-		centerX = pad + 25
-	}
-	if msg.Y >= top && msg.Y < top+a.bodyHeight() && msg.X >= centerX {
+	if msg.Y >= top && msg.Y < top+a.bodyHeight() && msg.X >= centerX && msg.X < centerX+centerW {
 		a.focus = model.FocusContent
 		if a.view == model.ViewHome && a.activePlayback().Track != nil {
-			// Scene toolbar row sits right above telemetry/EQ
-			eqH := 0
-			if a.config.ShowEQ && a.bodyHeight() >= 18 {
-				eqH = min(9, max(6, a.bodyHeight()/3))
-			}
+			// Scene toolbar row sits right above telemetry/EQ.
+			eqH := a.inlineEQHeight(a.bodyHeight())
 			telH := 0
 			if a.config.TelemetryEnabled() && a.bodyHeight()-3-eqH >= 10 {
 				telH = 2
@@ -889,22 +985,11 @@ func (a App) bodyHeight() int {
 }
 
 func (a App) rightPanelBounds() (x, w int) {
-	pad := 1
-	if a.width >= 110 {
-		pad = 3
-	} else if a.width >= 80 {
-		pad = 2
-	}
-	inner := a.width - 2*pad
-	setup := a.view == model.ViewPlex && a.plex.stage != plexBrowse
-	if a.width < 80 || setup || a.view == model.ViewHelp || a.config.HideSidePanel {
+	pad, _, _, _, rightW := a.browserColumns()
+	if rightW == 0 {
 		return 0, 0
 	}
-	rightW := min(48, inner*34/100)
-	if a.sidebarVisible(setup) {
-		rightW = min(44, inner*30/100)
-	}
-	return pad + inner - rightW, rightW
+	return a.width - pad - rightW, rightW
 }
 
 func (a App) rightPanelTabRow(rightW int) int {
@@ -916,25 +1001,13 @@ func (a App) rightPanelTabRow(rightW int) int {
 		top = 3
 	}
 	h := a.bodyHeight()
-	artH := min(18, (rightW-2)/2, h/2)
-	if a.showLyrics && a.view != model.ViewLyrics && h < 24 {
-		artH = min(artH, max(0, h-11))
-	}
-	if artH < 4 || (a.isStreaming() && a.studio.live.item.Art == "") {
-		artH = 0
-	}
-	rows := artH
-	if artH > 0 && h > 16 {
+	rows := a.sleeveHeight(rightW, h)
+	if rows > 0 && h > 16 {
 		rows++
 	}
-	t := a.featuredTrack()
-	if t == nil {
-		rows += 2
-	} else {
-		rows += 2
-		if t.Album != nil && h >= 17 {
-			rows++
-		}
+	rows += 2
+	if t := a.featuredTrack(); t != nil && t.Album != nil && h >= 17 {
+		rows++
 	}
 	if h-rows < 6 {
 		return -1

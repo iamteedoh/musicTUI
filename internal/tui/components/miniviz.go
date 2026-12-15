@@ -30,6 +30,7 @@ const (
 	digitalRain
 	orbit
 	columns
+	eclipse
 	styleCount
 )
 
@@ -399,7 +400,7 @@ func (v *MiniVisualizer) View(th theme.Theme, width, height int) string {
 	}
 	if v.Radial(width, height) {
 		v.ring(cells, height)
-	} else if v.style >= mariposa && v.style <= digitalRain {
+	} else if v.style == eclipse || (v.style >= mariposa && v.style <= digitalRain) {
 		v.scene(cells, height, dt, &data)
 	} else {
 		v.mirror(cells, height)
@@ -573,4 +574,25 @@ func SpectrumMark(th theme.Theme) string {
 		lines = append(lines, line.String())
 	}
 	return strings.Join(lines, "\n")
+}
+
+// Overture is a still illustration. It has its own canvas so opening a
+// source or returning home cannot advance a song's animation or meters.
+func Overture(th theme.Theme, width, height int) string {
+	if height < 6 || width < 25 {
+		return SpectrumMark(th)
+	}
+	cols := min(120, width) - 4
+	v := &MiniVisualizer{intensity: 1, signalGain: 1, peakGain: 1, pulse: .35}
+	v.palette = newGlowPalette(th.Tier == theme.TierLight, "", eclipse, -1, "", nil)
+	v.pixels = make([]pixel, cols*height)
+	v.heights = make([]float64, 2*cols)
+	for i := range v.heights {
+		v.heights[i] = .3 + .55*seed(i)
+	}
+	c := canvas{MiniVisualizer: v, w: cols * 2, h: height * 4, cx: float64(cols) - .5, cy: float64(height*2) - .5,
+		fade: 1, dim: 1, bass: .65, mids: .5, highs: .6, travel: 1.7}
+	c.radius = min(c.cx, c.cy)
+	c.eclipse()
+	return v.paint(cols, height)
 }

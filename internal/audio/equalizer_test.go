@@ -10,11 +10,37 @@ import (
 	"bytes"
 	"encoding/json"
 	"testing"
+
+	"github.com/iamteedoh/musicTUI/internal/config"
 )
 
 type commandBuffer struct{ bytes.Buffer }
 
 func (*commandBuffer) Close() error { return nil }
+
+func TestDesktopPresetsReachBridgeUnchanged(t *testing.T) {
+	e := NewEngine("", "")
+	pipe := &commandBuffer{}
+	e.stdin, e.started = pipe, true
+	stream := json.NewDecoder(pipe)
+	for _, preset := range config.Presets {
+		if err := e.SetEQ(preset.Gains); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.PlayPlexAt("", "", 0); err != nil {
+			t.Fatal(err)
+		}
+		for _, op := range []string{"eq", "plex"} {
+			var got bridgeCommand
+			if err := stream.Decode(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Cmd != op || got.Gains == nil || *got.Gains != preset.Gains {
+				t.Fatalf("%s: %s command lost one or more gains", preset.Name, op)
+			}
+		}
+	}
+}
 
 func TestGainsAppliedBeforeAndDuringPlayback(t *testing.T) {
 	e := NewEngine("", "")

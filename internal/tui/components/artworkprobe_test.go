@@ -1,9 +1,11 @@
 package components
 
 import (
+	"encoding/base64"
 	"fmt"
 	"hash/crc32"
 	"image"
+	"image/png"
 	"strings"
 	"testing"
 	"time"
@@ -87,14 +89,21 @@ func TestKittyTransmitChunking(t *testing.T) {
 		t.Fatal("q=2 continuation chunk changed shape")
 	}
 	// … and reassembling every chunk payload must yield the full base64.
-	total := 0
+	var payload strings.Builder
 	for _, part := range strings.Split(seq, "\x1b\\") {
 		if i := strings.IndexByte(part, ';'); i >= 0 {
-			total += len(part) - i - 1
+			if len(part)-i-1 > 4096 {
+				t.Fatal("oversized graphics chunk")
+			}
+			payload.WriteString(part[i+1:])
 		}
 	}
-	if total != stats.B64Chars {
-		t.Fatalf("reassembled %d base64 chars, want %d", total, stats.B64Chars)
+	if payload.Len() != stats.B64Chars {
+		t.Fatalf("reassembled %d base64 chars, want %d", payload.Len(), stats.B64Chars)
+	}
+	got, err := png.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(payload.String())))
+	if err != nil || got.Bounds() != img.Bounds() || got.At(319, 320) != img.At(319, 320) {
+		t.Fatalf("reassembled PNG did not match the source: %v", err)
 	}
 
 	seq0, _, err := kittyTransmit(9, img, 0)
@@ -118,6 +127,28 @@ func TestKittyGridSize(t *testing.T) {
 	// Degenerate sources still address at least one cell.
 	if c, _ := kittyGridSize(1, 1000, 20, 10); c != 1 {
 		t.Fatalf("min width: got cols=%d, want 1", c)
+	}
+}
+
+func TestKittyGridUsesMeasuredCells(t *testing.T) {
+	for _, tc := range []struct{ sw, sh, cw, ch, cols, rows int }{
+		{1500, 1500, 9, 20, 38, 17}, // complete 340px square in Ghostty
+		{640, 640, 10, 20, 34, 17},
+		{800, 400, 9, 20, 40, 9},
+		{400, 800, 9, 20, 19, 17},
+		{640, 640, 0, 0, 34, 17}, // no reported cell size
+	} {
+		cols, rows := kittyGrid(tc.sw, tc.sh, 42, 17, tc.cw, tc.ch)
+		if cols != tc.cols || rows != tc.rows {
+			t.Errorf("%+v: got %d columns by %d rows", tc, cols, rows)
+		}
+	}
+}
+
+func TestKittyProbeMatchesPlayerSizing(t *testing.T) {
+	r := ProbeKittyArtwork("test", ProbeTestImage(), &fakeProbeTTY{}, 9, 20)
+	if r.SrcW != 640 || r.SrcH != 640 || r.PixelW != 540 || r.PixelH != 540 || r.Cols != 24 || r.Rows != 11 {
+		t.Fatalf("probe size and player size differ: %+v", r)
 	}
 }
 
@@ -145,7 +176,7 @@ func TestProbeKittyArtworkAccepted(t *testing.T) {
 		[]byte(fmt.Sprintf("\x1b_Gi=%d;OK\x1b\\\x1b_Gi=%d;OK\x1b\\", id, id)),
 	}}
 
-	r := ProbeKittyArtwork(src, image.NewRGBA(image.Rect(0, 0, 8, 8)), tty)
+	r := ProbeKittyArtwork(src, image.NewRGBA(image.Rect(0, 0, 8, 8)), tty, 0, 0)
 
 	if r.ID != id {
 		t.Fatalf("ID = %d, want %d", r.ID, id)
@@ -180,7 +211,7 @@ func TestProbeKittyArtworkNeverDeletesTheImageItRendered(t *testing.T) {
 		[]byte(fmt.Sprintf("\x1b_Gi=%d;OK\x1b\\\x1b_Gi=%d;OK\x1b\\", id, id)),
 	}}
 
-	ProbeKittyArtwork(src, image.NewRGBA(image.Rect(0, 0, 8, 8)), tty)
+	ProbeKittyArtwork(src, image.NewRGBA(image.Rect(0, 0, 8, 8)), tty, 0, 0)
 
 	for _, w := range tty.writes {
 		if strings.Contains(w, "\x1b_Ga=d,") {
@@ -196,7 +227,7 @@ func TestProbeKittyArtworkRejected(t *testing.T) {
 		[]byte(fmt.Sprintf("\x1b_Gi=%d;EFBIG:image too large\x1b\\", id)),
 	}}
 
-	r := ProbeKittyArtwork(src, image.NewRGBA(image.Rect(0, 0, 8, 8)), tty)
+	r := ProbeKittyArtwork(src, image.NewRGBA(image.Rect(0, 0, 8, 8)), tty, 0, 0)
 
 	if r.TransmitOK() {
 		t.Fatal("a rejection must not read as OK")
@@ -211,7 +242,7 @@ func TestProbeKittyArtworkRejected(t *testing.T) {
 
 func TestProbeKittyArtworkSilentTerminal(t *testing.T) {
 	tty := &fakeProbeTTY{} // never answers anything
-	r := ProbeKittyArtwork("cover", image.NewRGBA(image.Rect(0, 0, 8, 8)), tty)
+	r := ProbeKittyArtwork("cover", image.NewRGBA(image.Rect(0, 0, 8, 8)), tty, 0, 0)
 	if r.TransmitReply != "" || r.PlacementReply != "" || r.TransmitOK() {
 		t.Fatalf("silent terminal produced verdicts: %+v", r)
 	}

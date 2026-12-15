@@ -81,7 +81,7 @@ func (h Home) View(th theme.Theme, width, height int) string {
 	}
 	if !h.AppOwnerNotPremium && h.AuthURL == "" {
 		if height >= 14 && width >= 38 {
-			lines = append([]string{SpectrumMark(th), ""}, lines...)
+			lines = append([]string{Overture(th, width, min(20, height-11)), ""}, lines...)
 		}
 		lines = append(lines, "")
 		for _, hint := range []Hint{{"P", "Browse Plex"}, {"/", "Search Spotify"}, {"Ctrl+L", "Connect Spotify"}, {"v", "Open spectrum"}, {"?", "All shortcuts"}} {

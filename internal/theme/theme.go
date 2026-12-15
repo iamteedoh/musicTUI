@@ -49,10 +49,10 @@ type Theme struct {
 	ProgressBg    lipgloss.Color
 }
 
-// ControlColors separates the quiet fills behind shortcuts and song rows
-// from the stronger surfaces used for tabs and dialogs.
+// ControlColors keeps shortcuts on the terminal background. Only the
+// selected row needs a fill.
 type ControlColors struct {
-	KeyBg, KeyFg, Label              lipgloss.Color
+	KeyFg, Label                     lipgloss.Color
 	RowBg, RowFg, RowDetail, RowMark lipgloss.Color
 }
 
@@ -110,12 +110,15 @@ func (t Theme) controlColors(termBg string) ControlColors {
 		c, _ := colorful.Hex(bg.BlendRgb(ink, amount).Hex())
 		return c
 	}
-	key, row := fill(.085), fill(.10)
+	// Keep the original key accent calibrated against its old tint. Check
+	// it against the actual terminal too, especially on mid-gray backgrounds.
+	keyInk := raiseContrast(ink, fill(.085), fgFloor)
+	row := fill(.10)
 	text := func(c, surface colorful.Color) lipgloss.Color {
 		return lipgloss.Color(raiseContrast(c, surface, fgFloor).Hex())
 	}
 	return ControlColors{
-		KeyBg: lipgloss.Color(key.Hex()), KeyFg: text(ink, key), Label: text(dim, bg),
+		KeyFg: text(keyInk, bg), Label: text(dim, bg),
 		RowBg: lipgloss.Color(row.Hex()), RowFg: text(fg, row),
 		RowDetail: text(dim.BlendRgb(fg, .38), row), RowMark: text(ink, row),
 	}

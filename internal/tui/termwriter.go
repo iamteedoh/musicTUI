@@ -5,10 +5,12 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 // TermWriter serializes every byte that reaches the terminal, and sequences
-// graphics payloads to land immediately after a frame rather than racing it.
+// graphics payloads with the frame that displays them.
 //
 // Bubble Tea flushes frames from its own goroutine under its own mutex. Kitty
 // and sixel payloads are written out of band, because they carry image data
@@ -18,9 +20,9 @@ import (
 // cells it occupies: whereupon the frame promptly erased it. That is why the
 // artwork flickered, showed torn bands, or vanished entirely (MUS-29).
 //
-// Queue stages a payload; Write flushes it directly after the frame bytes,
-// while still holding the lock. So the pixels are always painted onto cells the
-// terminal has already blanked, and nothing can interleave with them.
+// Sixel and iTerm2 paint after the frame blanks their cells. Kitty binds
+// a virtual placement to the frame's placeholders. Keep each complete
+// write under one lock so no other frame can interleave.
 //
 // It embeds *os.File because Bubble Tea type-asserts its output to term.File to
 // read the terminal size: a plain io.Writer wrapper would silently disable
@@ -29,6 +31,9 @@ type TermWriter struct {
 	*os.File
 
 	mu sync.Mutex
+	// Startup queries can be written after View has queued a cover but
+	// before the renderer switches to the screen that owns the image.
+	awaitAltScreen bool
 	// pending is the staged payload; atomic records that it must render
 	// together with the frame rather than merely after it (see QueueAtomic).
 	pending  []byte
@@ -67,8 +72,7 @@ const (
 
 func NewTermWriter(f *os.File) *TermWriter { return &TermWriter{File: f} }
 
-// Write emits p (a rendered frame), then any staged graphics payload, in one
-// write.
+// Write emits p (a rendered frame), then any staged graphics, in one write.
 //
 // A payload staged by QueueAtomic additionally wraps the pair in a
 // synchronized update: the frame's erase and the image's repaint have to reach
@@ -78,7 +82,24 @@ func NewTermWriter(f *os.File) *TermWriter { return &TermWriter{File: f} }
 func (t *TermWriter) Write(p []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.awaitAltScreen {
+		if !bytes.Contains(p, []byte(ansi.SetModeAltScreenSaveCursor)) {
+			return t.File.Write(p)
+		}
+		t.awaitAltScreen = false
+	}
 	syncFrame := t.atomic || (len(t.pending) == 0 && bytes.Contains(p, []byte("\r\n")))
+	insert := len(p)
+	if syncFrame {
+		// Bubble Tea v2 already synchronizes frames on terminals that
+		// advertise mode 2026. These sequences do not nest. Insert a
+		// cursor-positioned repaint just before the existing end marker.
+		// Kitty uploads stay outside the pair.
+		if end := bytes.LastIndex(p, []byte(endSyncUpdate)); end >= 0 && bytes.Contains(p[:end], []byte(beginSyncUpdate)) {
+			syncFrame = false
+			insert = end
+		}
+	}
 	if !syncFrame && len(t.pending) == 0 {
 		return t.File.Write(p)
 	}
@@ -87,23 +108,21 @@ func (t *TermWriter) Write(p []byte) (int, error) {
 	if syncFrame {
 		buf = append(buf, beginSyncUpdate...)
 	}
-	buf = append(buf, p...)
+	buf = append(buf, p[:insert]...)
 	buf = append(buf, t.pending...)
+	buf = append(buf, p[insert:]...)
 	if syncFrame {
 		buf = append(buf, endSyncUpdate...)
 	}
-	t.pending, t.atomic = nil, false
-	t.queuedAt = time.Time{}
-
 	if _, err := t.File.Write(buf); err != nil {
 		return 0, err
 	}
+	t.sentLocked()
 	// Report only the frame bytes: the caller handed us p, not the wrapper.
 	return len(p), nil
 }
 
-// Queue stages graphics escapes for the moment after the next frame; for
-// payloads the frame cannot damage, such as a kitty transmit or placement.
+// Queue stages graphics escapes for the moment after the next frame.
 func (t *TermWriter) Queue(seq string) { t.queue(seq, false) }
 
 // QueueAtomic stages graphics escapes that must render TOGETHER with the next
@@ -140,17 +159,24 @@ func (t *TermWriter) queue(seq string, atomic bool) {
 func (t *TermWriter) FlushStale(maxAge time.Duration) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if len(t.pending) == 0 || time.Since(t.queuedAt) < maxAge {
-		return
-	}
-	t.flushLocked()
-}
-
-func (t *TermWriter) flushLocked() {
-	if len(t.pending) == 0 {
+	if t.awaitAltScreen || t.queuedAt.IsZero() || time.Since(t.queuedAt) < maxAge {
 		return
 	}
 	_, _ = t.File.Write(t.pending)
+	t.sentLocked()
+}
+
+// On a static screen Kitty can finish decoding after it has scanned the
+// placeholder cells. Reassert just the final placement on the next frame
+// or idle flush. A placement-only write never schedules another one.
+func (t *TermWriter) sentLocked() {
+	if !t.atomic {
+		if i := bytes.LastIndex(t.pending, []byte("\x1b_Ga=p,")); i > 0 && bytes.Contains(t.pending[:i], []byte("\x1b_Ga=t,")) {
+			t.pending = bytes.Clone(t.pending[i:])
+			t.queuedAt = time.Now()
+			return
+		}
+	}
 	t.pending, t.atomic = nil, false
 	t.queuedAt = time.Time{}
 }

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
 )
 
@@ -32,6 +33,28 @@ func tempWriter(t *testing.T) (*TermWriter, func() string) {
 			t.Fatal(err)
 		}
 		return string(b)
+	}
+}
+
+func TestStartupQueriesKeepCoverOnPlayerScreen(t *testing.T) {
+	tw, read := tempWriter(t)
+	var app App
+	app.SetOutput(tw)
+	tw.Queue("<COVER>")
+	const queries = "\x1b[?2026$p\x1b[?2027$p"
+	if _, err := tw.Write([]byte(queries)); err != nil {
+		t.Fatal(err)
+	}
+	tw.FlushStale(0)
+	if got := read(); got != queries {
+		t.Fatalf("cover leaked onto the shell screen: %q", got)
+	}
+	const first = ansi.SetModeAltScreenSaveCursor + beginSyncUpdate + "<PLAYER>" + endSyncUpdate
+	if _, err := tw.Write([]byte(first)); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); got != queries+first+"<COVER>" {
+		t.Fatalf("cover missing from the first player frame: %q", got)
 	}
 }
 
@@ -88,6 +111,31 @@ func TestAtomicPayloadRendersWithTheFrame(t *testing.T) {
 	}
 }
 
+func TestRendererSynchronizedFrames(t *testing.T) {
+	start := "<alt>" + beginSyncUpdate + "songs\r\nselected"
+	end := endSyncUpdate + "<cursor>"
+	frame := start + end
+	for _, tt := range []struct{ name, want string }{
+		{"plain", frame},
+		{"sixel", start + "<SIXEL>" + end},
+		{"kitty", frame + "<KITTY>"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tw, read := tempWriter(t)
+			switch tt.name {
+			case "sixel":
+				tw.QueueAtomic("<SIXEL>")
+			case "kitty":
+				tw.Queue("<KITTY>")
+			}
+			n, err := tw.Write([]byte(frame))
+			if got := read(); err != nil || n != len(frame) || got != tt.want {
+				t.Fatalf("Write returned %d, %v, wrote %q, want %q", n, err, got, tt.want)
+			}
+		})
+	}
+}
+
 // Kitty payloads must go out EXACTLY as they did before synchronized output
 // existed. A kitty image rides on placeholder cells the terminal redraws
 // itself, so no frame can erase it and there is no gap to close; while the
@@ -107,6 +155,39 @@ func TestKittyTransmitIsNotSynchronized(t *testing.T) {
 	}
 	if got != "<FRAME>\x1b_Ga=t,q=2,f=100,i=42,m=0;PAYLOAD\x1b\\" {
 		t.Fatalf("kitty bytes were not passed through unchanged: %q", got)
+	}
+}
+
+func TestKittyPlacementRefreshOnce(t *testing.T) {
+	const upload = "\x1b_Ga=t,q=2,f=100,i=42,m=0;PAYLOAD\x1b\\"
+	const placement = "\x1b_Ga=p,q=2,U=1,i=42,p=1,c=38,r=17\x1b\\"
+	for _, idle := range []bool{false, true} {
+		tw, read := tempWriter(t)
+		tw.Queue(upload + placement)
+		want := upload + placement
+		if idle {
+			tw.FlushStale(0)
+		} else {
+			frame := beginSyncUpdate + "<frame>" + endSyncUpdate
+			if _, err := tw.Write([]byte(frame)); err != nil {
+				t.Fatal(err)
+			}
+			want = frame + want
+		}
+		if got := read(); got != want {
+			t.Fatalf("initial transfer %q, want %q", got, want)
+		}
+		tw.FlushStale(0)
+		tw.FlushStale(0)
+		if got := read(); got != want+placement {
+			t.Fatalf("expected a single placement refresh without uploading the image again, got %q", got)
+		}
+		tw.Queue(placement)
+		tw.FlushStale(0)
+		tw.FlushStale(0)
+		if got := read(); got != want+placement+placement {
+			t.Fatal("a resize scheduled unnecessary transfers")
+		}
 	}
 }
 

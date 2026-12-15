@@ -1,7 +1,7 @@
 package tui
 
 import (
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 // printableRune reports whether r may be inserted into a text input. It
@@ -11,20 +11,25 @@ func printableRune(r rune) bool {
 	return r >= 0x20 && r != 0x7f
 }
 
-// typedRunes returns the runes of a key event that represent characters the
-// user actually typed.
-//
-// On Windows, bubbletea reads the console directly rather than an ANSI stream:
-// it emits a KeyMsg for every key-down event except Shift, and its keyType()
-// falls through to KeyRunes for any key that carries no character. A bare
-// Ctrl, Alt, CapsLock or Win press therefore arrives as Runes: []rune{0}.
-// U+0000 is not whitespace, so it survives strings.TrimSpace and silently
-// corrupts the field: pressing Ctrl to paste a Spotify Client ID prefixed it
-// with a NUL and Spotify answered "Invalid client id" (MUS-23). The ANSI
-// reader used everywhere else never produces these events.
-func typedRunes(msg tea.KeyMsg) []rune {
-	out := make([]rune, 0, len(msg.Runes))
-	for _, r := range msg.Runes {
+// Keep pasted text available to fields, but never interpret it as a
+// shortcut, even when the clipboard contains exactly one letter.
+const pasteCode rune = -1
+
+func keyName(msg tea.KeyPressMsg) string {
+	if msg.Code == pasteCode {
+		return ""
+	}
+	if msg.Text == " " || msg.Code == tea.KeySpace && msg.Mod == 0 {
+		return " "
+	}
+	return msg.String()
+}
+
+// Only printable input belongs in fields. In particular, ignore bare
+// modifier events from Windows consoles and control bytes in pastes.
+func typedRunes(msg tea.KeyPressMsg) []rune {
+	out := make([]rune, 0, len(msg.Text))
+	for _, r := range msg.Text {
 		if printableRune(r) {
 			out = append(out, r)
 		}

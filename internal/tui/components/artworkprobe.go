@@ -43,12 +43,13 @@ type ProbeTTY interface {
 
 // KittyProbeReport is everything one probe run learned.
 type KittyProbeReport struct {
-	ID         uint32
-	SrcW, SrcH int
-	Cols, Rows int
-	PNGBytes   int
-	B64Chars   int
-	Chunks     int
+	ID             uint32
+	SrcW, SrcH     int
+	PixelW, PixelH int
+	Cols, Rows     int
+	PNGBytes       int
+	B64Chars       int
+	Chunks         int
 
 	// The APC-G reply payloads, e.g. "i=123;OK" or "i=123;EFBIG:…".
 	// Empty when no reply arrived; a terminal without kitty graphics
@@ -111,14 +112,15 @@ func kittyGraphicsReplies(buf []byte) []string {
 // ProbeKittyArtwork transmits img over tty exactly as the app's kitty tier
 // would (same id derivation from src, same PNG encode, chunking and virtual
 // placement), but verbose, and returns what the terminal said about it.
-// It cleans up after itself by deleting the transmitted image.
-func ProbeKittyArtwork(src string, img image.Image, tty ProbeTTY) KittyProbeReport {
+func ProbeKittyArtwork(src string, img image.Image, tty ProbeTTY, cellW, cellH int) KittyProbeReport {
 	bounds := img.Bounds()
 	r := KittyProbeReport{SrcW: bounds.Dx(), SrcH: bounds.Dy()}
 	r.ID = kittyImageID(src)
-	r.Cols, r.Rows = kittyGridSize(r.SrcW, r.SrcH, probePanelCols, probePanelRows)
+	r.Cols, r.Rows = kittyGrid(r.SrcW, r.SrcH, probePanelCols, probePanelRows, cellW, cellH)
 
-	tx, stats, err := kittyTransmit(r.ID, img, 0)
+	cover := kittyCover(img, cellW, cellH)
+	r.PixelW, r.PixelH = cover.Bounds().Dx(), cover.Bounds().Dy()
+	tx, stats, err := kittyTransmit(r.ID, cover, 0)
 	if err != nil {
 		r.EncodeErr = err
 		return r
