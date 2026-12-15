@@ -40,6 +40,9 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.YTDLPCookiesFrom != "" {
 		t.Fatalf("YTDLPCookiesFrom = %q, want empty (opt-in off by default)", cfg.YTDLPCookiesFrom)
 	}
+	if !cfg.TelemetryEnabled() {
+		t.Fatal("TelemetryEnabled() defaults to false, want true")
+	}
 }
 
 func TestNormalizeCookiesBrowser(t *testing.T) {
@@ -89,6 +92,22 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	got := Load()
 	if got != want {
 		t.Fatalf("Load() = %#v, want %#v", got, want)
+	}
+
+	// Verify HideTelemetry persists cleanly in both directions across restarts.
+	want.HideTelemetry = true
+	if err := Save(want); err != nil {
+		t.Fatalf("Save(HideTelemetry=true) error = %v", err)
+	}
+	if got := Load(); got.TelemetryEnabled() {
+		t.Fatal("expected TelemetryEnabled() == false after saving HideTelemetry=true")
+	}
+	want.HideTelemetry = false
+	if err := Save(want); err != nil {
+		t.Fatalf("Save(HideTelemetry=false) error = %v", err)
+	}
+	if got := Load(); !got.TelemetryEnabled() {
+		t.Fatal("expected TelemetryEnabled() == true after saving HideTelemetry=false")
 	}
 }
 

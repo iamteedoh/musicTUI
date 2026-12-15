@@ -273,15 +273,6 @@ func (a App) handleMixKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.notice("DJ Automix crossfades turned off")
 			return a, nil
 		}
-		if m.field == 0 || m.field == 1 {
-			if m.field == 0 && len(m.genres) > 0 {
-				m.genreIdx = (m.genreIdx + 1) % len(m.genres)
-			} else if len(m.eras) > 0 {
-				m.eraIdx = (m.eraIdx + 1) % len(m.eras)
-			}
-			m.confirmed = false
-			return a, nil
-		}
 		count := m.matchCount()
 		if count == 0 {
 			m.genreIdx, m.eraIdx = 0, 0
@@ -290,6 +281,7 @@ func (a App) handleMixKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if a.queue.Len() > 0 && !m.confirmed {
 			m.confirmed = true
+			m.field = 3
 			return a, nil
 		}
 		_, year, decade := m.selectedEra()
@@ -405,7 +397,7 @@ func (a App) mixView(w, h int) string {
 	if a.mix.confirmed {
 		lines = append(lines, " "+lipgloss.NewStyle().Foreground(th.Warning).Render("Press Enter again to replace the shared music queue."))
 	} else {
-		lines = append(lines, " "+dim.Render("Random order · equal-power crossfades · ←/→ adjust · x reset filters"))
+		lines = append(lines, " "+dim.Render("Random order · equal-power crossfades · ←/→ adjust · Enter start mix · x reset"))
 	}
 	if a.mix.index.partial {
 		lines = append(lines, " "+muted.Render("Some albums were unavailable. Using the tags found so far."))
