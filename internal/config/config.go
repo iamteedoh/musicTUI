@@ -101,7 +101,7 @@ type Config struct {
 	VisualizerResponse string        `toml:"visualizer_response,omitempty"`
 	NoVolumeReactive   bool          `toml:"no_volume_reactive,omitempty"`
 	VisualIntensity    int           `toml:"visual_intensity"`
-	HideTelemetry      bool          `toml:"hide_telemetry,omitempty"`
+	HideTelemetry      bool          `toml:"hide_telemetry"`
 	ShowEQ             bool          `toml:"show_eq,omitempty"`
 	HideSidePanel      bool          `toml:"hide_side_panel,omitempty"`
 	HideSidebar        bool          `toml:"hide_sidebar,omitempty"`
@@ -176,7 +176,7 @@ func Default() Config {
 		// (MUS-32). An explicit theme name in config.toml still wins.
 		Theme:           "auto",
 		VisualIntensity: 100,
-		HideTelemetry:   true,
+		HideTelemetry:   false,
 		TickRateMs:      33,
 		FrameRate:       60,
 		Volume:          75,
