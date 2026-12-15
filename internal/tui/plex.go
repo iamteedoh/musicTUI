@@ -99,6 +99,8 @@ type plexBrowser struct {
 	cancel               context.CancelFunc
 	generation           int
 	editOrig             *model.Track
+	editSeq              map[string]uint64
+	editCancel           map[string]context.CancelFunc
 }
 
 type connectSavedPlex struct{}

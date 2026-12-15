@@ -242,7 +242,7 @@ func (m Modal) View(th theme.Theme, width, height int) string {
 	case ModalConfirm:
 		content = m.viewConfirm(th, innerW)
 	case ModalInput:
-		content = m.viewInput(th, innerW)
+		content = m.viewInput(th, innerW, height)
 	case ModalPicker:
 		content = m.viewPicker(th, innerW, height/2)
 	}
@@ -367,7 +367,7 @@ func (m Modal) viewConfirm(th theme.Theme, width int) string {
 	return b.String()
 }
 
-func (m Modal) viewInput(th theme.Theme, width int) string {
+func (m Modal) viewInput(th theme.Theme, width, height int) string {
 	var b strings.Builder
 
 	title := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Render(m.Title)
@@ -376,17 +376,52 @@ func (m Modal) viewInput(th theme.Theme, width int) string {
 	if m.Error != "" {
 		b.WriteString(lipgloss.NewStyle().Foreground(th.Error).Width(width).Render(m.Error) + "\n")
 	}
-	b.WriteString("\n")
 
 	if len(m.Fields) > 0 {
-		for i, f := range m.Fields {
+		// Each field uses 2 lines (label + input). Reserve lines for border (2),
+		// title + rule (2), optional error (1), hint (1), and scroll cues (up to 2).
+		reserved := 6
+		if m.Error != "" {
+			reserved++
+		}
+		maxFields := len(m.Fields)
+		compact := height > 0 && height < len(m.Fields)*2+reserved+2
+		if compact {
+			avail := max(2, height-reserved-2)
+			maxFields = max(1, min(len(m.Fields), avail/2))
+		} else {
+			b.WriteString("\n")
+		}
+		start := 0
+		if maxFields < len(m.Fields) {
+			start = m.FocusField - maxFields/2
+			if start < 0 {
+				start = 0
+			}
+			if start+maxFields > len(m.Fields) {
+				start = len(m.Fields) - maxFields
+			}
+		}
+		end := start + maxFields
+		hint := lipgloss.NewStyle().Foreground(th.FgMuted).Italic(true)
+		if start > 0 {
+			b.WriteString(hint.Render("↑ more fields above") + "\n")
+		}
+		for i := start; i < end; i++ {
+			f := m.Fields[i]
 			m.renderField(&b, th, f.Label, f.Value, f.Cursor, m.FocusField == i, width)
 		}
-		b.WriteString("\n")
-		hint := lipgloss.NewStyle().Foreground(th.FgMuted).Italic(true)
+		if end < len(m.Fields) {
+			b.WriteString(hint.Render("↓ more fields below") + "\n")
+		}
+		if !compact {
+			b.WriteString("\n")
+		}
 		b.WriteString(hint.Render("Tab/↑↓ Field   Ctrl+U Clear   Enter Save   Esc Cancel"))
 		return b.String()
 	}
+
+	b.WriteString("\n")
 
 	m.renderField(&b, th, m.Input1Label, m.Input1, m.CursorPos1, m.FocusField == 0, width)
 	b.WriteString("\n")

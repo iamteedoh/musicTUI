@@ -310,6 +310,7 @@ type TrackEdit struct {
 	ArtistID    string
 	Title       string
 	Artist      string
+	PatchOnly   bool // when true, skip writing title/artist and only patch TrackNumber/Album/Year
 	Album       string
 	AlbumSet    bool
 	Year        int
@@ -318,6 +319,15 @@ type TrackEdit struct {
 	TrackNumber int
 	TrackNumSet bool
 }
+
+// AlbumUpdateError reports that track-level fields were saved to Plex,
+// while the follow-up parent album update failed.
+type AlbumUpdateError struct {
+	Err error
+}
+
+func (e *AlbumUpdateError) Error() string { return e.Err.Error() }
+func (e *AlbumUpdateError) Unwrap() error { return e.Err }
 
 // SortTitle returns the Plex-style sort title by stripping a leading English
 // article ("The ", "A ", "An ") when non-empty text follows it.
@@ -363,7 +373,7 @@ func (c *Client) UpdateTrack(ctx context.Context, edit TrackEdit) error {
 		return errors.New("Choose a Plex track to edit")
 	}
 	title := strings.TrimSpace(clean(edit.Title))
-	if title == "" {
+	if !edit.PatchOnly && title == "" {
 		return errors.New("Track title cannot be empty")
 	}
 	artist := strings.TrimSpace(clean(edit.Artist))
@@ -426,39 +436,44 @@ func (c *Client) UpdateTrack(ctx context.Context, edit TrackEdit) error {
 		return errors.New("Could not find the parent Plex artist for this album")
 	}
 
-	args := url.Values{
-		"type":                 {"10"},
-		"id":                   {key},
-		"includeExternalMedia": {"1"},
-		"title.value":          {title},
-		"title.locked":         {"1"},
-		"titleSort.value":      {SortTitle(title)},
-		"titleSort.locked":     {"1"},
-	}
-	if artist != "" {
-		args.Set("originalTitle.value", artist)
-		args.Set("originalTitle.locked", "1")
-	} else {
-		args.Set("originalTitle.value", "")
-		args.Set("originalTitle.locked", "0")
-	}
-	if edit.TrackNumSet {
-		if edit.TrackNumber > 0 {
-			args.Set("index.value", strconv.Itoa(edit.TrackNumber))
-			args.Set("index.locked", "1")
-		} else {
-			args.Set("index.value", "")
-			args.Set("index.locked", "0")
+	needTrackPut := !edit.PatchOnly || edit.TrackNumSet
+	if needTrackPut {
+		args := url.Values{
+			"type":                 {"10"},
+			"id":                   {key},
+			"includeExternalMedia": {"1"},
 		}
-	}
-	body, err := c.request(ctx, http.MethodPut, "/library/sections/"+section+"/all?"+args.Encode())
-	if err != nil {
-		if strings.Contains(err.Error(), "denied access") {
-			return errors.New("Plex denied editing this track. Only the server admin can update metadata.")
+		if !edit.PatchOnly {
+			args.Set("title.value", title)
+			args.Set("title.locked", "1")
+			args.Set("titleSort.value", SortTitle(title))
+			args.Set("titleSort.locked", "1")
+			if artist != "" {
+				args.Set("originalTitle.value", artist)
+				args.Set("originalTitle.locked", "1")
+			} else {
+				args.Set("originalTitle.value", "")
+				args.Set("originalTitle.locked", "0")
+			}
 		}
-		return err
+		if edit.TrackNumSet {
+			if edit.TrackNumber > 0 {
+				args.Set("index.value", strconv.Itoa(edit.TrackNumber))
+				args.Set("index.locked", "1")
+			} else {
+				args.Set("index.value", "")
+				args.Set("index.locked", "0")
+			}
+		}
+		body, err := c.request(ctx, http.MethodPut, "/library/sections/"+section+"/all?"+args.Encode())
+		if err != nil {
+			if strings.Contains(err.Error(), "denied access") {
+				return errors.New("Plex denied editing this track. Only the server admin can update metadata.")
+			}
+			return err
+		}
+		body.Close()
 	}
-	body.Close()
 
 	if needAlbum {
 		albumArgs := url.Values{
@@ -488,10 +503,16 @@ func (c *Client) UpdateTrack(ctx context.Context, edit TrackEdit) error {
 		}
 		ab, err := c.request(ctx, http.MethodPut, "/library/sections/"+section+"/all?"+albumArgs.Encode())
 		if err != nil {
+			var albumErr error
 			if strings.Contains(err.Error(), "denied access") {
-				return errors.New("Track saved, but Plex denied editing the album.")
+				albumErr = errors.New("Track saved, but Plex denied editing the album.")
+			} else {
+				albumErr = fmt.Errorf("Track saved, but updating the album failed: %w", err)
 			}
-			return fmt.Errorf("Track saved, but updating the album failed: %w", err)
+			if needTrackPut {
+				return &AlbumUpdateError{Err: albumErr}
+			}
+			return albumErr
 		}
 		ab.Close()
 	}

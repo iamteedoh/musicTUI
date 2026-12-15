@@ -168,6 +168,50 @@ func primaryArtist(s string) string {
 	return normMeta(s)
 }
 
+func stripTitleSuffix(s string) string {
+	s = strings.TrimSpace(stripParens(s))
+	low := strings.ToLower(s)
+	// Strip trailing edition / remaster / featured suffixes separated by " - " or " / ".
+	for _, sep := range []string{" - ", " – ", " — ", " / "} {
+		if i := strings.Index(low, sep); i > 0 {
+			tail := strings.TrimSpace(low[i+len(sep):])
+			for _, kw := range []string{
+				"remaster", "mono", "stereo", "single", "radio", "edit", "version",
+				"mix", "remix", "live", "acoustic", "demo", "bonus", "deluxe",
+				"explicit", "clean", "album", "original", "anniversary", "feat", "ft.",
+			} {
+				if strings.Contains(tail, kw) {
+					s = strings.TrimSpace(s[:i])
+					low = strings.ToLower(s)
+					break
+				}
+			}
+		}
+	}
+	for _, sep := range []string{" feat.", " feat ", " ft.", " ft ", " featuring "} {
+		if i := strings.Index(low, sep); i > 0 {
+			s = strings.TrimSpace(s[:i])
+			low = strings.ToLower(s)
+		}
+	}
+	return s
+}
+
+func matchTitleScore(want, got string) int {
+	wFull, gFull := normMeta(want), normMeta(got)
+	if wFull == "" || gFull == "" {
+		return -1
+	}
+	if wFull == gFull {
+		return 50
+	}
+	wCore, gCore := normMeta(stripTitleSuffix(want)), normMeta(stripTitleSuffix(got))
+	if wCore != "" && wCore == gCore {
+		return 42
+	}
+	return -1
+}
+
 func matchTextScore(want, got string, minSubLen int) int {
 	wFull, gFull := normMeta(want), normMeta(got)
 	if wFull == "" || gFull == "" {
@@ -189,7 +233,7 @@ func matchTextScore(want, got string, minSubLen int) int {
 }
 
 func scoreCandidate(q TrackLookup, candTitle, candArtist, candAlbum string, candYear int, candDurationMS int64) int {
-	tScore := matchTextScore(q.Title, candTitle, 4)
+	tScore := matchTitleScore(q.Title, candTitle)
 	if tScore < 0 {
 		return -1
 	}

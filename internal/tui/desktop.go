@@ -519,11 +519,15 @@ func (a App) act(x Action) (tea.Model, tea.Cmd) {
 			a.changeSetting(1)
 		} else if x.Key == "autoEnrichPlex" {
 			a.config.NoAutoEnrichPlex = !a.config.NoAutoEnrichPlex
-			_ = config.Save(a.config)
+			saveErr := config.Save(a.config)
+			stateLabel := "Off"
 			if a.config.AutoEnrichPlexEnabled() {
-				a.notice("Auto-enrich edited Plex tracks · On")
+				stateLabel = "On"
+			}
+			if saveErr != nil {
+				a.notice("Auto-enrich edited Plex tracks · " + stateLabel + " (could not save config)")
 			} else {
-				a.notice("Auto-enrich edited Plex tracks · Off")
+				a.notice("Auto-enrich edited Plex tracks · " + stateLabel)
 			}
 		} else if x.Key == "spotifyBackend" {
 			if strings.EqualFold(strings.TrimSpace(x.Text), "soloist") || (x.Text == "" && !strings.EqualFold(strings.TrimSpace(a.config.Spotify.Backend), "soloist")) {

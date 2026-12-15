@@ -45,7 +45,7 @@ type App struct {
 	checkpoint                                   *[32]byte
 	resumePending, plexRestored, spotifyRestored bool
 	pendingPlaylist, pendingSong, pendingLiked   string
-	pendingShufflePlay                           bool
+	pendingShuffle                               pendingShuffleIntent
 	previewURL, previewTarget                    string
 	previewAt                                    time.Time
 	plex                                         plexBrowser
@@ -1055,8 +1055,8 @@ func (a App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return a, FetchPlaylistTracksCmd(a.client, msg.PlaylistID, len(a.playlist.Tracks))
 		}
 		a.playlist.TracksLoading = false
-		if a.pendingShufflePlay {
-			a.pendingShufflePlay = false
+		if a.pendingShuffle.matches(false, msg.PlaylistID) {
+			a.pendingShuffle = pendingShuffleIntent{}
 			if len(a.playlist.Tracks) > 0 {
 				return a.shufflePlay(a.playlist.Tracks)
 			}
@@ -2692,7 +2692,9 @@ func (a *App) changeSetting(delta int) {
 		_ = config.Save(a.config)
 	case "auto_enrich_plex":
 		a.config.NoAutoEnrichPlex = !a.config.NoAutoEnrichPlex
-		_ = config.Save(a.config)
+		if err := config.Save(a.config); err != nil {
+			a.notice("Auto-enrich changed for this session, but could not save config")
+		}
 	case "visualizer_scene":
 		if delta >= 0 {
 			a.viz.NextStyle()
@@ -2935,14 +2937,16 @@ func (a App) handlePlaylistKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "k", "up":
 		a.playlist.Up()
 	case "enter":
-		a.pendingShufflePlay = false
+		if !a.pendingShuffle.plex {
+			a.pendingShuffle = pendingShuffleIntent{}
+		}
 		if id, ok := a.playlist.Select(); ok && a.client != nil {
 			return a, FetchPlaylistTracksCmd(a.client, id, 0)
 		}
 	case "Z":
 		if a.playlist.Mode == components.PlaylistModeList {
 			if id, ok := a.playlist.Select(); ok && a.client != nil {
-				a.pendingShufflePlay = true
+				a.pendingShuffle = pendingShuffleIntent{active: true, plex: false, playlistID: id}
 				return a, FetchPlaylistTracksCmd(a.client, id, 0)
 			}
 		}
@@ -2980,7 +2984,9 @@ func (a App) handlePlaylistKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		a.modal.ShowConfirm("Restore Playlists", msg, components.ActionRestorePlaylists, "")
 	case "esc", "h":
 		a.pendingSong = ""
-		a.pendingShufflePlay = false
+		if !a.pendingShuffle.plex {
+			a.pendingShuffle = pendingShuffleIntent{}
+		}
 		if !a.playlist.Back() {
 			a.focus = model.FocusSidebar
 		}

@@ -78,6 +78,7 @@ let state = {},
   filterTimer,
   modalType = '',
   editingTrackID = '',
+  editingTrackSource = '',
   reply = Promise.resolve(),
   dragging = false,
   sliding = false
@@ -384,7 +385,7 @@ function render(data) {
   text('#artist', s?.Artist || (data.Busy ? 'Connecting to Plex' : 'Listen with Plex or Spotify'))
   text('#album', s?.Album)
   update($('#art'), art(s))
-  const editBtn = s?.Plex && !data.Broadcast && data.Plex ? btn('editSong', 'Edit info', 'pencil') : ''
+  const editBtn = s?.Editable && !data.Broadcast && data.Plex ? btn('editSong', 'Edit info', 'pencil') : ''
   update(
     $('#songActions'),
     data.Broadcast
@@ -950,7 +951,10 @@ function page() {
       option('Theme', btn('themes', chosenTheme(a.Theme)?.Name || 'Auto', 'palette')) +
       sourceSettings() +
       option('Check duplicate playlists on startup', btn('duplicates', a.Check ? 'On' : 'Off')) +
-      option('Auto-pull missing Plex album, year & track # on edit', btn('autoEnrichPlex', a.AutoEnrichPlex ? 'On' : 'Off')) +
+      option(
+        'Auto-pull missing Plex album, year & track # on edit (queries iTunes / MusicBrainz with title & artist)',
+        btn('autoEnrichPlex', a.AutoEnrichPlex ? 'On' : 'Off'),
+      ) +
       option(
         'Lyrics timing',
         btn('earlier', '−100 ms') +
@@ -1080,9 +1084,10 @@ function rowData(op, i) {
   if (op === 'row') return (state.Rows || []).find((r) => r.Index === i)
   return null
 }
-function openPlexEdit(r) {
-  if (!r?.Plex || !r.ID || !state.Plex) return
+function openPlexEdit(r, source = 'row') {
+  if (!r?.Editable || !r.ID || !state.Plex) return
   editingTrackID = r.ID
+  editingTrackSource = source
   const html =
     field('title', 'Title', false, r.Name || '') +
     field('artist', 'Artist', false, r.Artist || '') +
@@ -1091,7 +1096,7 @@ function openPlexEdit(r) {
     field('year', 'Year', false, r.Year ? String(r.Year) : '') +
     field('trackNum', 'Track #', false, r.TrackNum ? String(r.TrackNum) : '') +
     '</div>' +
-    '<p class="editHint">Changes write back to Plex and lock edited fields. Leave album, year, or track # blank to pull them automatically from the web using title and artist.</p>' +
+    '<p class="editHint">Changes write back to Plex and lock edited fields. When auto-pull is enabled in Settings, blank album, year, or track # fields query iTunes/MusicBrainz using title and artist.</p>' +
     '<p class="error" id="editError"></p>'
   showDialog('plexEdit', 'Edit Plex track info', html, btn('cancel', 'Cancel') + primary('savePlexEdit', 'Save to Plex'))
 }
@@ -1114,7 +1119,7 @@ function options(anchor, op, i) {
     ...songActions,
     ['do:' + id + ':S', 'Save to playlist', 'bookmark-plus'],
   ]
-  if (entry?.Plex && state.Plex) {
+  if (entry?.Editable && state.Plex) {
     items.push(['editRow:' + op + ':' + i, 'Edit track info', 'pencil'])
   }
   if (view === 'lists' && op === 'row' && !state.PlexLists) {
@@ -1298,9 +1303,9 @@ function run(cmd, el) {
       cancel()
       return send('login', 'quick')
     case 'editSong':
-      return openPlexEdit(a.Song)
+      return openPlexEdit(a.Song, 'song')
     case 'editRow':
-      return openPlexEdit(rowData(id, i))
+      return openPlexEdit(rowData(id, i), id)
     case 'savePlexEdit': {
       const val = (f) => dialog.querySelector(`[data-field="${f}"]`)?.value || ''
       const title = val('title').trim(),
@@ -1322,9 +1327,18 @@ function run(cmd, el) {
         return
       }
       const targetID = editingTrackID
+      const targetSource = editingTrackSource
       cancel()
       return send('plexEdit', '', 0, {
-        Text: JSON.stringify({ ID: targetID, Title: title, Artist: artist, Album: album, Year: year, TrackNum: trackNum }),
+        Text: JSON.stringify({
+          ID: targetID,
+          Source: targetSource,
+          Title: title,
+          Artist: artist,
+          Album: album,
+          Year: year,
+          TrackNum: trackNum,
+        }),
       })
     }
     case 'cancel':
@@ -1643,9 +1657,9 @@ document.addEventListener('keydown', (e) => {
       send(op, k, +idx)
       return
     }
-    if (k === 'e' && state.Plex && rowData(op, +idx)?.Plex) {
+    if (k === 'e' && state.Plex && rowData(op, +idx)?.Editable) {
       e.preventDefault()
-      openPlexEdit(rowData(op, +idx))
+      openPlexEdit(rowData(op, +idx), op)
       return
     }
     if (
@@ -1703,7 +1717,8 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'l') navigate('lyrics')
   else if (k === 'F2') navigate('lists')
   else if (k === 'P') navigate('plex')
-  else if (k === 'e' && view === 'player' && state.Song?.Plex && state.Plex && !state.Broadcast) openPlexEdit(state.Song)
+  else if (k === 'e' && view === 'player' && state.Song?.Editable && state.Plex && !state.Broadcast)
+    openPlexEdit(state.Song, 'song')
   else if (k === '?' || k === 'F1') navigate('keys')
   else if (['r', 's', 'n', 'p', '+', '=', '-', '[', ']', '{', '}', '\\'].includes(k)) transport(k)
   else return

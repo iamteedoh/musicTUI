@@ -275,17 +275,17 @@ func TestPlexTrackEditAutoEnrichesMissingMetadata(t *testing.T) {
 		t.Fatal("enrichment should not run when NoAutoEnrichPlex is true")
 	}
 
-	// Also verify correcting Title/Artist on a solo track with a wrong non-generic
-	// album, year, and track # still automatically pulls the real web metadata!
+	// Verify correcting a typo in Title/Artist preserves already-populated non-generic
+	// album, year, and track # instead of silently overwriting valid metadata.
 	a.config.NoAutoEnrichPlex = false
 	a.plex.all[0] = model.Track{
 		ID:          "plex:10",
-		Name:        "Wrong Song Rip",
+		Name:        "Bohemian Rapsody",
 		PlexPart:    "/library/parts/10/a.mp3",
-		Artists:     []model.Artist{{ID: "9", Name: "Wrong Artist"}},
-		Album:       &model.AlbumRef{ID: "50", Name: "Some Random Rip Folder"},
-		Year:        2023,
-		TrackNumber: 1,
+		Artists:     []model.Artist{{ID: "9", Name: "Quen"}},
+		Album:       &model.AlbumRef{ID: "50", Name: "Custom Live Recording"},
+		Year:        1986,
+		TrackNumber: 5,
 		Duration:    355 * time.Second,
 	}
 	a.plex.filter()
@@ -297,13 +297,11 @@ func TestPlexTrackEditAutoEnrichesMissingMetadata(t *testing.T) {
 	a = m.(App)
 	m, enrichCmd = a.Update(saveCmd())
 	a = m.(App)
-	if enrichCmd == nil || !strings.Contains(a.status, "looking up") {
-		t.Fatalf("expected enrichment cmd + live status, got cmd=%v status=%q", enrichCmd != nil, a.status)
+	if enrichCmd != nil {
+		t.Fatal("populated non-generic album/year/track # should be preserved on typo fix")
 	}
-	m, _ = a.Update(enrichCmd())
-	a = m.(App)
-	if a.plex.all[0].Album.Name != "A Night at the Opera" || a.plex.all[0].Year != 1975 || a.plex.all[0].TrackNumber != 11 {
-		t.Fatalf("solo track identity change did not pull real metadata: %+v", a.plex.all[0])
+	if a.plex.all[0].Album.Name != "Custom Live Recording" || a.plex.all[0].Year != 1986 || a.plex.all[0].TrackNumber != 5 {
+		t.Fatalf("populated metadata was unexpectedly modified: %+v", a.plex.all[0])
 	}
 
 	// Verify clearing Album on a track inside a shared/catch-all Plex album (>1 tracks)
@@ -435,8 +433,8 @@ func TestTUIShuffleToggleAndShufflePlayFromAnySource(t *testing.T) {
 	a.openPlaylists()
 	m, _ = a.Update(tea.KeyPressMsg{Text: "Z"})
 	a = m.(App)
-	if !a.pendingShufflePlay {
-		t.Fatal("Z on Plex playlist list did not arm pendingShufflePlay")
+	if !a.pendingShuffle.matches(true, "77") {
+		t.Fatal("Z on Plex playlist list did not arm pendingShuffle for Plex playlist 77")
 	}
 	m, _ = a.receivedPlexLists(plexListsResult{
 		client:   a.plex.client,
@@ -445,8 +443,8 @@ func TestTUIShuffleToggleAndShufflePlayFromAnySource(t *testing.T) {
 		tracks:   a.plex.all,
 	})
 	a = m.(App)
-	if a.pendingShufflePlay || !a.queue.Shuffle || a.queue.Len() != len(a.plex.all) {
-		t.Fatalf("pendingShufflePlay did not start shuffled Plex playlist: pending=%v shuffle=%v len=%d", a.pendingShufflePlay, a.queue.Shuffle, a.queue.Len())
+	if a.pendingShuffle.active || !a.queue.Shuffle || a.queue.Len() != len(a.plex.all) {
+		t.Fatalf("pendingShuffle did not start shuffled Plex playlist: pending=%+v shuffle=%v len=%d", a.pendingShuffle, a.queue.Shuffle, a.queue.Len())
 	}
 
 	// Verify streaming list shuffle toggle & wrap-around.

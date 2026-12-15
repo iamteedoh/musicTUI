@@ -8,6 +8,7 @@ package plex
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,28 +33,26 @@ func overrideKey(server, trackID string) string {
 	return strings.TrimRight(strings.TrimSpace(server), "/") + "|" + strings.TrimSpace(trackID)
 }
 
-func loadOverrideMap() map[string]TrackOverride {
-	dir, err := config.ConfigDir()
-	if err != nil {
-		return map[string]TrackOverride{}
-	}
+func loadOverrideMap(dir string) (map[string]TrackOverride, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "plex_overrides.json"))
 	if err != nil {
-		return map[string]TrackOverride{}
+		if errors.Is(err, os.ErrNotExist) {
+			return map[string]TrackOverride{}, nil
+		}
+		return nil, err
 	}
 	var m map[string]TrackOverride
-	if json.Unmarshal(b, &m) != nil || m == nil {
-		return map[string]TrackOverride{}
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, err
 	}
-	return m
+	if m == nil {
+		m = map[string]TrackOverride{}
+	}
+	return m, nil
 }
 
-func writeOverrideMap(m map[string]TrackOverride) error {
-	dir, err := config.ConfigDir()
-	if err != nil {
-		return err
-	}
-	if err = os.MkdirAll(dir, 0700); err != nil {
+func writeOverrideMap(dir string, m map[string]TrackOverride) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(dir, ".plex-overrides-*")
@@ -73,47 +72,85 @@ func writeOverrideMap(m map[string]TrackOverride) error {
 	return os.Rename(f.Name(), filepath.Join(dir, "plex_overrides.json"))
 }
 
+func mutateOverrides(fn func(m map[string]TrackOverride) bool) error {
+	dir, err := config.ConfigDir()
+	if err != nil {
+		return err
+	}
+	overrideMu.Lock()
+	defer overrideMu.Unlock()
+	unlock, err := lockOverridesFile(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	m, err := loadOverrideMap(dir)
+	if err != nil {
+		return err
+	}
+	if !fn(m) {
+		return nil
+	}
+	return writeOverrideMap(dir, m)
+}
+
 // SaveTrackOverride merges and persists a per-track album/year override.
 func SaveTrackOverride(server, trackID string, ov TrackOverride) error {
 	if strings.TrimSpace(server) == "" || strings.TrimSpace(trackID) == "" {
 		return nil
 	}
-	overrideMu.Lock()
-	defer overrideMu.Unlock()
-	m := loadOverrideMap()
-	k := overrideKey(server, trackID)
-	cur := m[k]
-	if ov.AlbumSet {
-		cur.Album = clean(ov.Album)
-		cur.AlbumSet = true
-	}
-	if ov.YearSet {
-		cur.Year = ov.Year
-		cur.YearSet = true
-	}
-	if !cur.AlbumSet && !cur.YearSet {
-		delete(m, k)
-	} else {
-		m[k] = cur
-	}
-	return writeOverrideMap(m)
+	return mutateOverrides(func(m map[string]TrackOverride) bool {
+		k := overrideKey(server, trackID)
+		cur := m[k]
+		if ov.AlbumSet {
+			cur.Album = clean(ov.Album)
+			cur.AlbumSet = true
+		}
+		if ov.YearSet {
+			cur.Year = ov.Year
+			cur.YearSet = true
+		}
+		if !cur.AlbumSet && !cur.YearSet {
+			delete(m, k)
+		} else {
+			m[k] = cur
+		}
+		return true
+	})
 }
 
-// DeleteTrackOverride removes any stored local override for a track (e.g. after
-// a successful direct write to a solo or single-artist Plex album).
+// ClearTrackOverrideFields clears only the specified local override fields
+// after they have been written directly to Plex, removing the entry once empty.
+func ClearTrackOverrideFields(server, trackID string, clearAlbum, clearYear bool) error {
+	if strings.TrimSpace(server) == "" || strings.TrimSpace(trackID) == "" || (!clearAlbum && !clearYear) {
+		return nil
+	}
+	return mutateOverrides(func(m map[string]TrackOverride) bool {
+		k := overrideKey(server, trackID)
+		cur, ok := m[k]
+		if !ok {
+			return false
+		}
+		if clearAlbum {
+			cur.Album = ""
+			cur.AlbumSet = false
+		}
+		if clearYear {
+			cur.Year = 0
+			cur.YearSet = false
+		}
+		if !cur.AlbumSet && !cur.YearSet {
+			delete(m, k)
+		} else {
+			m[k] = cur
+		}
+		return true
+	})
+}
+
+// DeleteTrackOverride removes any stored local override for a track.
 func DeleteTrackOverride(server, trackID string) error {
-	if strings.TrimSpace(server) == "" || strings.TrimSpace(trackID) == "" {
-		return nil
-	}
-	overrideMu.Lock()
-	defer overrideMu.Unlock()
-	m := loadOverrideMap()
-	k := overrideKey(server, trackID)
-	if _, ok := m[k]; !ok {
-		return nil
-	}
-	delete(m, k)
-	return writeOverrideMap(m)
+	return ClearTrackOverrideFields(server, trackID, true, true)
 }
 
 // ApplyTrackOverrides overlays any saved per-track album/year overrides onto
@@ -123,10 +160,14 @@ func ApplyTrackOverrides(server string, tracks []model.Track) bool {
 	if strings.TrimSpace(server) == "" || len(tracks) == 0 {
 		return false
 	}
+	dir, err := config.ConfigDir()
+	if err != nil {
+		return false
+	}
 	overrideMu.Lock()
-	m := loadOverrideMap()
+	m, err := loadOverrideMap(dir)
 	overrideMu.Unlock()
-	if len(m) == 0 {
+	if err != nil || len(m) == 0 {
 		return false
 	}
 	changed := false

@@ -130,9 +130,10 @@ type row struct {
 	Year                               int
 	TrackNum                           uint32
 	Plex                               bool
+	Editable                           bool
 }
 
-func (idx artIndex) track(t model.Track, c *plex.Client, i int) row {
+func (idx artIndex) track(t model.Track, c, activePlex *plex.Client, i int) row {
 	r := row{
 		ID:       t.ID,
 		Kind:     "track",
@@ -143,6 +144,7 @@ func (idx artIndex) track(t model.Track, c *plex.Client, i int) row {
 		Year:     t.Year,
 		TrackNum: t.TrackNumber,
 		Plex:     t.PlexPart != "",
+		Editable: t.PlexPart != "" && activePlex != nil && (c == nil || c == activePlex),
 	}
 	if !r.Plex {
 		c = nil
@@ -291,7 +293,7 @@ func (d *Desktop) snapshot() data {
 		if a.playback.Track != nil || !a.queue.IsEmpty() {
 			c = a.queuePlex
 		}
-		s["Song"] = art.track(*t, c, -1)
+		s["Song"] = art.track(*t, c, b.client, -1)
 	}
 	var choices []string
 	if b.stage == plexPicker {
@@ -315,7 +317,7 @@ func (d *Desktop) snapshot() data {
 	var q []row
 	start := max(0, min(d.queuePage, a.queue.Len()-1))
 	for i := start; i < min(a.queue.Len(), start+pageSize); i++ {
-		q = append(q, art.track(a.queue.Tracks[i], a.queuePlex, i))
+		q = append(q, art.track(a.queue.Tracks[i], a.queuePlex, b.client, i))
 	}
 	s["Queue"], s["QueueStart"] = q, start
 	var tracks []model.Track
@@ -361,7 +363,7 @@ func (d *Desktop) snapshot() data {
 	for i := start; i < min(total, start+pageSize); i++ {
 		r := row{Index: i}
 		if tracks != nil {
-			r = art.track(tracks[i], b.client, i)
+			r = art.track(tracks[i], b.client, b.client, i)
 		} else if lists != nil {
 			pl := lists[i]
 			r.Kind, r.Name, r.Artist = "playlist", pl.Name, fmt.Sprintf("%d tracks", pl.TrackCount)
@@ -374,7 +376,7 @@ func (d *Desktop) snapshot() data {
 			r.Kind = kind
 			switch v := item.(type) {
 			case model.Track:
-				r = art.track(v, nil, i)
+				r = art.track(v, nil, b.client, i)
 			case model.Album:
 				r.Name, r.Art = v.Name, art.register(nil, v.ImageURL)
 			case model.Artist:
@@ -395,7 +397,7 @@ func (d *Desktop) snapshot() data {
 				continue
 			}
 			seen[t.Album.Name] = true
-			picks = append(picks, art.track(t, b.client, i))
+			picks = append(picks, art.track(t, b.client, b.client, i))
 			if len(picks) == 12 {
 				break
 			}

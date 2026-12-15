@@ -115,4 +115,15 @@ func TestEnrichTrackPrefersStudioAlbumOverCompilations(t *testing.T) {
 	if got.Album != "Rio (Remastered)" || got.Year != 1982 || got.ReleaseDate != "1982-05-10" || got.TrackNumber != 4 {
 		t.Fatalf("expected studio album Rio #4 instead of compilation #13, got: %+v", got)
 	}
+
+	// Reject substring-only title containment ("Home" must not match "Homecoming").
+	if score := matchTitleScore("Home", "Homecoming"); score >= 0 {
+		t.Fatalf("expected Home vs Homecoming rejected, got score %d", score)
+	}
+	if score := matchTitleScore("Home", "Home (2011 Remaster)"); score < 0 {
+		t.Fatalf("expected recognized edition suffix to match, got %d", score)
+	}
+	if score := matchTitleScore("Home", "Home - Radio Edit"); score < 0 {
+		t.Fatalf("expected dash edition suffix to match, got %d", score)
+	}
 }
