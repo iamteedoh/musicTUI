@@ -246,7 +246,12 @@ release updater is for the terminal player.
   - **Song links**: Accepts one track link per line (requires `ytmusicapi`, saves a local track list up to 250 songs).
   - **Takeout CSV**: Reads a playlist’s `-videos.csv` from [Google Takeout](https://takeout.google.com/) (up to 250 songs / 512 KiB) so private playlists can stay private.
 - **Streaming Lyrics & Resilient Playback**: **Lyrics** automatically looks up YouTube Music and SoundCloud songs on [LRCLIB](https://lrclib.net/) by title, artist, duration, and album. **SoundCloud** supports searches, public tracks, and set links; **iHeartRadio** searches live stations. All streams route through **Now playing**, the 10-band EQ, visualizers, and telemetry meters. If a stream drops early, playback attempts one automatic reconnect at the stopped timestamp. Press **`x`** (musicTUI) or **End stream** (musicGUI) to return cleanly to your paused Plex/Spotify queue.
-- **Terms & External Players**: Streaming sources are unofficial public integrations using no sign-in, browser cookies, or subscription access; only play streams you have permission to access and review the [YouTube terms on automated access](https://www.youtube.com/static?template=terms). **Pandora and TIDAL** open in their own web players (embedded in the Linux desktop window in musicGUI, which requires `gst-plugins-good gst-libav` on Arch or `gstreamer1.0-plugins-good gstreamer1.0-libav` on Debian/Ubuntu, and a browser launcher in musicTUI). Their audio stays outside the native EQ, visualizer, and Automix. [TIDAL lists Linux as unsupported](https://support.tidal.com/hc/en-us/articles/115005872445-System-Requirements).
+- **Terms, Opt-In Browser Cookies & External Players**: By default, streaming sources are strictly anonymous public integrations using `--no-cookies` (no browser cookies or account credentials). If you want to stream **private/signed-in YouTube Music playlists, Music Premium-only tracks, or SoundCloud Go+ tracks** and reduce YouTube bot checks, you can explicitly opt in to browser cookies via **Settings → YT Music / SoundCloud browser cookies (opt-in)** or by setting `yt_dlp_cookies_from = "firefox"` (or `"chrome"`, `"chromium"`, `"brave"`, `"edge"`, `"vivaldi"`, `"opera"`, `"safari"`, or `"browser:profile"`) in `config.toml`.
+  > [!WARNING]
+  > **Opt-In Browser Cookies Trade-Offs (Off by Default):**
+  > - **Local browser access:** `yt-dlp` reads your browser's local cookie store (`--cookies-from-browser`). On Linux with Chromium-based browsers, you may need `python-secretstorage` / an unlocked desktop keyring; on Windows/macOS or while Chromium is open, the cookie SQLite database can occasionally lock and require closing the browser.
+  > - **Terms & account risk:** Automated access using personal session cookies sits in a gray area under the [YouTube terms on automated access](https://www.youtube.com/static?template=terms). Heavy or automated requests with personal cookies carry a risk of temporary account throttling or restrictions. Use a secondary profile or leave cookies **Off** (the default) with Google OAuth + Unlisted/Takeout CSV if you prefer zero cookie access.
+  **Pandora and TIDAL** open in their own web players (embedded in the Linux desktop window in musicGUI, which requires `gst-plugins-good gst-libav` on Arch or `gstreamer1.0-plugins-good gstreamer1.0-libav` on Debian/Ubuntu, and a browser launcher in musicTUI). Their audio stays outside the native EQ, visualizer, and Automix. [TIDAL lists Linux as unsupported](https://support.tidal.com/hc/en-us/articles/115005872445-System-Requirements).
 
 ### Desktop shortcuts and visualizers
 
@@ -292,9 +297,29 @@ Plex playback streams original files through the embedded decoder. FLAC, MP3, AA
 
 ## Setting Up Spotify
 
-For Spotify playback, create a Spotify Developer App to authorize access to your music.
+musicTUI supports **Spotify Premium** with two sign-in options and two playback backends:
 
-### Step 1: Create a Spotify Developer App
+- **Bring your own Spotify Developer App (Recommended):** Dedicated rate-limit quota. Automatic 10-result page stitching keeps search working cleanly under Spotify's Feb 2026 Development Mode limits, and HTTP `429 Too Many Requests` responses retry with `Retry-After` backoff.
+- **Quick Sign-In (`D` on the welcome screen):** Uses the shared open-source `librespot` Client ID with zero Developer Dashboard setup. Great for trying musicTUI immediately, though heavy traffic across shared clients can hit Spotify `429` rate limits.
+
+### Playback Backends: Built-In `librespot` vs Optional `Spotify Soloist`
+
+| Feature | `librespot` (default) | `soloist` (optional) |
+|---|---|---|
+| Audio quality | Up to 320 kbps Ogg Vorbis | Up to **24-bit / 44.1 kHz lossless FLAC** |
+| External binary | None (embedded Rust bridge) | Official Spotify `soloist` binary (90-day build lifetime) |
+| `aes key` refusals | Affected accounts may fail with audio-key errors | Uses Spotify's official playback engine |
+| 10-band EQ, 14 visualizers & meters | Linux, macOS, Windows | **Linux via PipeWire capture** (`pactl` + `parec`/`pw-record`); direct OS audio on macOS/Windows |
+
+To enable the optional **Spotify Soloist** backend:
+1. Download the official binary: `musicTUI --soloist-install`
+2. Generate a personal Soloist API key at **https://developer.spotify.com/dashboard/soloist** and set `soloist_api_key = "..."` under `[spotify]` in `config.toml` (or export `SOLOIST_API_KEY`).
+3. Pair once via Spotify Connect on your LAN: `musicTUI --soloist-pair`
+4. Switch **Settings → Spotify playback backend** to **Soloist (official lossless)** (or set `backend = "soloist"` under `[spotify]`). Check readiness anytime with `musicTUI --soloist-status`.
+
+> **Note:** Official Soloist builds expire 90 days after Spotify builds them; re-run `musicTUI --soloist-install` whenever `--soloist-status` warns of expiry (your pairing and API key stay intact).
+
+### Step 1: Create a Spotify Developer App (Recommended)
 
 1. Open your web browser and go to: **https://developer.spotify.com/dashboard**
 2. Log in with your Spotify account.

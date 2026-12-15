@@ -15,6 +15,7 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"github.com/iamteedoh/musicTUI/internal/importbackend"
 	"github.com/iamteedoh/musicTUI/internal/importcore/oauth"
 	"github.com/iamteedoh/musicTUI/internal/model"
+	sp "github.com/iamteedoh/musicTUI/internal/spotify"
 	"github.com/iamteedoh/musicTUI/internal/studio"
 	"github.com/iamteedoh/musicTUI/internal/termcap"
 	"github.com/iamteedoh/musicTUI/internal/theme"
@@ -82,6 +84,9 @@ func (d *Desktop) Start(emit func(string, any)) {
 	d.emit = emit
 	dir, _ := config.ConfigDir()
 	d.catalog, _ = studio.New(dir, func() { emit("subscriptions", true) })
+	if d.catalog != nil {
+		d.catalog.SetCookiesFrom(config.NormalizeCookiesBrowser(d.a.config.YTDLPCookiesFrom))
+	}
 	d.program = tea.NewProgram(d, tea.WithoutRenderer(), tea.WithInput(nil), tea.WithOutput(io.Discard), tea.WithoutSignalHandler())
 	go func() {
 		_, err := d.program.Run()
@@ -95,12 +100,7 @@ func (d *Desktop) Start(emit func(string, any)) {
 		d.cancelYouTubeAuth()
 		d.outputWatchers.Wait()
 		a := d.a
-		if a.engine != nil {
-			a.engine.Close()
-		}
-		if a.mprisServer != nil {
-			a.mprisServer.Close()
-		}
+		a.Close()
 		if a.plex.cancel != nil {
 			a.plex.cancel()
 		}
@@ -225,8 +225,13 @@ func (d *Desktop) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	}
-	if d.live == nil && a.engine != nil && a.engine != old.engine {
-		d.spectrum.Store(a.engine.Spectrum)
+	if d.catalog != nil && a.config.YTDLPCookiesFrom != old.config.YTDLPCookiesFrom {
+		d.catalog.SetCookiesFrom(config.NormalizeCookiesBrowser(a.config.YTDLPCookiesFrom))
+	}
+	if d.live == nil {
+		if sp := a.activeSpectrum(); sp != nil && sp != old.activeSpectrum() {
+			d.spectrum.Store(sp)
+		}
 	}
 	// Keep the user's current queue window stationary when they pick a track
 	// that is already visible on this page. Only re-page if the active track
@@ -471,7 +476,11 @@ func (a App) act(x Action) (tea.Model, tea.Cmd) {
 		if a.resumePending || a.engine == nil {
 			return a, nil
 		}
-		if t.PlexPart != "" {
+		if a.soloistActive && a.soloist != nil {
+			if err := a.soloist.Seek(ms); err != nil {
+				a.status = "Seek failed"
+			}
+		} else if t.PlexPart != "" {
 			if !a.playback.IsPlaying {
 				_ = a.engine.Stop()
 				a.resumePending = true
@@ -484,16 +493,13 @@ func (a App) act(x Action) (tea.Model, tea.Cmd) {
 			a.status = "Seek failed"
 		}
 	case "volume":
-		a.playback.Volume = min(100, max(0, x.Value))
-		if a.engine != nil {
-			_ = a.engine.SetVolume(a.playback.Volume)
-		}
+		a.setVolumeAll(x.Value)
 	case "eq":
 		for i, v := range x.Gains {
 			a.config.Equalizer[i] = max(-12, min(12, v))
 		}
 		a.config.Bypass = x.Bypass
-		a.applyEQ()
+		a.applyEQAll()
 	case "lyrics":
 		if t := a.playback.Track; t != nil {
 			cmd := a.prepareLyrics(*t)
@@ -509,6 +515,36 @@ func (a App) act(x Action) (tea.Model, tea.Cmd) {
 		} else if x.Key == "duplicates" {
 			a.settings.Selected = 1
 			a.changeSetting(1)
+		} else if x.Key == "spotifyBackend" {
+			if strings.EqualFold(strings.TrimSpace(x.Text), "soloist") || (x.Text == "" && !strings.EqualFold(strings.TrimSpace(a.config.Spotify.Backend), "soloist")) {
+				a.config.Spotify.Backend = "soloist"
+				a.notice("Spotify backend · Soloist (official lossless)")
+			} else {
+				a.config.Spotify.Backend = "librespot"
+				a.notice("Spotify backend · librespot (built-in)")
+			}
+			_ = config.Save(a.config)
+		} else if x.Key == "cookies" {
+			next := config.NormalizeCookiesBrowser(x.Text)
+			if x.Text == "__cycle__" {
+				choices := config.CookiesBrowserChoices
+				cur := config.NormalizeCookiesBrowser(a.config.YTDLPCookiesFrom)
+				idx := 0
+				for ci, c := range choices {
+					if c == cur {
+						idx = ci
+						break
+					}
+				}
+				next = choices[(idx+1)%len(choices)]
+			}
+			a.config.YTDLPCookiesFrom = next
+			_ = config.Save(a.config)
+			if next == "" {
+				a.notice("Browser cookies disabled (anonymous public streams only)")
+			} else {
+				a.notice("Browser cookies · " + next + " (opt-in)")
+			}
 		}
 	case "plex":
 		a.openPlex()
@@ -525,6 +561,17 @@ func (a App) act(x Action) (tea.Model, tea.Cmd) {
 		}
 		return a.handlePlexKey(key)
 	case "login":
+		if x.Key == "quick" {
+			if a.authWaitCancel != nil {
+				a.authWaitCancel()
+				a.authWaitCancel = nil
+			}
+			a.config.Spotify.ClientID = sp.DefaultClientID
+			_ = config.Save(a.config)
+			a.auth = sp.NewAuth(sp.DefaultClientID)
+			a.status = "Opening browser for quick Spotify sign-in (shared Client ID)..."
+			return a, a.startInteractiveAuthCmd()
+		}
 		if x.Key == "enter" {
 			if a.authWaitCancel != nil {
 				a.authWaitCancel()

@@ -37,6 +37,28 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.CheckDuplicates {
 		t.Fatal("CheckDuplicates defaults to true, want false")
 	}
+	if cfg.YTDLPCookiesFrom != "" {
+		t.Fatalf("YTDLPCookiesFrom = %q, want empty (opt-in off by default)", cfg.YTDLPCookiesFrom)
+	}
+}
+
+func TestNormalizeCookiesBrowser(t *testing.T) {
+	cases := map[string]string{
+		"":                 "",
+		"   ":              "",
+		"firefox":          "firefox",
+		"FIREFOX":          "firefox",
+		"chrome:Profile 1": "chrome:Profile 1",
+		"firefox:":         "firefox",
+		"--exec=bad":       "",
+		"unknown-browser":  "",
+		"firefox\x00bad":   "",
+	}
+	for in, want := range cases {
+		if got := NormalizeCookiesBrowser(in); got != want {
+			t.Errorf("NormalizeCookiesBrowser(%q) = %q, want %q", in, got, want)
+		}
+	}
 }
 
 func TestLoadReturnsDefaultsWhenConfigMissing(t *testing.T) {

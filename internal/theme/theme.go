@@ -79,19 +79,38 @@ func (t Theme) controlColors(termBg string) ControlColors {
 		if t.Tier == TierDark {
 			base = t.SidebarBg
 		}
-		bg, _ = colorful.Hex(string(base))
+		if b, berr := colorful.Hex(string(base)); berr == nil {
+			bg = b
+		} else if t.Tier == TierLight {
+			bg = colorful.Color{R: .96, G: .96, B: .97}
+		} else {
+			bg = colorful.Color{R: .08, G: .09, B: .12}
+		}
 	}
-	fg, _ := colorful.Hex(string(t.Fg))
-	dim, _ := colorful.Hex(string(t.FgDim))
-	accent, _ := colorful.Hex(string(t.Accent))
+	fg, ferr := colorful.Hex(string(t.Fg))
+	if ferr != nil {
+		if t.Tier == TierLight {
+			fg = colorful.Color{R: .12, G: .14, B: .18}
+		} else {
+			fg = colorful.Color{R: .92, G: .94, B: .97}
+		}
+	}
+	dim, derr := colorful.Hex(string(t.FgDim))
+	if derr != nil {
+		dim = bg.BlendRgb(fg, .68)
+	}
+	accent, aerr := colorful.Hex(string(t.Accent))
+	if aerr != nil {
+		accent = fg
+	}
 	ink := accent.BlendRgb(fg, .24)
-	// Mix in sRGB like a translucent overlay. Keep the marker and title
-	// legible independently of the subtle difference between the two fills.
+	// Mix a subtle 10% accent tint into the background (matching calm designer TUIs)
+	// while keeping the active marker and track text crisp and high-contrast.
 	fill := func(amount float64) colorful.Color {
 		c, _ := colorful.Hex(bg.BlendRgb(ink, amount).Hex())
 		return c
 	}
-	key, row := fill(.095), fill(.135)
+	key, row := fill(.085), fill(.10)
 	text := func(c, surface colorful.Color) lipgloss.Color {
 		return lipgloss.Color(raiseContrast(c, surface, fgFloor).Hex())
 	}
@@ -573,10 +592,84 @@ var AllThemes = func() []string {
 // Auto is the config value (and default) that means "match the terminal".
 const Auto = "auto"
 
-// Options is what the settings picker cycles through: Auto first, then every
-// built-in theme dark → medium → light.
+// Terminal is a transparent terminal-native theme using ANSI palette colors so
+// musicTUI follows the host terminal / Omarchy color scheme automatically.
+const Terminal = "terminal"
+
+// Options is what the settings picker cycles through: Auto, Terminal (ANSI),
+// then every built-in theme dark → medium → light.
 func Options() []string {
-	return append([]string{Auto}, AllThemes...)
+	out := make([]string, 0, len(AllThemes)+2)
+	out = append(out, Auto, Terminal)
+	return append(out, AllThemes...)
+}
+
+// TerminalNative builds a transparent ANSI-based palette that inherits the
+// host terminal's live colors (e.g. Omarchy / Ghostty / kitty themes). When
+// termBg is known from an OSC 11 probe, dimmed and muted shades are blended
+// directly against termBg so contrast stays legible instead of relying on
+// notoriously dim ANSI color 8.
+func TerminalNative(termBg string) Theme {
+	tier := TierDark
+	if detected, ok := TierForBackground(termBg); ok {
+		tier = detected
+	} else if detected, ok := tierFromColorFgBg(os.Getenv("COLORFGBG")); ok {
+		tier = detected
+	}
+	fgDim := lipgloss.Color("7")
+	fgMuted := lipgloss.Color("8")
+	border := lipgloss.Color("8")
+	surface := lipgloss.Color("0")
+	surfaceBright := lipgloss.Color("8")
+	progressBg := lipgloss.Color("8")
+	bgCol := lipgloss.Color("0")
+	if tier == TierLight {
+		surface = lipgloss.Color("15")
+		surfaceBright = lipgloss.Color("7")
+		bgCol = lipgloss.Color("15")
+	}
+	if r, g, b, ok := parseHexColor(termBg); ok {
+		bg := colorful.Color{R: float64(r) / 255, G: float64(g) / 255, B: float64(b) / 255}
+		pole := colorful.Color{R: 1, G: 1, B: 1}
+		if tier == TierLight {
+			pole = colorful.Color{R: 0, G: 0, B: 0}
+		}
+		dimCol := raiseContrast(bg.BlendRgb(pole, .68), bg, fgFloor)
+		mutedCol := raiseContrast(bg.BlendRgb(pole, .46), bg, fgDimFloor)
+		borderCol := raiseContrast(bg.BlendRgb(pole, .28), bg, 2.0)
+		surfCol := bg.BlendRgb(pole, .07)
+		brightCol := bg.BlendRgb(pole, .12)
+		fgDim = lipgloss.Color(dimCol.Hex())
+		fgMuted = lipgloss.Color(mutedCol.Hex())
+		border = lipgloss.Color(borderCol.Hex())
+		surface = lipgloss.Color(surfCol.Hex())
+		surfaceBright = lipgloss.Color(brightCol.Hex())
+		progressBg = border
+		bgCol = lipgloss.Color(bg.Hex())
+	}
+	return Theme{
+		Name:          "Terminal",
+		Tier:          tier,
+		BaseBg:        bgCol,
+		Bg:            bgCol,
+		Fg:            lipgloss.Color(""),
+		FgDim:         fgDim,
+		FgMuted:       fgMuted,
+		Surface:       surface,
+		SurfaceBright: surfaceBright,
+		Accent:        lipgloss.Color("6"),
+		AccentDim:     lipgloss.Color("4"),
+		Success:       lipgloss.Color("2"),
+		Warning:       lipgloss.Color("3"),
+		Error:         lipgloss.Color("1"),
+		SidebarBg:     bgCol,
+		SidebarSel:    surfaceBright,
+		NowPlayingBg:  surface,
+		Border:        border,
+		BorderFocused: lipgloss.Color("5"),
+		ProgressBar:   lipgloss.Color("6"),
+		ProgressBg:    progressBg,
+	}
 }
 
 // aliases maps alternate spellings to registry keys, so hand-edited configs
@@ -595,6 +688,9 @@ var aliases = map[string]string{
 	"github":           "github_light",
 	"midnight":         "midnight_neon",
 	"midnight-neon":    "midnight_neon",
+	"omarchy":          Terminal,
+	"native":           Terminal,
+	"ansi":             Terminal,
 }
 
 // VisualizerPalette returns 5 luminous hex colors derived from the theme for
@@ -624,6 +720,9 @@ func FromName(name string) Theme {
 	key := strings.ToLower(strings.TrimSpace(name))
 	if alias, ok := aliases[key]; ok {
 		key = alias
+	}
+	if key == Terminal {
+		return TerminalNative("")
 	}
 	for _, e := range registry {
 		if e.key == key {
@@ -660,6 +759,12 @@ func tierDefault(t Tier) Theme {
 // so its text stays readable.
 func Resolve(name, termBg string) Theme {
 	key := strings.ToLower(strings.TrimSpace(name))
+	if alias, ok := aliases[key]; ok {
+		key = alias
+	}
+	if key == Terminal {
+		return TerminalNative(termBg)
+	}
 	if key != "" && key != Auto {
 		return adaptToBackground(FromName(name), termBg)
 	}
@@ -1055,17 +1160,24 @@ func (t Theme) GradientProgress(filled, total int) string {
 	if total <= 0 {
 		return ""
 	}
+	if filled < 0 {
+		filled = 0
+	}
 	if filled > total {
 		filled = total
 	}
-	empty := total - filled
+	// Reserve one cell for the round playhead ● so the position marker stays
+	// crisp from 0% through 100%, with heavy ━ played and thin ─ remaining.
+	playCols := filled
+	if playCols == total {
+		playCols = max(0, total-1)
+	}
+	empty := max(0, total-playCols-1)
 
 	var b strings.Builder
-
-	// Use block characters for a smoother, more "glossy" fill
-	zone1 := filled / 3
-	zone2 := filled / 3
-	zone3 := filled - zone1 - zone2
+	zone1 := playCols / 3
+	zone2 := playCols / 3
+	zone3 := playCols - zone1 - zone2
 
 	if zone1 > 0 {
 		b.WriteString(lipgloss.NewStyle().Foreground(t.AccentDim).Render(strings.Repeat("━", zone1)))
@@ -1077,14 +1189,10 @@ func (t Theme) GradientProgress(filled, total int) string {
 		b.WriteString(lipgloss.NewStyle().Foreground(t.BorderFocused).Render(strings.Repeat("━", zone3)))
 	}
 
-	// Bright dot at current position
-	if filled > 0 && filled < total {
-		b.WriteString(lipgloss.NewStyle().Foreground(t.BorderFocused).Bold(true).Render("●"))
-		empty--
-	}
+	b.WriteString(lipgloss.NewStyle().Foreground(t.BorderFocused).Bold(true).Render("●"))
 
 	if empty > 0 {
-		b.WriteString(lipgloss.NewStyle().Foreground(t.ProgressBg).Render(strings.Repeat("─", empty)))
+		b.WriteString(lipgloss.NewStyle().Foreground(t.FgMuted).Render(strings.Repeat("─", empty)))
 	}
 
 	return b.String()

@@ -68,22 +68,44 @@ type library struct {
 	Files map[string]record
 }
 type Catalog struct {
-	mu         sync.Mutex
-	workers    sync.WaitGroup
-	autoStatus map[string]string
-	dir        string
-	lib        library
-	results    map[string]record
-	active     map[string]bool
-	downloads  chan struct{}
-	images     map[string]artSource
-	fallbacks  map[string]string
-	artSlots   chan struct{}
-	resolvers  chan struct{}
-	ctx        context.Context
-	cancel     context.CancelFunc
-	client     *http.Client
-	changed    func()
+	mu          sync.Mutex
+	workers     sync.WaitGroup
+	autoStatus  map[string]string
+	dir         string
+	lib         library
+	results     map[string]record
+	active      map[string]bool
+	downloads   chan struct{}
+	images      map[string]artSource
+	fallbacks   map[string]string
+	artSlots    chan struct{}
+	resolvers   chan struct{}
+	ctx         context.Context
+	cancel      context.CancelFunc
+	client      *http.Client
+	changed     func()
+	cookiesFrom string
+}
+
+// SetCookiesFrom configures an optional browser cookie source (e.g. "firefox",
+// "chrome") for yt-dlp. Empty string restores strict anonymous --no-cookies mode.
+func (c *Catalog) SetCookiesFrom(browser string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.cookiesFrom = strings.TrimSpace(browser)
+	c.mu.Unlock()
+}
+
+// CookiesFrom returns the configured opt-in browser cookie source, or "".
+func (c *Catalog) CookiesFrom() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cookiesFrom
 }
 
 func id(raw string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(raw)))[:32] }

@@ -53,6 +53,24 @@ func TestSourceRows(t *testing.T) {
 	if err != nil || len(sc) != 1 || sc[0].MS != 10500 {
 		t.Fatal(sc, err)
 	}
+	// With opt-in browser cookies enabled, authenticated/private entries are permitted.
+	authList, err := sourceRowsWithAuth("youtube", entries, true)
+	if err != nil || len(authList) != 2 {
+		t.Fatalf("expected 2 entries with allowAuthenticated=true, got %d (%v)", len(authList), err)
+	}
+}
+
+func TestSourceCommandCookiesOptIn(t *testing.T) {
+	anon := sourceCommandWithCookies(t.Context(), "", "https://www.youtube.com/watch?v=sMcWOaJFuw0")
+	joinedAnon := strings.Join(anon.Args, " ")
+	if !strings.Contains(joinedAnon, "--no-cookies") || strings.Contains(joinedAnon, "--cookies-from-browser") {
+		t.Fatalf("anonymous command should enforce --no-cookies, got: %s", joinedAnon)
+	}
+	withCookies := sourceCommandWithCookies(t.Context(), "firefox", "https://www.youtube.com/watch?v=sMcWOaJFuw0")
+	joinedCookies := strings.Join(withCookies.Args, " ")
+	if strings.Contains(joinedCookies, "--no-cookies") || !strings.Contains(joinedCookies, "--cookies-from-browser firefox") {
+		t.Fatalf("opt-in cookies command missing --cookies-from-browser firefox: %s", joinedCookies)
+	}
 }
 
 func TestNativeSelectionRetainsOnlyPublicPresentation(t *testing.T) {

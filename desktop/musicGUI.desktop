@@ -1,9 +1,11 @@
 [Desktop Entry]
 Name=musicGUI
-Comment=Play music from Plex and Spotify
+GenericName=Music Player
+Comment=Play music from Plex, Spotify, Radio, Podcasts, YouTube Music, and SoundCloud
 Type=Application
 Exec=musicGUI
 Icon=musicGUI
 StartupWMClass=musicGUI
 Terminal=false
-Categories=AudioVideo;Audio;Player;
+Categories=AudioVideo;Audio;Music;Player;
+Keywords=music;audio;player;gui;spotify;plex;radio;podcast;youtube;soundcloud;equalizer;visualizer;

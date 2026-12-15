@@ -290,13 +290,15 @@ func (a App) footer(w int, pb model.PlaybackState, setup bool) string {
 		if pb.Track != nil {
 			add("b/B", "scene")
 			add("V", "mode")
-			add("v", "fullscreen")
+			add("v", "full")
 			add("E", "EQ")
 			add("T", "meters")
+			add("F", "focus")
 			add("l", "lyrics")
 			addPlay()
 		} else {
 			add("/", "search")
+			add("F", "focus")
 		}
 		add("←", "sidebar")
 		add("→", "queue")
@@ -370,7 +372,7 @@ func (a App) footer(w int, pb model.PlaybackState, setup bool) string {
 		add("?", "help")
 	}
 
-	badge := lipgloss.NewStyle().Foreground(th.Bg).Background(th.Accent).Bold(true).Render(" " + a.focusBadgeLabel() + " ")
+	badge := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Render("▸ " + a.focusBadgeLabel())
 	right := ""
 	if w >= 70 {
 		volText := fmt.Sprintf("Vol %d%% ", pb.Volume)
@@ -379,8 +381,8 @@ func (a App) footer(w int, pb model.PlaybackState, setup bool) string {
 		}
 		right = dim.Render(volText)
 	}
-	avail := max(10, w-lipgloss.Width(badge)-lipgloss.Width(right)-3)
-	line := " " + badge + " " + components.ShortcutStrip(th, avail, hints)
+	avail := max(10, w-lipgloss.Width(badge)-lipgloss.Width(right)-4)
+	line := " " + badge + "   " + components.ShortcutStrip(th, avail, hints)
 	return components.StatusBar(line, right, w, th)
 }
 

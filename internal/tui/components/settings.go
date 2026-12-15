@@ -28,6 +28,9 @@ var settingItems = func() []settingItem {
 				// the detection worked before deciding to override it.
 				return "Auto (" + th.Name + ")"
 			}
+			if c.Theme == theme.Terminal {
+				return "Terminal (Omarchy / ANSI)"
+			}
 			t := theme.FromName(c.Theme)
 			return t.Name + " (" + string(t.Tier) + ")"
 		}},
@@ -82,6 +85,12 @@ var settingItems = func() []settingItem {
 			}
 			return "Visible"
 		}},
+		{"sidebar", "Workspace", "Left sidebar (F toggles Focus mode)", func(c config.Config, _ theme.Theme) string {
+			if c.HideSidebar {
+				return "Hidden"
+			}
+			return "Visible"
+		}},
 		{"lyrics_offset", "Lyrics", "Lyrics timing offset (←/→ ±100ms, Enter reset)", func(c config.Config, _ theme.Theme) string {
 			if c.LyricOffset == 0 && c.LyricLines == 0 {
 				return "0 ms"
@@ -100,6 +109,18 @@ var settingItems = func() []settingItem {
 				return "Sign in / Change Client ID"
 			}
 			return "Connect"
+		}},
+		{"spotify_backend", "Connections", "Spotify playback backend (←/→ switch)", func(c config.Config, _ theme.Theme) string {
+			if strings.EqualFold(strings.TrimSpace(c.Spotify.Backend), "soloist") {
+				return "Soloist (official lossless)"
+			}
+			return "librespot (built-in)"
+		}},
+		{"yt_dlp_cookies", "Connections", "YT Music / SoundCloud browser cookies (opt-in)", func(c config.Config, _ theme.Theme) string {
+			if b := config.NormalizeCookiesBrowser(c.YTDLPCookiesFrom); b != "" {
+				return b
+			}
+			return "Off (public only)"
 		}},
 	}
 	for _, src := range model.SidebarSources {

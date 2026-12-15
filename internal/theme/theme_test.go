@@ -107,8 +107,32 @@ func TestOptionsStartWithAutoAndCoverRegistry(t *testing.T) {
 	if opts[0] != Auto {
 		t.Fatalf("Options()[0] = %q, want %q", opts[0], Auto)
 	}
-	if len(opts) != len(AllThemes)+1 {
-		t.Fatalf("Options() has %d entries, want %d", len(opts), len(AllThemes)+1)
+	if opts[1] != Terminal {
+		t.Fatalf("Options()[1] = %q, want %q", opts[1], Terminal)
+	}
+	if len(opts) != len(AllThemes)+2 {
+		t.Fatalf("Options() has %d entries, want %d", len(opts), len(AllThemes)+2)
+	}
+}
+
+func TestTerminalThemeFollowsBackgroundAndContrast(t *testing.T) {
+	for _, tc := range []struct {
+		bg   string
+		tier Tier
+	}{
+		{"#1a1b26", TierDark},
+		{"#fdf6e3", TierLight},
+	} {
+		th := Resolve("omarchy", tc.bg)
+		if th.Name != "Terminal" || th.Tier != tc.tier {
+			t.Fatalf("Resolve(omarchy, %s) = (%q, %s), want (Terminal, %s)", tc.bg, th.Name, th.Tier, tc.tier)
+		}
+		if got := contrastRatio(string(th.FgDim), tc.bg); got < 4.5 {
+			t.Errorf("Terminal FgDim %s on %s has contrast %.2f, want >= 4.5", th.FgDim, tc.bg, got)
+		}
+		if got := contrastRatio(string(th.FgMuted), tc.bg); got < 3.0 {
+			t.Errorf("Terminal FgMuted %s on %s has contrast %.2f, want >= 3.0", th.FgMuted, tc.bg, got)
+		}
 	}
 }
 

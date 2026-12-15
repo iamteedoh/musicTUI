@@ -86,6 +86,11 @@ func (s *Search) Submit() bool {
 
 func (s *Search) SetResults(results model.SearchResults) {
 	s.Results = &results
+	if results.NextOffset > 0 {
+		s.Offset = uint32(results.NextOffset)
+	} else {
+		s.Offset = uint32(len(results.Tracks))
+	}
 	s.Loading = false
 	s.Error = ""
 	s.SelectedResult = 0
@@ -101,9 +106,16 @@ func (s *Search) AppendResults(results model.SearchResults, total, offset uint32
 		s.Results.Albums = append(s.Results.Albums, results.Albums...)
 		s.Results.Artists = append(s.Results.Artists, results.Artists...)
 		s.Results.Playlists = append(s.Results.Playlists, results.Playlists...)
+		if results.NextOffset > 0 {
+			s.Results.NextOffset = results.NextOffset
+		}
 	}
 	s.Total = total
-	s.Offset = offset + uint32(len(results.Tracks)+len(results.Albums)+len(results.Artists)+len(results.Playlists))
+	if results.NextOffset > 0 {
+		s.Offset = uint32(results.NextOffset)
+	} else {
+		s.Offset = offset + uint32(len(results.Tracks))
+	}
 	s.Loading = false
 }
 
@@ -113,12 +125,18 @@ func (s *Search) NeedsMore() bool {
 		return false
 	}
 	total := s.TotalItems()
-	return s.SelectedResult >= total-3 && uint32(total) < s.Total
+	return s.SelectedResult >= total-3 && s.Offset < s.Total
 }
 
-// NextOffset returns the offset for the next page fetch.
+// NextOffset returns the upstream per-type cursor for the next page fetch.
 func (s *Search) NextOffset() int {
-	return s.TotalItems()
+	if s.Offset > 0 {
+		return int(s.Offset)
+	}
+	if s.Results != nil {
+		return len(s.Results.Tracks)
+	}
+	return 0
 }
 
 // PushResults saves current results to history stack before showing new results.

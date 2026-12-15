@@ -9,7 +9,52 @@ import (
 )
 
 type SpotifyConfig struct {
-	ClientID string `toml:"client_id"`
+	ClientID         string `toml:"client_id"`
+	Backend          string `toml:"backend,omitempty"`            // "" / "librespot" (default) or "soloist"
+	SoloistAPIKey    string `toml:"soloist_api_key,omitempty"`    // optional; falls back to SOLOIST_API_KEY env var
+	SoloistPath      string `toml:"soloist_path,omitempty"`       // optional custom path to official soloist binary
+	SoloistDevice    string `toml:"soloist_device,omitempty"`     // Spotify Connect device name (default "musicTUI")
+	SoloistQuality   string `toml:"soloist_quality,omitempty"`    // "lossless" (default), "very_high", "high", "normal", "low"
+	SoloistNoCapture bool   `toml:"soloist_no_capture,omitempty"` // disable Linux PipeWire PCM capture (use direct output)
+}
+
+// CookiesBrowserChoices lists the opt-in browser sources supported by yt-dlp
+// --cookies-from-browser. Empty string means off (default, anonymous public streams).
+var CookiesBrowserChoices = []string{"", "firefox", "chrome", "chromium", "brave", "edge", "vivaldi", "opera", "safari"}
+
+// NormalizeCookiesBrowser trims and validates an optional yt-dlp browser cookie
+// specifier (e.g. "firefox", "chrome", or "firefox:default"). Unsafe values
+// (leading '-', control chars, null bytes, or unsupported browser names) return "".
+func NormalizeCookiesBrowser(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 128 || strings.HasPrefix(s, "-") {
+		return ""
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return ""
+		}
+	}
+	browser, profile, hasProfile := strings.Cut(s, ":")
+	browser = strings.ToLower(strings.TrimSpace(browser))
+	valid := false
+	for _, b := range CookiesBrowserChoices[1:] {
+		if browser == b {
+			valid = true
+			break
+		}
+	}
+	if !valid && browser != "whale" {
+		return ""
+	}
+	if !hasProfile {
+		return browser
+	}
+	profile = strings.TrimSpace(profile)
+	if profile == "" {
+		return browser
+	}
+	return browser + ":" + profile
 }
 
 // ImportConfig holds user-supplied OAuth client credentials for the
@@ -59,7 +104,9 @@ type Config struct {
 	HideTelemetry      bool          `toml:"hide_telemetry,omitempty"`
 	ShowEQ             bool          `toml:"show_eq,omitempty"`
 	HideSidePanel      bool          `toml:"hide_side_panel,omitempty"`
+	HideSidebar        bool          `toml:"hide_sidebar,omitempty"`
 	HiddenSources      string        `toml:"hidden_sources,omitempty"`
+	YTDLPCookiesFrom   string        `toml:"yt_dlp_cookies_from,omitempty"`
 	TickRateMs         int           `toml:"tick_rate_ms"`
 	FrameRate          int           `toml:"frame_rate"`
 	Volume             int           `toml:"volume"`
@@ -129,6 +176,7 @@ func Default() Config {
 		// (MUS-32). An explicit theme name in config.toml still wins.
 		Theme:           "auto",
 		VisualIntensity: 100,
+		HideTelemetry:   true,
 		TickRateMs:      33,
 		FrameRate:       60,
 		Volume:          75,

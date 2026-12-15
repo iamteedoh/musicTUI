@@ -355,20 +355,30 @@ func (a App) listening(col, row, w, h int) string {
 		}
 	}
 
-	// Queue | Lyrics tab header matching musicGUI's <aside><div class="tabs">
-	// Highlights cleanly with solid accent when right panel owns keyboard focus.
+	// Queue | Lyrics tab header: clean underlined bold-accent typography
+	// without heavy pill boxes; subtle row tint only when right panel owns focus.
 	if h-len(lines) >= 6 {
-		activeTab := lipgloss.NewStyle().Foreground(th.Accent).Background(th.SurfaceBright).Bold(true)
+		activeTab := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Underline(true)
 		if a.focus == model.FocusRight {
-			activeTab = lipgloss.NewStyle().Foreground(th.Bg).Background(th.Accent).Bold(true)
+			c := th.Controls()
+			activeTab = lipgloss.NewStyle().Foreground(th.Accent).Background(c.RowBg).Bold(true)
 		}
-		qLbl, lLbl := dim.Render("  Queue  "), dim.Render("  Lyrics  ")
+		qLbl, lLbl := lipgloss.NewStyle().Foreground(th.FgMuted).Render("Queue"), lipgloss.NewStyle().Foreground(th.FgMuted).Render("Lyrics")
 		if !sideLyrics {
-			qLbl = activeTab.Render("  Queue  ")
+			if a.focus == model.FocusRight {
+				qLbl = activeTab.Render(" ▸ Queue ")
+			} else {
+				qLbl = activeTab.Render("Queue")
+			}
 		} else {
-			lLbl = activeTab.Render("  Lyrics  ")
+			if a.focus == model.FocusRight {
+				lLbl = activeTab.Render(" ▸ Lyrics ")
+			} else {
+				lLbl = activeTab.Render("Lyrics")
+			}
 		}
-		lines = append(lines, "", lipgloss.PlaceHorizontal(w, lipgloss.Center, qLbl+" "+lLbl))
+		sep := lipgloss.NewStyle().Foreground(th.FgMuted).Render("  ·  ")
+		lines = append(lines, "", lipgloss.PlaceHorizontal(w, lipgloss.Center, qLbl+sep+lLbl))
 	}
 
 	if a.playback.Track == nil && !a.isStreaming() {
@@ -468,7 +478,9 @@ func (a App) transport(pb model.PlaybackState, w int) string {
 	if a.resumePending && !a.isStreaming() && w-lipgloss.Width(right) < 22 {
 		icon = "Ⅱ"
 	}
-	left := " " + accent.Render(icon) + "  " + lipgloss.NewStyle().Foreground(th.Fg).Bold(true).Render(ansi.Truncate(name, max(6, w-lipgloss.Width(right)-lipgloss.Width(icon)-5), "…"))
+	maxTitleW := max(6, w-lipgloss.Width(right)-lipgloss.Width(icon)-5)
+	shown := marqueeText(name, maxTitleW, a.marqueeTick)
+	left := " " + accent.Render(icon) + "  " + lipgloss.NewStyle().Foreground(th.Fg).Bold(true).Render(shown)
 	return components.StatusBar(left, right, w, th)
 }
 
@@ -476,20 +488,18 @@ func paneRail(title string, w int, active bool, th theme.Theme) string {
 	if w <= 0 {
 		return ""
 	}
-	ch := "─"
 	style := lipgloss.NewStyle().Foreground(th.Border)
 	labelStyle := lipgloss.NewStyle().Foreground(th.FgMuted)
-	prefix := "── "
+	prefix := ""
 	if active {
-		ch = "━"
 		style = lipgloss.NewStyle().Foreground(th.Accent)
 		labelStyle = lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
-		prefix = "━━ ● "
+		prefix = "▸ "
 	}
 	lbl := ansi.Truncate(title, max(2, w-lipgloss.Width(prefix)-2), "…")
 	head := style.Render(prefix) + labelStyle.Render(lbl) + " "
 	rem := max(0, w-lipgloss.Width(head))
-	return head + style.Render(strings.Repeat(ch, rem))
+	return head + style.Render(strings.Repeat("─", rem))
 }
 
 func (a App) centerPaneTitle() string {
@@ -552,12 +562,18 @@ func (a App) centerPaneTitle() string {
 	}
 }
 
+func (a App) sidebarVisible(setup bool) bool {
+	return a.width >= 112 && !setup && a.view != model.ViewHelp && !a.config.HideSidebar
+}
+
 func (a App) browserView() string {
 	w, h := a.width, a.height
 	pb := a.activePlayback()
 	pad, gap := 1, 3
 	if w >= 110 {
 		pad, gap = 3, 5
+	} else if w >= 80 {
+		pad, gap = 2, 4
 	}
 	inner := w - 2*pad
 	top := 2
@@ -573,9 +589,9 @@ func (a App) browserView() string {
 	}
 	setup := a.view == model.ViewPlex && a.plex.stage != plexBrowse
 
-	// Wide layout (>= 112 cols): musicGUI 3-column shell (Left Sidebar | Center Stage | Right Aside)
+	// Wide layout (>= 112 cols): collapsible left sidebar (toggled with F for Focus mode)
 	sidebarW := 0
-	if w >= 112 && !setup && a.view != model.ViewHelp {
+	if a.sidebarVisible(setup) {
 		sidebarW = 21
 	}
 	rightW := 0
@@ -583,12 +599,12 @@ func (a App) browserView() string {
 		if sidebarW > 0 {
 			rightW = min(44, inner*30/100)
 		} else {
-			rightW = min(70, inner*38/100)
+			rightW = min(48, inner*34/100)
 		}
 	}
 	leftW := inner
 	if sidebarW > 0 {
-		leftW -= sidebarW + 3 // 21 + " │ "
+		leftW -= sidebarW + 4 // 21 + 4-col clean whitespace gutter
 	}
 	if rightW > 0 {
 		leftW -= rightW + gap
@@ -597,7 +613,7 @@ func (a App) browserView() string {
 		rightW = 0
 		leftW = inner
 		if sidebarW > 0 {
-			leftW -= sidebarW + 3
+			leftW -= sidebarW + 4
 		}
 	}
 
@@ -619,53 +635,35 @@ func (a App) browserView() string {
 
 	body := fitRows(center, leftW, bodyH)
 
-	// Sleek structural vertical grid dividers between Sidebar │ Center │ Right Aside.
-	// The divider beside the focused pane subtly highlights in the theme accent color.
-	leftDivStyle := lipgloss.NewStyle().Foreground(a.theme.Border)
-	leftDivGlyph := "│"
-	if a.focus == model.FocusSidebar {
-		leftDivStyle = lipgloss.NewStyle().Foreground(a.theme.Accent)
-		leftDivGlyph = "┃"
-	}
-	rightDivStyle := lipgloss.NewStyle().Foreground(a.theme.Border)
-	rightDivGlyph := "│"
-	if a.focus == model.FocusRight {
-		rightDivStyle = lipgloss.NewStyle().Foreground(a.theme.Accent)
-		rightDivGlyph = "┃"
-	}
-
-	// Prepend musicGUI left sidebar column on wide terminals with crisp vertical grid line.
+	// Open whitespace gutters between columns (borderless framing, no harsh pipes).
 	if sidebarW > 0 {
 		navRows := fitRows(a.sidebar.View(a.theme, a.view, a.focus == model.FocusSidebar, sidebarW, bodyH), sidebarW, bodyH)
-		sep := " " + leftDivStyle.Render(leftDivGlyph) + " "
+		const leftGutter = "    "
 		for i := range body {
-			body[i] = navRows[i] + sep + body[i]
+			body[i] = navRows[i] + leftGutter + body[i]
 		}
 	}
 
-	// Append right panel column (Artwork + Queue / Lyrics tabs) with crisp vertical grid line.
 	if rightW > 0 {
 		x := pad + leftW + gap + 1
 		if sidebarW > 0 {
-			x += sidebarW + 3
+			x += sidebarW + 4
 		}
 		right := fitRows(a.listening(x, top+1, rightW, bodyH), rightW, bodyH)
-		lpad := (gap - 1) / 2
-		rpad := gap - 1 - lpad
-		sep := strings.Repeat(" ", lpad) + rightDivStyle.Render(rightDivGlyph) + strings.Repeat(" ", rpad)
+		rightGutter := strings.Repeat(" ", gap)
 		for i := range body {
-			body[i] += sep + right[i]
+			body[i] += rightGutter + right[i]
 		}
 	}
 
 	margin := strings.Repeat(" ", pad)
 	lines := make([]string, top)
 	lines[top-2] = a.titleBar()
-	// Structural top pane rail separating Header from the 3-column grid (lights up focused pane!).
+	// Hairline section headers above each active column with open whitespace gutters.
 	if top >= 2 && !setup && a.view != model.ViewHelp {
 		rail := ""
 		if sidebarW > 0 {
-			rail += paneRail("MENU", sidebarW, a.focus == model.FocusSidebar, a.theme) + "   "
+			rail += paneRail("MENU", sidebarW, a.focus == model.FocusSidebar, a.theme) + "    "
 		}
 		centerActive := a.focus == model.FocusContent || (a.focus == model.FocusRight && rightW == 0)
 		rail += paneRail(a.centerPaneTitle(), leftW, centerActive, a.theme)

@@ -92,7 +92,17 @@ func (w *limitedOutput) Write(p []byte) (int, error) {
 }
 
 func sourceCommand(ctx context.Context, target string, args ...string) *exec.Cmd {
-	opts := []string{"--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--no-cookies", "--no-remote-components", "--no-progress", "--no-warnings", "--quiet", "--socket-timeout", "10", "--retries", "3", "--fragment-retries", "3", "--extractor-retries", "2"}
+	return sourceCommandWithCookies(ctx, "", target, args...)
+}
+
+func sourceCommandWithCookies(ctx context.Context, cookiesFrom, target string, args ...string) *exec.Cmd {
+	opts := []string{"--ignore-config", "--no-plugin-dirs", "--no-cache-dir"}
+	if browser := strings.TrimSpace(cookiesFrom); browser != "" && !strings.HasPrefix(browser, "-") {
+		opts = append(opts, "--cookies-from-browser", browser)
+	} else {
+		opts = append(opts, "--no-cookies")
+	}
+	opts = append(opts, "--no-remote-components", "--no-progress", "--no-warnings", "--quiet", "--socket-timeout", "10", "--retries", "3", "--fragment-retries", "3", "--extractor-retries", "2")
 	if _, err := exec.LookPath("node"); err == nil {
 		opts = append(opts, "--js-runtimes", "node")
 	}
@@ -102,16 +112,40 @@ func sourceCommand(ctx context.Context, target string, args ...string) *exec.Cmd
 	return cmd
 }
 
+func isCookieAccessError(diagnostics string) bool {
+	low := strings.ToLower(diagnostics)
+	for _, marker := range []string{
+		"could not copy",
+		"cookie database",
+		"failed to decrypt",
+		"secretstorage",
+		"keyring",
+		"could not find chrome",
+		"could not find firefox",
+		"could not find cookies",
+		"dpapi",
+	} {
+		if strings.Contains(low, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // Keep the source and media requests in the same session. Compressed
 // media goes through stdout. No temporary CDN links are persisted or logged.
 func audioCommand(ctx context.Context, r record) *exec.Cmd {
+	return audioCommandWithCookies(ctx, "", r)
+}
+
+func audioCommandWithCookies(ctx context.Context, cookiesFrom string, r record) *exec.Cmd {
 	// Prefer audio-only HTTPS (Opus first for fast start and quality), then HLS
 	// audio before ever falling back to muxed video streams.
 	format := "bestaudio[acodec=opus][protocol=https]/bestaudio[protocol=https]/bestaudio[protocol^=m3u8]/bestaudio/best[protocol=https]"
 	if r.Kind == "soundcloud" {
 		format = "bestaudio[protocol=https]/bestaudio[protocol=m3u8_native]/bestaudio"
 	}
-	return sourceCommand(ctx, r.URL,
+	return sourceCommandWithCookies(ctx, cookiesFrom, r.URL,
 		"--no-playlist",
 		"--downloader", "native",
 		"--concurrent-fragments", "4",
@@ -192,7 +226,8 @@ func (c *Catalog) lookupTracks(ctx context.Context, service, key string) ([]reco
 		}
 	}
 	playlist := PlaylistID(target)
-	if service == "youtube" && playlist != "" {
+	cookiesFrom := c.CookiesFrom()
+	if service == "youtube" && playlist != "" && cookiesFrom == "" {
 		// Prefer YouTube Music's playlist view so replaced or Music Premium-only
 		// Art Track IDs resolve to their playable official audio counterparts.
 		if data, lookupErr := musicLookup(ctx, "playlist", playlist, 12*time.Second); lookupErr == nil {
@@ -201,9 +236,9 @@ func (c *Catalog) lookupTracks(ctx context.Context, service, key string) ([]reco
 			}
 		}
 	}
-	cmd := sourceCommand(ctx, target, "--flat-playlist", "--playlist-end", "250", "--print", "%(.{id,title,channel,uploader,duration,artist,thumbnail,thumbnails,webpage_url,live_status,availability,playlist_title})j")
+	cmd := sourceCommandWithCookies(ctx, cookiesFrom, target, "--flat-playlist", "--playlist-end", "250", "--print", "%(.{id,title,channel,uploader,duration,artist,thumbnail,thumbnails,webpage_url,live_status,availability,playlist_title})j")
 	var diagnostic limitedOutput
-	if playlist != "" {
+	if playlist != "" || cookiesFrom != "" {
 		cmd.Stderr = &diagnostic
 	}
 	var out limitedOutput
@@ -212,8 +247,11 @@ func (c *Catalog) lookupTracks(ctx context.Context, service, key string) ([]reco
 	if ctx.Err() != nil {
 		return nil, errors.New("stream lookup timed out")
 	}
+	if cookiesFrom != "" && err != nil && isCookieAccessError(diagnostic.buf.String()) {
+		return nil, errors.New("could not read browser cookies from " + cookiesFrom + " (close the browser, install python-secretstorage on Linux, or turn off browser cookies in Settings)")
+	}
 	if playlist != "" {
-		if tracks, parseErr := sourceRows(service, out.buf.Bytes()); parseErr == nil {
+		if tracks, parseErr := sourceRowsWithAuth(service, out.buf.Bytes(), cookiesFrom != ""); parseErr == nil {
 			return tracks, nil
 		}
 		if err != nil {
@@ -224,17 +262,21 @@ func (c *Catalog) lookupTracks(ctx context.Context, service, key string) ([]reco
 	if err != nil && out.buf.Len() == 0 {
 		return nil, errors.New("no accessible stream found. Check the link, region and yt-dlp version")
 	}
-	return sourceRows(service, out.buf.Bytes())
+	return sourceRowsWithAuth(service, out.buf.Bytes(), cookiesFrom != "")
 }
 
 func sourceRows(service string, b []byte) ([]record, error) {
+	return sourceRowsWithAuth(service, b, false)
+}
+
+func sourceRowsWithAuth(service string, b []byte, allowAuthenticated bool) ([]record, error) {
 	rows := []record{}
 	for _, line := range bytes.Split(b, []byte("\n")) {
 		var e sourceEntry
 		if json.Unmarshal(line, &e) != nil || e.Title == "" || e.Title == "[Private video]" || e.Title == "[Deleted video]" || e.Status == "is_upcoming" || e.Status == "is_live" || e.Status == "post_live" || e.Duration < 0 || e.Duration > 86400 {
 			continue
 		}
-		if e.Availability != "" && e.Availability != "public" && e.Availability != "unlisted" {
+		if !allowAuthenticated && e.Availability != "" && e.Availability != "public" && e.Availability != "unlisted" {
 			continue
 		}
 		artist := e.Artist

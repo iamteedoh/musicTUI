@@ -265,6 +265,7 @@ type tuiStudio struct {
 	outputVol   int
 	stopWatch   context.CancelFunc
 	watchEvents chan outputVolumeMsg
+	cookiesFrom string
 }
 
 func newTUIStudio() *tuiStudio {
@@ -287,9 +288,20 @@ func (s *tuiStudio) ensureCatalog() *studio.Catalog {
 	}
 	cat, err := studio.New(dir, nil)
 	if err == nil {
+		cat.SetCookiesFrom(s.cookiesFrom)
 		s.catalog = cat
 	}
 	return s.catalog
+}
+
+func (s *tuiStudio) setCookiesFrom(browser string) {
+	if s == nil {
+		return
+	}
+	s.cookiesFrom = browser
+	if s.catalog != nil {
+		s.catalog.SetCookiesFrom(browser)
+	}
 }
 
 func (s *tuiStudio) close() {

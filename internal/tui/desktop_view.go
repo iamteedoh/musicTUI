@@ -17,10 +17,12 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/iamteedoh/musicTUI/internal/config"
 	"github.com/iamteedoh/musicTUI/internal/model"
 	"github.com/iamteedoh/musicTUI/internal/plex"
+	sp "github.com/iamteedoh/musicTUI/internal/spotify"
 	"github.com/iamteedoh/musicTUI/internal/theme"
 	"github.com/iamteedoh/musicTUI/internal/tui/components"
 	"github.com/lucasb-eyer/go-colorful"
@@ -207,7 +209,10 @@ type desktopPalette struct {
 }
 
 func desktopThemes() []desktopPalette {
-	choices := []desktopPalette{{theme.Auto, "Auto", "#111a2c", [5]string{"#28ffd5", "#20dfff", "#4e94ff", "#9164ff", "#f06cfb"}}}
+	choices := []desktopPalette{
+		{theme.Auto, "Auto", "#111a2c", [5]string{"#28ffd5", "#20dfff", "#4e94ff", "#9164ff", "#f06cfb"}},
+		{theme.Terminal, "Terminal", "#11151c", [5]string{"#5eead4", "#38bdf8", "#60a5fa", "#a78bfa", "#f472b6"}},
+	}
 	for _, key := range theme.AllThemes {
 		t := theme.FromName(key)
 		p := desktopPalette{Key: key, Name: t.Name, Surface: string(t.NowPlayingBg)}
@@ -221,6 +226,22 @@ func desktopThemes() []desktopPalette {
 	return choices
 }
 
+var (
+	soloistPipeWireOnce sync.Once
+	soloistPipeWireOK   atomic.Bool
+)
+
+// cachedSoloistPipeWire returns the cached PipeWire capability without ever
+// blocking snapshot(). The probe runs once asynchronously in the background.
+func cachedSoloistPipeWire() bool {
+	soloistPipeWireOnce.Do(func() {
+		go func() {
+			soloistPipeWireOK.Store(sp.CanPipeWireCapture())
+		}()
+	})
+	return soloistPipeWireOK.Load()
+}
+
 func (d *Desktop) snapshot() data {
 	a := d.a
 	b := a.plex
@@ -230,6 +251,10 @@ func (d *Desktop) snapshot() data {
 	for _, t := range a.queue.Tracks[max(0, a.queue.Index):] {
 		remaining += t.Duration.Milliseconds()
 	}
+	spotifyBackend := "librespot"
+	if strings.EqualFold(strings.TrimSpace(a.config.Spotify.Backend), "soloist") {
+		spotifyBackend = "soloist"
+	}
 	s := data{
 		"MixFade": a.mixFade,
 		"Status":  a.noticeMessage(), "Playing": a.playback.IsPlaying, "Volume": a.playback.Volume, "Repeat": a.queue.Repeat,
@@ -237,6 +262,8 @@ func (d *Desktop) snapshot() data {
 		"Plex": b.client != nil, "Library": b.profile.Library.Title, "PlexCount": len(b.all), "PlexStage": b.stage,
 		"Busy": b.cancel != nil, "Pin": b.pin.Code, "PlexError": b.err, "Password": b.password, "Filter": b.query,
 		"Spotify": a.client != nil, "User": a.home.Username, "Client": a.auth != nil, "Waiting": a.home.AuthURL != "",
+		"SpotifyBackend": spotifyBackend, "SoloistPipeWire": cachedSoloistPipeWire(),
+		"CookiesFrom": config.NormalizeCookiesBrowser(a.config.YTDLPCookiesFrom), "CookieChoices": config.CookiesBrowserChoices,
 		"EQ": a.config.Equalizer, "Bypass": a.config.Bypass, "Presets": config.Presets, "Theme": a.config.Theme, "Check": a.config.CheckDuplicates,
 		"Offset": a.config.LyricOffset, "LineOffset": a.config.LyricLines, "Delay": a.lyricPosition() - a.playback.Position.Milliseconds(),
 		"Lines": desktopLyrics(a.lyrics), "Plain": a.lyrics.PlainText, "Synced": a.lyrics.Synced, "Fetching": a.lyrics.Loading, "LyricError": a.lyrics.Error,

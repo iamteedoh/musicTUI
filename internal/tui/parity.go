@@ -27,7 +27,7 @@ func (a *App) syncVizTheme() {
 	if a.viz == nil {
 		return
 	}
-	if a.config.Theme == "" || a.config.Theme == theme.Auto {
+	if a.config.Theme == "" || a.config.Theme == theme.Auto || a.config.Theme == theme.Terminal {
 		a.viz.SetThemePalette(theme.Auto, nil)
 		return
 	}
@@ -106,6 +106,7 @@ func listenOutputVolumeCmd(ch <-chan outputVolumeMsg) tea.Cmd {
 }
 
 func (a *App) Close() {
+	a.closeSoloist()
 	if a.studio != nil {
 		a.studio.close()
 	}
@@ -129,6 +130,9 @@ func (a *App) Close() {
 func (a App) activeSpectrum() *audio.SharedSpectrum {
 	if a.studio != nil && a.studio.live != nil && a.studio.live.engine != nil {
 		return a.studio.live.engine.Spectrum
+	}
+	if a.soloistActive && a.soloistPCM != nil {
+		return a.soloistPCM.Spectrum
 	}
 	if a.engine != nil {
 		return a.engine.Spectrum
@@ -260,6 +264,12 @@ func (a *App) seekTo(targetMs int64) tea.Cmd {
 	a.positionAt = time.Now()
 	a.edit.changed = true
 	a.lyrics.ResetManualScroll()
+	if a.soloistActive && a.soloist != nil {
+		if err := a.soloist.Seek(ms); err != nil {
+			a.notice("Seek failed")
+		}
+		return nil
+	}
 	if a.resumePending || a.engine == nil {
 		return nil
 	}
@@ -292,6 +302,12 @@ func (a *App) setVolumeAll(vol int) {
 	if a.engine != nil {
 		_ = a.engine.SetVolume(vol)
 	}
+	if a.soloistPCM != nil {
+		_ = a.soloistPCM.SetVolume(vol)
+	}
+	if a.soloistActive && a.soloist != nil {
+		_ = a.soloist.SetVolume(vol)
+	}
 	if a.studio != nil && a.studio.live != nil && a.studio.live.engine != nil {
 		_ = a.studio.live.engine.SetVolume(vol)
 	}
@@ -315,6 +331,9 @@ func (a *App) toggleMute() {
 
 func (a *App) applyEQAll() {
 	a.applyEQ()
+	if a.soloistPCM != nil {
+		_ = a.soloistPCM.SetEQ(a.config.ActiveEQ())
+	}
 	if a.studio != nil && a.studio.live != nil && a.studio.live.engine != nil {
 		_ = a.studio.live.engine.SetEQ(a.config.ActiveEQ())
 	}
@@ -450,30 +469,34 @@ func (a App) nowPlayingStageView(w, h int) string {
 		eyebrow = "Ⅱ  PAUSED"
 	}
 
-	// Source / Mix / Stream chips
+	// Quiet inline source / Mix / Stream metadata (no filled pill clutter)
 	var chips []string
 	if a.isStreaming() {
 		b := a.studio.live
-		chips = append(chips, lipgloss.NewStyle().Foreground(th.Accent).Background(th.SurfaceBright).Bold(true).Render(" "+strings.ToUpper(b.item.Kind)+" "))
+		chips = append(chips, lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Render(strings.ToUpper(b.item.Kind)))
 		if b.list.music() {
-			chips = append(chips, dim.Render("x End stream"))
+			chips = append(chips, muted.Render("x end stream"))
 		} else {
-			chips = append(chips, dim.Render("x Return to music"))
+			chips = append(chips, muted.Render("x return to music"))
 		}
 	} else if a.mixFade > 0 {
-		chips = append(chips, lipgloss.NewStyle().Foreground(th.Success).Background(th.SurfaceBright).Bold(true).Render(fmt.Sprintf(" ◎ DJ Automix · %ds ", a.mixFade/1000)))
+		chips = append(chips, lipgloss.NewStyle().Foreground(th.Success).Bold(true).Render(fmt.Sprintf("◎ DJ Automix · %ds", a.mixFade/1000)))
 	} else if pb.Track != nil {
 		src := "Spotify"
 		if pb.Track.PlexPart != "" {
 			src = "Plex Music"
 		}
-		chips = append(chips, lipgloss.NewStyle().Foreground(th.FgDim).Background(th.SurfaceBright).Render(" "+src+" "))
+		chips = append(chips, muted.Render(src))
 	}
 
 	var metaLines []string
-	metaLines = append(metaLines, " "+accent.Render(eyebrow)+"   "+strings.Join(chips, "  "))
+	metaHeader := " " + accent.Render(eyebrow)
+	if len(chips) > 0 {
+		metaHeader += muted.Render("  ·  ") + strings.Join(chips, muted.Render("  ·  "))
+	}
+	metaLines = append(metaLines, metaHeader)
 	if pb.Track != nil {
-		metaLines = append(metaLines, " "+bright.Render(ansi.Truncate(pb.Track.Name, max(8, w-2), "…")))
+		metaLines = append(metaLines, " "+bright.Render(marqueeText(pb.Track.Name, max(8, w-2), a.marqueeTick)))
 		sub := pb.Track.ArtistNames()
 		if pb.Track.Album != nil && pb.Track.Album.Name != "" {
 			if sub != "" {
@@ -512,12 +535,12 @@ func (a App) nowPlayingStageView(w, h int) string {
 		out = append(out, fitRows(a.viz.View(th, w, vizH), w, vizH)...)
 	}
 
-	// Scene & Response toolbar (matching musicGUI's #sceneTools)
-	respBadge := lipgloss.NewStyle().Foreground(th.Accent).Background(th.SurfaceBright).Render(" " + a.viz.ResponseLabel() + " ")
-	sceneLeft := " " + dim.Render("◀") + " " + bright.Render(a.viz.Style()) + " " + dim.Render("▶") + " " + muted.Render("(b)") + "  " + respBadge
-	sceneRight := muted.Render("V Mode   E EQ   T Meters   v Expand ")
-	if w < 72 {
-		sceneRight = muted.Render("b Scene   V Mode   v Expand ")
+	// Scene & Response toolbar: calm typography without filled pill boxes
+	respLabel := lipgloss.NewStyle().Foreground(th.Accent).Render(a.viz.ResponseLabel())
+	sceneLeft := " " + dim.Render("◀") + " " + bright.Render(a.viz.Style()) + " " + dim.Render("▶") + muted.Render("  ·  ") + respLabel
+	sceneRight := muted.Render("b scene   V mode   E EQ   T meters   F focus   v full ")
+	if w < 78 {
+		sceneRight = muted.Render("b scene   V mode   F focus   v full ")
 	}
 	out = append(out, components.StatusBar(sceneLeft, sceneRight, w, th))
 
@@ -717,13 +740,13 @@ func (a App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 
-	// Click on the top header bar (Search box, Theme picker pill, T / E / W buttons)
+	// Click on the top header bar (Search, Theme, F / T / E / W toggles)
 	top := 2
 	if a.height >= 28 {
 		top = 3
 	}
 	if a.width >= 112 && msg.Y == top-2 {
-		// Right-side header pills: "... [◆ Theme] [T][E][W]   " (3-space right margin)
+		// Right-side header toggles: "... ◆ Theme   F  T  E  W   " (3-space right margin)
 		rx := a.width - 3
 		switch {
 		case msg.X >= rx-3 && msg.X < rx:
@@ -742,7 +765,14 @@ func (a App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			a.config.HideTelemetry = !a.config.HideTelemetry
 			_ = config.Save(a.config)
 			return a, nil
-		case msg.X >= rx-28 && msg.X < rx-9:
+		case msg.X >= rx-12 && msg.X < rx-9:
+			a.config.HideSidebar = !a.config.HideSidebar
+			if a.config.HideSidebar && a.focus == model.FocusSidebar {
+				a.focus = model.FocusContent
+			}
+			_ = config.Save(a.config)
+			return a, nil
+		case msg.X >= rx-32 && msg.X < rx-12:
 			a.themePicker.Open(a.config.Theme)
 			return a, nil
 		case msg.X >= 20 && msg.X <= 62:
@@ -760,7 +790,8 @@ func (a App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Click on wide left sidebar item
-	if a.width >= 112 && msg.X >= pad && msg.X < pad+21 {
+	setup := a.view == model.ViewPlex && a.plex.stage != plexBrowse
+	if a.sidebarVisible(setup) && msg.X >= pad && msg.X < pad+21 {
 		bodyH := a.bodyHeight()
 		relY := msg.Y - top
 		if relY >= 0 && relY < bodyH {
@@ -796,8 +827,8 @@ func (a App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 
 	// Click in center content area focuses Center (and handles Now Playing scene/mode toolbar clicks)
 	centerX := pad
-	if a.width >= 112 {
-		centerX = pad + 24
+	if a.sidebarVisible(setup) {
+		centerX = pad + 25
 	}
 	if msg.Y >= top && msg.Y < top+a.bodyHeight() && msg.X >= centerX {
 		a.focus = model.FocusContent
@@ -861,15 +892,17 @@ func (a App) rightPanelBounds() (x, w int) {
 	pad := 1
 	if a.width >= 110 {
 		pad = 3
+	} else if a.width >= 80 {
+		pad = 2
 	}
 	inner := a.width - 2*pad
 	setup := a.view == model.ViewPlex && a.plex.stage != plexBrowse
 	if a.width < 80 || setup || a.view == model.ViewHelp || a.config.HideSidePanel {
 		return 0, 0
 	}
-	rightW := min(44, inner*30/100)
-	if a.width < 112 {
-		rightW = min(70, inner*38/100)
+	rightW := min(48, inner*34/100)
+	if a.sidebarVisible(setup) {
+		rightW = min(44, inner*30/100)
 	}
 	return pad + inner - rightW, rightW
 }

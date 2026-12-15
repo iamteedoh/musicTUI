@@ -151,6 +151,12 @@ small,
   width: 100%;
   margin: auto;
 }
+body.focusmode #shell {
+  grid-template-columns: minmax(0, 1fr);
+}
+body.focusmode nav {
+  display: none;
+}
 nav {
   grid-row: 1/-1;
   border-right: 1px solid var(--edge);
