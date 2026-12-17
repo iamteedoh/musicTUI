@@ -4,9 +4,17 @@ package termcap
 
 import (
 	"bytes"
+	"os"
 	"strconv"
 	"strings"
 )
+
+// Multiplexed also handles remote shells where TERM survives SSH but TMUX
+// doesn't. The panes can't consume unwrapped APC, DCS or inline images.
+func Multiplexed() bool {
+	term := os.Getenv("TERM")
+	return os.Getenv("TMUX") != "" || strings.HasPrefix(term, "screen") || strings.HasPrefix(term, "tmux")
+}
 
 // queryID is the arbitrary image id used in the kitty graphics support query;
 // the terminal echoes it back in its reply.
@@ -86,7 +94,16 @@ const query = "\x1b_Gi=" + "4211" + ",a=q,t=d,f=32,s=1,v=1;AAAAAA==\x1b\\" +
 // this is an unambiguous yes/no; unlike sniffing $TERM / $TERM_PROGRAM, which
 // misidentifies Ghostty on Linux (MUS-20).
 func parseKittyReply(buf []byte) bool {
-	return bytes.Contains(buf, []byte("\x1b_G")) && bytes.Contains(buf, []byte(";OK"))
+	// A reply for a different image, a partial APC or an unrelated ";OK"
+	// elsewhere in the buffer must not enable placeholder characters.
+	for _, part := range strings.Split(string(buf), "\x1b_G")[1:] {
+		reply, _, complete := strings.Cut(part, "\x1b\\")
+		keys, status, _ := strings.Cut(reply, ";")
+		if complete && status == "OK" && strings.Contains(","+keys+",", ",i="+strconv.Itoa(queryID)+",") {
+			return true
+		}
+	}
+	return false
 }
 
 // parseSixelReply reports whether the DA1 reply advertises sixel graphics.
@@ -162,13 +179,17 @@ func parseCellSize(buf []byte) (w, h int) {
 	if !okPx || !okCells {
 		return 0, 0
 	}
+	return exactCellSize(pxW, pxH, cols, rows)
+}
+
+func exactCellSize(pxW, pxH, cols, rows int) (w, h int) {
 	// The division is only meaningful when the pixel size is exactly the cell
 	// grid. Some terminals answer CSI 14 t with the *window* size, padding and
 	// all, which inflates every cell by a pixel or two; enough for the image
 	// to overflow the cells reserved for it and spill across the panel. An
 	// inexact division is a tell that we're dividing the wrong rectangle, so
 	// treat the cell size as unknown and fall back to character art.
-	if pxW%cols != 0 || pxH%rows != 0 {
+	if pxW <= 0 || pxH <= 0 || cols <= 0 || rows <= 0 || pxW%cols != 0 || pxH%rows != 0 {
 		return 0, 0
 	}
 	return pxW / cols, pxH / rows

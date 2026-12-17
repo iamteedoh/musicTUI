@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"io"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/lipgloss"
@@ -194,7 +194,7 @@ func TestArtworkOriginMatchesRenderedFrame(t *testing.T) {
 		if !ok || work.Rows < 6 {
 			t.Fatalf("missing native cover on stage=%t", stage)
 		}
-		if !app.artwork.SetSixelPayload(work.URL, work.Cols, work.Rows, "payload") {
+		if !app.artwork.SetSixelPayload(work, "payload") {
 			t.Fatal("rejected payload")
 		}
 		app.cache.art = panelMemo{}
@@ -225,15 +225,60 @@ func TestArtworkOriginMatchesRenderedFrame(t *testing.T) {
 		if stage {
 			app.artwork.SetStyle(components.StyleBlocks)
 			app.cache.art = panelMemo{}
-			if strings.ContainsAny(strings.Split(app.View().Content, "Test song")[0], "▀▄▐▌▚▞") {
-				t.Fatal("pixelated stage thumbnail")
+			art := stripANSI(strings.Split(app.View().Content, "Test song")[0])
+			if strings.Contains(art, "\U0010EEEE") || !strings.ContainsAny(art, "█░▒▓") {
+				t.Fatal("stage lost its drawn album cover")
 			}
 		}
 	}
 }
 
+func TestListeningViewsAcrossTerminals(t *testing.T) {
+	for _, item := range model.SidebarItems {
+		if ansi.StringWidth(item.Icon) != 2 || ansi.StringWidthWc(item.Icon) != 2 {
+			t.Errorf("inconsistent sidebar icon width for %q", item.Name)
+		}
+	}
+	app := NewApp(config.Default(), "", "test")
+	app.onboard.Close()
+	app.view, app.focus = model.ViewHome, model.FocusContent
+	app.playback.Track = &model.Track{Name: strings.Repeat("光の軌道 🎧 ", 9), Duration: 5 * time.Minute,
+		Artists: []model.Artist{{Name: strings.Repeat("Artist", 12)}}}
+	app.playback.Position = 77 * time.Second
+	app.queue.Shuffle, app.queue.Repeat = true, model.RepeatContext
+	fakeSixelArtwork(&app)
+	app.setCellSize(7, 17)
+	for _, style := range []components.ArtworkStyle{components.StyleBlocks, components.StyleBraille,
+		components.StyleSixel, components.StyleITerm2, components.StyleKitty} {
+		app.artwork.SetStyle(style)
+		for _, size := range [][2]int{{42, 14}, {60, 18}, {79, 24}, {80, 24}, {111, 26}, {112, 32}, {160, 48}} {
+			app.width, app.height = size[0], size[1]
+			for _, stage := range []bool{false, true} {
+				app.immersive = stage
+				frame := app.View().Content
+				plain := ansi.Strip(frame)
+				pad, _, _, _, _ := app.browserColumns()
+				barWidth := app.width - 2*pad
+				if stage {
+					barWidth = app.sceneLayout().bar
+				}
+				if lipgloss.Height(frame) != app.height || lipgloss.Width(frame) > app.width ||
+					!app.cache.artVisible || !strings.Contains(plain, "1:17") || !strings.Contains(plain, ansi.Strip(app.playbackBar(app.playback, barWidth))) ||
+					strings.ContainsRune(plain, '\U0010EEEE') != (style == components.StyleKitty) {
+					t.Fatalf("%s playback layout %v, stage=%v, cover=%v:\n%s", style, size, stage, app.cache.artVisible, plain)
+				}
+			}
+		}
+		app.sceneOnly = true
+		if frame := app.View().Content; app.cache.artVisible || strings.ContainsRune(frame, '\U0010EEEE') {
+			t.Fatal("scene-only view retained a cover")
+		}
+		app.sceneOnly = false
+	}
+}
+
 // fakeSixelArtwork puts the artwork into the sixel style with a loaded cover, so
-// View publishes a draw that repaintSixelIfClobbered can act on.
+// View can publish an inline image.
 func fakeSixelArtwork(app *App) {
 	img := image.NewRGBA(image.Rect(0, 0, 300, 300))
 	for y := 0; y < 300; y++ {
@@ -248,107 +293,61 @@ func fakeSixelArtwork(app *App) {
 	app.artwork.SetAlbumInfo("Album", "Artist")
 }
 
-// Bubble Tea rewrites a whole line when ANY column on it changes, and
-// JoinHorizontal merges the three columns into one line. So a changing center
-// column erases the sixel pixels sharing that line; the cover appears sliced in
-// half. The image must be repainted whenever a row it occupies is rewritten, and
-// must NOT be repainted when nothing on those rows changed, or the whole payload
-// would go to the terminal 60x/second (MUS-29).
-func TestSixelRepaintsOnlyWhenItsRowsChange(t *testing.T) {
-	app := NewApp(config.Config{}, "", "test")
-	app.onboard.Close()
-
-	f, err := os.CreateTemp(t.TempDir(), "out")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	app.SetOutput(NewTermWriter(f))
-	if _, err := app.out.Write([]byte(ansi.SetModeAltScreenSaveCursor)); err != nil {
-		t.Fatal(err)
-	}
-
-	fakeSixelArtwork(&app)
-	app.artwork.SetOrigin(61, 8)
-
-	// The encode happens off the event loop, so drive it the way the app does:
-	// render once to record the geometry, encode, install, render again.
-	_ = app.artwork.View(theme.Nord(), 30, 18)
-	work, ok := app.artwork.PendingSixel()
-	if !ok {
-		t.Fatal("artwork did not request an encode")
-	}
-	payload, err := components.EncodeSixel(work)
-	if err != nil {
-		t.Fatalf("EncodeSixel: %v", err)
-	}
-	if !app.artwork.SetSixelPayload(work.URL, work.Cols, work.Rows, payload) {
-		t.Fatal("payload rejected")
-	}
-	_ = app.artwork.View(theme.Nord(), 30, 18)
-
-	seq, row, rows := app.artwork.SixelDraw()
-	if seq == "" || rows <= 0 {
-		t.Fatal("artwork did not publish a sixel draw")
-	}
-
-	// A frame tall enough to contain the cover, every line distinct.
-	frame := func(mut func([]string)) string {
-		lines := make([]string, row+rows+4)
-		for i := range lines {
-			lines[i] = fmt.Sprintf("line-%02d", i)
-		}
-		if mut != nil {
-			mut(lines)
-		}
-		return strings.Join(lines, "\n")
-	}
-
-	// Each frame write flushes at most one staged payload; count bytes to see
-	// whether one was staged.
-	painted := func() bool {
-		before, _ := f.Seek(0, io.SeekCurrent)
-		_, _ = app.out.Write([]byte("<FRAME>"))
-		after, _ := f.Seek(0, io.SeekCurrent)
-		return after-before > int64(len("<FRAME>"))
-	}
-
-	app.repaintSixelIfClobbered(frame(nil))
-	if !painted() {
-		t.Fatal("cover was never painted on the first frame")
-	}
-
-	app.repaintSixelIfClobbered(frame(nil))
-	if painted() {
-		t.Fatal("cover repainted even though its rows did not change")
-	}
-
-	// A change on a line the cover does not occupy.
-	app.repaintSixelIfClobbered(frame(func(l []string) { l[0] = "TITLE CHANGED" }))
-	if painted() {
-		t.Fatal("a change outside the cover's rows forced a repaint")
-	}
-
-	// A change on a line the cover sits on: the pixels there were just erased.
-	app.repaintSixelIfClobbered(frame(func(l []string) {
-		l[0] = "TITLE CHANGED"
-		l[row-1+rows/2] = "CENTER PANEL CHANGED"
-	}))
-	if !painted() {
-		t.Fatal("cover was not repainted after its rows were rewritten")
-	}
-
-	// A modal covers the artwork: never paint over it, and forget the rows so
-	// dismissing it (which restores them byte for byte) still repaints.
-	app.modal.Active = true
-	app.repaintSixelIfClobbered(frame(nil))
-	if painted() {
-		t.Fatal("painted the cover on top of a modal")
-	}
-	app.modal.Active = false
-	app.repaintSixelIfClobbered(frame(nil))
-	if !painted() {
-		t.Fatal("cover not repainted after the modal was dismissed")
+// Check a real View against the frame fragments Bubble Tea sends. Changing
+// a neighbor is cheap, but rewriting even one image cell needs fresh pixels.
+func TestInlineCoverTracksPaintedCells(t *testing.T) {
+	for _, style := range []components.ArtworkStyle{components.StyleSixel, components.StyleITerm2} {
+		t.Run(style.String(), func(t *testing.T) {
+			app := NewApp(config.Default(), "", "test")
+			app.onboard.Close()
+			app.width, app.height = 100, 30
+			fakeSixelArtwork(&app)
+			app.artwork.SetStyle(style)
+			tw, read := tempWriter(t)
+			app.SetOutput(tw)
+			_, _ = tw.Write([]byte(ansi.SetModeAltScreenSaveCursor))
+			_ = app.View()
+			work, ok := app.artwork.PendingSixel()
+			if !ok {
+				t.Fatal("no pending image")
+			}
+			m, _ := app.Update(SixelEncodedMsg{Work: work, Payload: "<IMAGE>"})
+			app = m.(App)
+			screen := app.View().Content
+			if n := strings.Count(screen, components.InlineBlank); n != work.Rows*work.Cols {
+				t.Fatalf("reserved %d cells, want %dx%d", n, work.Cols, work.Rows)
+			}
+			paint := func(diff string, want bool) {
+				t.Helper()
+				before := len(read())
+				if _, err := tw.Write([]byte(diff)); err != nil {
+					t.Fatal(err)
+				}
+				got := strings.Count(read()[before:], "<IMAGE>")
+				if got > 1 || (got == 1) != want {
+					t.Fatalf("diff %q: %d image writes, want repaint=%v", diff, got, want)
+				}
+			}
+			paint("<first>", true)
+			_ = app.View()
+			paint("<playhead>", false)
+			paint("\x1b[K"+components.InlineBlank, true)
+			app.modal.Active = true
+			_ = app.View()
+			paint(components.InlineBlank, false)
+			app.modal.Active = false
+			_ = app.View()
+			paint("<dismiss>", true)
+			app.config.HideSidePanel = true
+			_ = app.View()
+			paint(components.InlineBlank, false)
+			app.config.HideSidePanel = false
+			_ = app.View()
+			paint("<reopen>", true)
+			app.artwork.LoadURL("next")
+			_ = app.View()
+			paint(components.InlineBlank, false)
+		})
 	}
 }
 
@@ -373,7 +372,6 @@ func TestResizeClearsScreenOnlyForSixel(t *testing.T) {
 		app := NewApp(config.Config{}, "", "test")
 		app.onboard.Close()
 		app.artwork.SetStyle(c.style)
-		app.cache.artRows = "seeded"
 		app.cache.art = panelMemo{key: "seeded", val: "seeded"}
 
 		m, cmd := app.Update(tea.WindowSizeMsg{Width: 160, Height: 48})
@@ -386,9 +384,8 @@ func TestResizeClearsScreenOnlyForSixel(t *testing.T) {
 			if c.wantClear {
 				t.Errorf("%s: resize returned no command", c.name)
 			}
-			// Character art repaints itself; only the row cache must be dropped.
-			if app.cache.artRows != "" {
-				t.Errorf("%s: cached artwork rows survived a resize", c.name)
+			if app.cache.art.key != "" {
+				t.Errorf("%s: cached artwork survived a resize", c.name)
 			}
 			continue
 		}
@@ -403,12 +400,12 @@ func TestResizeClearsScreenOnlyForSixel(t *testing.T) {
 		// The cover must NOT be un-cached before the erase runs, or it gets
 		// painted and immediately wiped. sixelRepaintMsg does that afterwards.
 		if c.wantClear {
-			if app.cache.artRows == "" && app.cache.art.key == "" {
+			if app.cache.art.key == "" {
 				t.Errorf("%s: caches were dropped before the screen was erased", c.name)
 			}
 			m2, _ := app.Update(sixelRepaintMsg{})
 			after := m2.(App)
-			if after.cache.artRows != "" || after.cache.art.key != "" {
+			if after.cache.art.key != "" {
 				t.Errorf("%s: sixelRepaintMsg did not force a repaint", c.name)
 			}
 		}
@@ -458,13 +455,13 @@ func TestSixelEncodeHappensOffTheEventLoop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EncodeSixel: %v", err)
 	}
-	m, _ = app.Update(SixelEncodedMsg{URL: work.URL, Cols: work.Cols, Rows: work.Rows, Payload: payload})
+	m, _ = app.Update(SixelEncodedMsg{Work: work, Payload: payload})
 	app = m.(App)
 
 	if app.sixelEncoding {
 		t.Fatal("encoding flag survived the result")
 	}
-	if app.cache.artRows != "" {
+	if app.cache.art.key != "" {
 		t.Fatal("a newly encoded cover must force a repaint")
 	}
 	_ = app.View().Content
@@ -493,7 +490,9 @@ func TestStaleSixelPayloadIsDropped(t *testing.T) {
 	_ = app.View().Content
 
 	// The in-flight result now describes a geometry nobody wants.
-	m, _ = app.Update(SixelEncodedMsg{URL: work.URL, Cols: work.Cols + 7, Rows: work.Rows + 3, Payload: "STALE"})
+	work.Cols += 7
+	work.Rows += 3
+	m, _ = app.Update(SixelEncodedMsg{Work: work, Payload: "STALE"})
 	app = m.(App)
 
 	if seq, _, _ := app.artwork.SixelDraw(); strings.Contains(seq, "STALE") {

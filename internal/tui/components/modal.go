@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/iamteedoh/musicTUI/internal/model"
 	"github.com/iamteedoh/musicTUI/internal/theme"
 )
@@ -370,7 +371,7 @@ func (m Modal) viewConfirm(th theme.Theme, width int) string {
 func (m Modal) viewInput(th theme.Theme, width, height int) string {
 	var b strings.Builder
 
-	title := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Render(m.Title)
+	title := lipgloss.NewStyle().Foreground(th.Accent).Bold(true).Render(truncate(m.Title, width))
 	b.WriteString(title + "\n")
 	b.WriteString(lipgloss.NewStyle().Foreground(th.Border).Render(strings.Repeat("─", width)) + "\n")
 	if m.Error != "" {
@@ -378,46 +379,7 @@ func (m Modal) viewInput(th theme.Theme, width, height int) string {
 	}
 
 	if len(m.Fields) > 0 {
-		// Each field uses 2 lines (label + input). Reserve lines for border (2),
-		// title + rule (2), optional error (1), hint (1), and scroll cues (up to 2).
-		reserved := 6
-		if m.Error != "" {
-			reserved++
-		}
-		maxFields := len(m.Fields)
-		compact := height > 0 && height < len(m.Fields)*2+reserved+2
-		if compact {
-			avail := max(2, height-reserved-2)
-			maxFields = max(1, min(len(m.Fields), avail/2))
-		} else {
-			b.WriteString("\n")
-		}
-		start := 0
-		if maxFields < len(m.Fields) {
-			start = m.FocusField - maxFields/2
-			if start < 0 {
-				start = 0
-			}
-			if start+maxFields > len(m.Fields) {
-				start = len(m.Fields) - maxFields
-			}
-		}
-		end := start + maxFields
-		hint := lipgloss.NewStyle().Foreground(th.FgMuted).Italic(true)
-		if start > 0 {
-			b.WriteString(hint.Render("↑ more fields above") + "\n")
-		}
-		for i := start; i < end; i++ {
-			f := m.Fields[i]
-			m.renderField(&b, th, f.Label, f.Value, f.Cursor, m.FocusField == i, width)
-		}
-		if end < len(m.Fields) {
-			b.WriteString(hint.Render("↓ more fields below") + "\n")
-		}
-		if !compact {
-			b.WriteString("\n")
-		}
-		b.WriteString(hint.Render("Tab/↑↓ Field   Ctrl+U Clear   Enter Save   Esc Cancel"))
+		m.renderForm(&b, th, width, height)
 		return b.String()
 	}
 
@@ -439,6 +401,62 @@ func (m Modal) viewInput(th theme.Theme, width, height int) string {
 	}
 
 	return b.String()
+}
+
+// Keep the six track fields visible at 80x24. On shorter terminals scroll
+// the fields around the cursor, leaving the save and cancel keys in place.
+func (m Modal) renderForm(b *strings.Builder, th theme.Theme, width, height int) {
+	available := height - strings.Count(b.String(), "\n") - 3 // border and key legend
+	if m.Message != "" {
+		available--
+	}
+	n := len(m.Fields)
+	if available < n*2 {
+		n = max(1, (available-2)/2) // reserve two scroll cues
+	}
+	start := min(max(0, m.FocusField-n/2), len(m.Fields)-n)
+	muted := lipgloss.NewStyle().Foreground(th.FgMuted)
+	accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
+	if start > 0 {
+		b.WriteString(muted.Render("↑ More fields") + "\n")
+	}
+	for i := start; i < start+n; i++ {
+		if available >= 3*n+1 {
+			b.WriteByte('\n')
+		}
+		field := m.Fields[i]
+		label := muted
+		input := lipgloss.NewStyle().Foreground(th.Fg).Background(th.Bg).Width(width).Padding(0, 1)
+		text := truncate(field.Value, width-2)
+		if i == m.FocusField {
+			label = accent
+			input = input.Background(th.SurfaceBright)
+			pos := min(max(0, field.Cursor), len(field.Value))
+			before, after := field.Value[:pos], field.Value[pos:]
+			if cells := lipgloss.Width(before); cells > width-4 {
+				before = "…" + ansi.Cut(before, cells-width+5, cells)
+			}
+			text = before + accent.Render("▏") + truncate(after, width-lipgloss.Width(before)-3)
+		} else if text == "" {
+			text = muted.Render("—")
+		}
+		b.WriteString(label.Render(truncate(field.Label, width)) + "\n")
+		b.WriteString(input.Render(text) + "\n")
+	}
+	if start+n < len(m.Fields) {
+		b.WriteString(muted.Render("↓ More fields") + "\n")
+	}
+	if available > len(m.Fields)*2 {
+		b.WriteByte('\n')
+	}
+	if m.Message != "" {
+		b.WriteString(lipgloss.NewStyle().Foreground(th.FgDim).Render(truncate(m.Message, width)) + "\n")
+	}
+	keys := "Tab/↑↓ Move   Ctrl+U Clear   Enter Save   Esc Cancel"
+	if lipgloss.Width(keys) > width {
+		keys = "Tab Next  Enter Save  Esc Back"
+	}
+	b.WriteString(muted.Render(truncate(keys, width)))
 }
 
 func (m Modal) renderField(b *strings.Builder, th theme.Theme, label, value string, cursorPos int, focused bool, width int) {

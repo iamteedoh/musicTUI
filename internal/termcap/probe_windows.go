@@ -27,6 +27,9 @@ import (
 //   - Returns zero Caps on ANY error, so we can only ever upgrade a terminal
 //     to "supported", never break a working one.
 func Detect() Caps {
+	if Multiplexed() {
+		return Caps{}
+	}
 	in, err := coninput.NewStdinHandle()
 	if err != nil {
 		return Caps{}

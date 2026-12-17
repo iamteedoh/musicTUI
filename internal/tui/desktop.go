@@ -518,8 +518,7 @@ func (a App) act(x Action) (tea.Model, tea.Cmd) {
 			a.settings.Selected = 1
 			a.changeSetting(1)
 		} else if x.Key == "autoEnrichPlex" {
-			a.config.NoAutoEnrichPlex = !a.config.NoAutoEnrichPlex
-			saveErr := config.Save(a.config)
+			saveErr := a.togglePlexEnrichment()
 			stateLabel := "Off"
 			if a.config.AutoEnrichPlexEnabled() {
 				stateLabel = "On"

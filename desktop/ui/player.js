@@ -952,7 +952,7 @@ function page() {
       sourceSettings() +
       option('Check duplicate playlists on startup', btn('duplicates', a.Check ? 'On' : 'Off')) +
       option(
-        'Auto-pull missing Plex album, year & track # on edit (queries iTunes / MusicBrainz with title & artist)',
+        'Auto-pull missing Plex details and cover art on edit (iTunes, MusicBrainz and Cover Art Archive)',
         btn('autoEnrichPlex', a.AutoEnrichPlex ? 'On' : 'Off'),
       ) +
       option(
@@ -1090,14 +1090,26 @@ function openPlexEdit(r, source = 'row') {
   editingTrackSource = source
   const html =
     field('title', 'Title', false, r.Name || '') +
-    field('artist', 'Artist', false, r.Artist || '') +
+    '<div class="editRow">' +
+    field('artist', 'Artist', false, r.MainArtist || r.Artist || '') +
+    field('featuredArtist', 'Featured artist (optional)', false, r.FeaturedArtist || '') +
+    '</div>' +
     field('album', 'Album', false, r.Album || '') +
     '<div class="editRow">' +
     field('year', 'Year', false, r.Year ? String(r.Year) : '') +
     field('trackNum', 'Track #', false, r.TrackNum ? String(r.TrackNum) : '') +
     '</div>' +
-    '<p class="editHint">Changes write back to Plex and lock edited fields. When auto-pull is enabled in Settings, blank album, year, or track # fields query iTunes/MusicBrainz using title and artist.</p>' +
+    (state.AutoEnrichPlex
+      ? '<label class="editRematch"><input type="checkbox" data-field="rematch">Rematch album, year and track # on save</label>'
+      : '') +
+    '<p class="editHint">Plex saves the track artist as “Artist feat. Guest”. ' +
+    (state.AutoEnrichPlex
+      ? 'Auto-pull looks up missing details and cover art. Rematch can replace old details while keeping fields you just changed.'
+      : 'Turn on auto-pull in Settings to find missing details and cover art.') +
+    '</p>' +
     '<p class="error" id="editError"></p>'
+  // Reopening the same song must discard cancelled form values and rematch consent.
+  dialog._html = null
   showDialog('plexEdit', 'Edit Plex track info', html, btn('cancel', 'Cancel') + primary('savePlexEdit', 'Save to Plex'))
 }
 function options(anchor, op, i) {
@@ -1310,12 +1322,18 @@ function run(cmd, el) {
       const val = (f) => dialog.querySelector(`[data-field="${f}"]`)?.value || ''
       const title = val('title').trim(),
         artist = val('artist').trim(),
+        featuredArtist = val('featuredArtist').trim(),
+        rematch = !!dialog.querySelector('[data-field="rematch"]')?.checked,
         album = val('album').trim(),
         year = val('year').trim(),
         trackNum = val('trackNum').trim()
       const errEl = dialog.querySelector('#editError')
       if (!title) {
         if (errEl) errEl.textContent = 'Title cannot be empty'
+        return
+      }
+      if (featuredArtist && (!artist || artist.toLowerCase() === featuredArtist.toLowerCase())) {
+        if (errEl) errEl.textContent = 'Enter a main artist and a different featured artist.'
         return
       }
       if (year && !/^\d{4}$/.test(year)) {
@@ -1335,6 +1353,8 @@ function run(cmd, el) {
           Source: targetSource,
           Title: title,
           Artist: artist,
+          FeaturedArtist: featuredArtist,
+          Rematch: rematch,
           Album: album,
           Year: year,
           TrackNum: trackNum,

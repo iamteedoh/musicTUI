@@ -9,8 +9,11 @@ package tui
 import (
 	"context"
 	"fmt"
+	"image"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +24,355 @@ import (
 	"github.com/iamteedoh/musicTUI/internal/plex"
 	"github.com/iamteedoh/musicTUI/internal/tui/components"
 )
+
+func plexCreditFixture(t *testing.T) (App, <-chan url.Values) {
+	t.Helper()
+	a := queueFixture(t)
+	writes := make(chan url.Values, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || r.URL.Path != "/library/sections/7/all" || r.URL.Query().Get("type") != "10" ||
+			r.URL.Query().Get("id") != "1" || r.Header.Get("X-Plex-Token") != "fixture" {
+			t.Errorf("unexpected shared album request %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		writes <- r.URL.Query()
+	}))
+	t.Cleanup(srv.Close)
+	a.plex.profile = plex.Profile{Server: srv.URL, Token: "fixture", Library: plex.Library{Key: "7"}}
+	c, err := plex.New(a.plex.profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.plex.client, a.queuePlex = c, c
+	album := &model.AlbumRef{ID: "77", Name: "White on Blonde", ImageURL: "/library/metadata/77/thumb/1"}
+	a.plex.all = []model.Track{
+		{ID: "plex:1", PlexPart: "/library/parts/1/a.flac", Name: "Say What You Want", Artists: []model.Artist{{ID: "9", Name: "Texas ft. Method Man"}}, Album: album, Year: 1997, TrackNumber: 1, Duration: 280 * time.Second},
+		{ID: "plex:2", PlexPart: "/library/parts/2/b.flac", Name: "Zebra", Artists: []model.Artist{{ID: "9", Name: "Texas"}}, Album: album, Year: 1997, TrackNumber: 2},
+	}
+	a.plex.filter()
+	a.pls.lists.Tracks = slices.Clone(a.plex.all)
+	a.queue.SetQueueShuffled(a.plex.all, 0)
+	a.stageSong(0, 15000)
+	a.resumePending = false
+	a.previewURL = album.ImageURL
+	a.artwork.LoadURL(a.previewURL)
+	a.openPlex()
+	oldEnrich, oldCover := plexEnrich, plexFindCover
+	t.Cleanup(func() { plexEnrich, plexFindCover = oldEnrich, oldCover })
+	plexEnrich = func(context.Context, plex.TrackLookup) (plex.EnrichedMetadata, bool) {
+		t.Fatal("unexpected song lookup")
+		return plex.EnrichedMetadata{}, false
+	}
+	plexFindCover = func(context.Context, string, string, plex.EnrichedMetadata) image.Image {
+		t.Fatal("unexpected artwork lookup")
+		return nil
+	}
+	return a, writes
+}
+
+func TestPlexGuestRematchUpdatesOnlyEditedTrackAndRefreshesArt(t *testing.T) {
+	a, writes := plexCreditFixture(t)
+	original := slices.Clone(a.plex.all)
+	plexEnrich = func(_ context.Context, q plex.TrackLookup) (plex.EnrichedMetadata, bool) {
+		if q.Artist != "Texas" || q.FeaturedArtist != "Method Man" || q.Title != "Say What You Want" || q.DurationMS != 280000 || q.Album != "" {
+			t.Fatalf("wrong guest search %+v", q)
+		}
+		return plex.EnrichedMetadata{Album: "The Greatest Hits", Year: 2000, TrackNumber: 16, Source: "MusicBrainz", ReleaseID: "release"}, true
+	}
+	plexFindCover = func(_ context.Context, artist, album string, meta plex.EnrichedMetadata) image.Image {
+		if artist != "Texas feat. Method Man" || album != "The Greatest Hits" || meta.ReleaseID != "release" {
+			t.Fatalf("cover lost recording identity: %q, %q, %+v", artist, album, meta)
+		}
+		return image.NewRGBA(image.Rect(0, 0, 32, 32))
+	}
+	step := func(msg tea.Msg) tea.Cmd {
+		t.Helper()
+		m, cmd := a.Update(msg)
+		a = m.(App)
+		return cmd
+	}
+	step(tea.KeyPressMsg{Text: "e"})
+	if a.modal.Fields[1].Value != "Texas" || a.modal.Fields[2].Value != "Method Man" || a.plex.editRematch {
+		t.Fatalf("pasted credit not split: %+v", a.modal.Fields)
+	}
+	step(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	if !a.plex.editRematch || !strings.Contains(a.modal.Message, "[x]") {
+		t.Fatal("Ctrl+R did not enable rematching")
+	}
+	save := step(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if save == nil {
+		t.Fatal("missing save")
+	}
+	search := step(save())
+	if search == nil || len(writes) != 1 {
+		t.Fatal("missing search or initial Plex write")
+	}
+	fields := <-writes
+	if fields.Get("originalTitle.value") != "Texas feat. Method Man" || fields.Get("originalTitle.locked") != "1" || fields.Get("title.value") != "Say What You Want" || fields.Has("artist.id.value") {
+		t.Fatalf("incorrect Plex artist field %v", fields)
+	}
+	cover := step(search())
+	if cover == nil || a.playback.Track.Album.Name != "The Greatest Hits" || len(writes) != 1 || (<-writes).Get("index.value") != "16" {
+		t.Fatal("text did not save before cover search")
+	}
+	load := step(cover())
+	if load == nil {
+		t.Fatal("playing cover did not refresh")
+	}
+	result := load().(ArtworkLoadedMsg)
+	if result.Result.Err != "" || result.Result.Img == nil {
+		t.Fatalf("local cover failed: %q", result.Result.Err)
+	}
+	step(result)
+	ref := a.previewURL
+	if !strings.HasPrefix(ref, "plex-cover:") || a.playback.Position != 15*time.Second || !strings.Contains(a.noticeText, "for this track") {
+		t.Fatalf("unexpected player state %q %v %q", ref, a.playback.Position, a.noticeText)
+	}
+	a.queue.SetShuffle(false)
+	plex.ApplyTrackOverrides(a.plex.profile.Server, original)
+	for _, tracks := range [][]model.Track{a.plex.all, a.plex.list.Tracks, a.pls.lists.Tracks, a.queue.Tracks, original} {
+		if tracks[0].CoverURL() != ref || tracks[0].Album.Name != "The Greatest Hits" || tracks[0].Year != 2000 ||
+			tracks[1].CoverURL() != "/library/metadata/77/thumb/1" || tracks[1].Album.Name != "White on Blonde" || tracks[1].Year != 1997 || tracks[1].ArtistNames() != "Texas" {
+			t.Fatalf("inconsistent track or modified sibling %+v", tracks)
+		}
+	}
+	if a.playback.Track.CoverURL() != ref || a.playback.Track.ArtistNames() != "Texas feat. Method Man" || a.playback.Track.TrackNumber != 16 {
+		t.Fatalf("playing track is out of date %+v", a.playback.Track)
+	}
+	step(tea.KeyPressMsg{Text: "e"})
+	if a.plex.editRematch {
+		t.Fatal("rematch leaked to next edit")
+	}
+	a.modal.Fields[2].Value = ""
+	save = step(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd := step(save()); cmd != nil || len(writes) != 1 || (<-writes).Get("originalTitle.value") != "Texas" || a.playback.Track.CoverURL() != ref {
+		t.Fatal("clearing guest should keep album artwork and restore the main artist")
+	}
+}
+
+func TestPlexRestoresOnlyVisibleEditedAlbumArt(t *testing.T) {
+	a, writes := plexCreditFixture(t)
+	orig := slices.Clone(a.plex.all)
+	orig[0].Album.Name = "Unknown"
+	track := orig[0]
+	edit := plex.TrackEdit{TrackID: track.ID, PatchOnly: true, AlbumSet: true, Album: "Texas 25"}
+	if err := plex.SaveTrackOverride(a.plex.profile.Server, track.ID, plex.TrackOverride{AlbumSet: true, Album: edit.Album}); err != nil {
+		t.Fatal(err)
+	}
+	a.applyPlexEditLocally(edit, true)
+	if a.previewURL != "" || a.playback.Track.CoverURL() != "" {
+		t.Fatal("still showing the parent poster while waiting for a cover")
+	}
+	start := func() tea.Cmd {
+		t.Helper()
+		a.plex.coverSince = time.Now().Add(-2 * time.Second)
+		return a.previewCover()
+	}
+	if start() != nil || a.plex.coverCandidate != "" {
+		t.Fatal("cover lookup ran while the panel was hidden")
+	}
+	a.cache.artVisible = true
+	a.config.NoAutoEnrichPlex = true
+	if start() != nil || a.plex.coverCandidate != "" {
+		t.Fatal("disabled enrichment started a cover lookup")
+	}
+	a.config.NoAutoEnrichPlex = false
+	if a.previewCover() != nil || a.plex.coverCandidate != track.ID {
+		t.Fatal("did not wait for a stable selection")
+	}
+	a.stageSong(1, 0)
+	a.resumePending = false
+	if start() != nil || a.plex.coverCandidate != "" {
+		t.Fatal("scrolling to an unedited sibling started a lookup")
+	}
+	a.stageSong(0, 15000)
+	a.resumePending = false
+	if a.previewCover() != nil {
+		t.Fatal("did not debounce the new selection")
+	}
+	plexFindCover = func(_ context.Context, artist, album string, meta plex.EnrichedMetadata) image.Image {
+		if artist != track.ArtistNames() || album != "Texas 25" || meta.Source != "" {
+			t.Fatalf("lookup did not use the saved album: %s / %s", artist, album)
+		}
+		return image.NewRGBA(image.Rect(0, 0, 8, 8))
+	}
+	lookup := start()
+	if lookup == nil || start() != nil {
+		t.Fatal("expected exactly one lookup for the saved edit")
+	}
+	notice := a.noticeText
+	m, load := a.Update(lookup())
+	a = m.(App)
+	if load == nil || a.noticeText != notice || len(writes) != 0 || a.playback.Position != 15*time.Second {
+		t.Fatal("repair disturbed playback, reported a manual edit or wrote to Plex")
+	}
+	if result := load().(ArtworkLoadedMsg); result.Result.Err != "" || result.Result.Img == nil {
+		t.Fatal("the replacement did not load from the local cache")
+	}
+	plex.ApplyTrackOverrides(a.plex.profile.Server, orig)
+	ref := a.previewURL
+	if !strings.HasPrefix(ref, "plex-cover:") || orig[0].CoverURL() != ref || a.queue.Tracks[0].CoverURL() != ref ||
+		a.playback.Track.CoverURL() != ref || orig[1].CoverURL() != track.Album.ImageURL || start() != nil {
+		t.Fatal("repair was lost on reload or affected a sibling")
+	}
+}
+
+func TestPlexRestoredCoverFailureAndSupersededLookup(t *testing.T) {
+	for _, cancel := range []bool{false, true} {
+		a, _ := plexCreditFixture(t)
+		a.applyPlexEditLocally(plex.TrackEdit{TrackID: "plex:1", PatchOnly: true, AlbumSet: true, Album: "Texas 25"}, true)
+		a.previewURL, a.cache.artVisible = "", true
+		a.previewCover()
+		a.plex.coverSince = time.Now().Add(-2 * time.Second)
+		cmd := a.previewCover()
+		if cmd == nil {
+			t.Fatal("missing cover repair")
+		}
+		plexFindCover = func(ctx context.Context, _, _ string, _ plex.EnrichedMetadata) image.Image {
+			if cancel && ctx.Err() == nil {
+				t.Fatal("new edit did not cancel the prior lookup")
+			}
+			return nil
+		}
+		if cancel {
+			a.plex.nextEditSeq("plex:1")
+			_, finish := a.plex.editContext("plex:1", time.Minute, false)
+			defer finish()
+		}
+		result := cmd().(plexTrackCover)
+		if cancel {
+			result.ref = "stale"
+		}
+		before := a.noticeText
+		m, next := a.Update(result)
+		a = m.(App)
+		if next != nil || a.previewCover() != nil || a.noticeText != before || a.playback.Track.CoverURL() != "" {
+			t.Fatal("late or missing cover changed the player or immediately retried")
+		}
+	}
+}
+
+func TestPlexCoverOnlyAndLateResults(t *testing.T) {
+	a, _ := plexCreditFixture(t)
+	a.plex.all[0].Album.ImageURL = ""
+	a.plex.all = a.plex.all[:1]
+	a.plex.profile.Library.Folder = "/filtered"
+	a.plex.filter()
+	a.previewURL = ""
+	plexFindCover = func(_ context.Context, artist, album string, meta plex.EnrichedMetadata) image.Image {
+		if album != "White on Blonde" || meta.Source != "" {
+			t.Fatal("cover-only save changed the text")
+		}
+		return image.NewRGBA(image.Rect(0, 0, 4, 4))
+	}
+	start := func() tea.Cmd {
+		pressControls(&a, "e")
+		m, save := a.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		m, cover := m.(App).Update(save())
+		a = m.(App)
+		if cover == nil {
+			t.Fatal("expected cover-only lookup")
+		}
+		return cover
+	}
+	late := start()
+	latest := start()
+	oldResult := late().(plexTrackCover)
+	if oldResult.ref != "" {
+		t.Fatal("cancelled edit stored a cover")
+	}
+	oldResult.ref = "stale"
+	m, cmd := a.Update(oldResult)
+	a = m.(App)
+	if cmd != nil || a.plex.all[0].PlexCover != "" {
+		t.Fatal("stale result applied")
+	}
+	// The next song is already playing when the download finishes.
+	a.stageSong(1, 0)
+	a.previewURL = "other-song"
+	m, cmd = a.Update(latest())
+	a = m.(App)
+	if cmd != nil || a.previewURL != "other-song" || a.playback.Track.PlexCover != "" || a.plex.all[0].PlexCover == "" {
+		t.Fatal("late artwork replaced a different song or was not cached")
+	}
+}
+
+func TestPlexEnrichmentOffCancelsOnlyBackgroundWork(t *testing.T) {
+	a, _ := plexCreditFixture(t)
+	manual, finish := a.plex.editContext("plex:1", time.Minute, false)
+	defer finish()
+	cover, cancel := a.plex.editContext("plex:2", time.Minute, true)
+	defer cancel()
+	if err := a.togglePlexEnrichment(); err != nil {
+		t.Fatal(err)
+	}
+	if manual.Err() != nil || cover.Err() != context.Canceled {
+		t.Fatal("turning off enrichment should stop the lookup and leave manual saves alone")
+	}
+}
+
+func TestPlexRematchKeepsManuallyEditedFields(t *testing.T) {
+	a, _ := plexCreditFixture(t)
+	plexEnrich = func(_ context.Context, q plex.TrackLookup) (plex.EnrichedMetadata, bool) {
+		if q.FeaturedArtist != "Method Man" || q.Album != "" {
+			t.Fatalf("wrong search %+v", q)
+		}
+		return plex.EnrichedMetadata{Album: "The Greatest Hits", Year: 2000, TrackNumber: 16, Source: "MusicBrainz"}, true
+	}
+	pressControls(&a, "e")
+	m, _ := a.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	a = m.(App)
+	a.modal.Fields[4].Value = "2001"
+	a.modal.Fields[5].Value = "18"
+	m, save := a.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m, search := m.(App).Update(save())
+	m, cover := m.(App).Update(search())
+	a = m.(App)
+	if cover == nil || a.plex.all[0].Album.Name != "The Greatest Hits" || a.plex.all[0].Year != 2001 || a.plex.all[0].TrackNumber != 18 {
+		t.Fatalf("rematch overwrote manual fields: %+v", a.plex.all[0])
+	}
+}
+
+func TestPlexGuestRematchIsOptInAndPreservesUserFields(t *testing.T) {
+	a, writes := plexCreditFixture(t)
+	pressControls(&a, "e")
+	a.modal.Fields[1].Value = ""
+	m, cmd := a.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	a = m.(App)
+	if cmd != nil || a.modal.Error == "" || len(writes) > 0 {
+		t.Fatal("guest requires a main artist")
+	}
+	pressControls(&a, "esc")
+	a.config.NoAutoEnrichPlex = true
+	pressControls(&a, "e")
+	m, _ = a.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	a = m.(App)
+	a.modal.Fields[2].Value = "feat. Method Man & The RZA"
+	m, save := a.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m, cmd = m.(App).Update(save())
+	a = m.(App)
+	if cmd != nil || a.plex.editRematch || len(writes) != 1 || (<-writes).Get("originalTitle.value") != "Texas feat. Method Man & The RZA" {
+		t.Fatal("offline credit editing unexpectedly used the catalog or duplicated the guest")
+	}
+	a.config.NoAutoEnrichPlex = false
+	plexEnrich = func(context.Context, plex.TrackLookup) (plex.EnrichedMetadata, bool) {
+		return plex.EnrichedMetadata{}, false
+	}
+	// There is no image on the old album. A failed rematch must not trigger
+	// a cover search for that album and upload the wrong artwork.
+	a.plex.all[0].Album.ImageURL = ""
+	a.previewURL = ""
+	pressControls(&a, "e")
+	m, _ = a.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	m, save = m.(App).Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m, search := m.(App).Update(save())
+	m, cmd = m.(App).Update(search())
+	a = m.(App)
+	if cmd != nil || a.plex.all[0].Album.Name != "White on Blonde" || a.plex.all[0].Year != 1997 || a.plex.all[0].TrackNumber != 1 || len(writes) != 1 {
+		t.Fatal("no match erased previous metadata")
+	}
+}
 
 func TestPlexTrackEditModalWritesBackAndUpdatesMemory(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -59,16 +411,16 @@ func TestPlexTrackEditModalWritesBackAndUpdatesMemory(t *testing.T) {
 	// Press 'e' on the selected Plex track to open the multi-field edit modal.
 	m, _ := a.Update(tea.KeyPressMsg{Text: "e"})
 	a = m.(App)
-	if !a.modal.Active || a.modal.Action != components.ActionEditPlexTrack || len(a.modal.Fields) != 5 {
-		t.Fatalf("expected 5-field Plex edit modal, got active=%v action=%v fields=%d", a.modal.Active, a.modal.Action, len(a.modal.Fields))
+	if !a.modal.Active || a.modal.Action != components.ActionEditPlexTrack || len(a.modal.Fields) != 6 {
+		t.Fatalf("expected 6-field Plex edit modal, got active=%v action=%v fields=%d", a.modal.Active, a.modal.Action, len(a.modal.Fields))
 	}
 
 	// Modify Title, Artist, Album, Year, Track # and press Enter.
 	a.modal.Fields[0].Value = "Fixed Title"
 	a.modal.Fields[1].Value = "New Artist"
-	a.modal.Fields[2].Value = "Fixed Album"
-	a.modal.Fields[3].Value = "2020"
-	a.modal.Fields[4].Value = "7"
+	a.modal.Fields[3].Value = "Fixed Album"
+	a.modal.Fields[4].Value = "2020"
+	a.modal.Fields[5].Value = "7"
 
 	m, cmd := a.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	a = m.(App)
@@ -283,7 +635,7 @@ func TestPlexTrackEditAutoEnrichesMissingMetadata(t *testing.T) {
 		Name:        "Bohemian Rapsody",
 		PlexPart:    "/library/parts/10/a.mp3",
 		Artists:     []model.Artist{{ID: "9", Name: "Quen"}},
-		Album:       &model.AlbumRef{ID: "50", Name: "Custom Live Recording"},
+		Album:       &model.AlbumRef{ID: "50", Name: "Custom Live Recording", ImageURL: "/library/metadata/50/thumb/1"},
 		Year:        1986,
 		TrackNumber: 5,
 		Duration:    355 * time.Second,
@@ -330,9 +682,9 @@ func TestPlexTrackEditAutoEnrichesMissingMetadata(t *testing.T) {
 	m, _ = a.Update(tea.KeyPressMsg{Text: "e"})
 	a = m.(App)
 	a.modal.Fields[1].Value = "Duran Duran"
-	a.modal.Fields[2].Value = "" // clear incorrect shared album name
-	a.modal.Fields[3].Value = ""
+	a.modal.Fields[3].Value = "" // clear incorrect shared album name
 	a.modal.Fields[4].Value = ""
+	a.modal.Fields[5].Value = ""
 	m, saveCmd = a.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	a = m.(App)
 	if a.modal.Active || saveCmd == nil {

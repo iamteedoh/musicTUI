@@ -27,7 +27,7 @@ import (
 //   - Like sixel, the image is painted at the cursor: so it rides the
 //     existing sixel plumbing unchanged: blank cells reserved in the view, a
 //     cursor-positioned payload written out of band, and a repaint whenever
-//     Bubble Tea rewrites a covered row. Unlike Konsole's sixel, overwriting
+//     Bubble Tea rewrites a covered cell. Unlike Konsole's sixel, overwriting
 //     a cell in iTerm2 erases that cell's slice of the image, so a moved
 //     panel can never orphan stale pixels.
 //
@@ -46,16 +46,9 @@ const jpegQuality = 90
 // iterm2Encode renders img as a base64 JPEG wrapped in iTerm2's OSC 1337
 // File= sequence, sized to exactly cols×rows character cells.
 //
-// JPEG rather than PNG, and the difference is the whole ballgame. The cover is
-// re-sent on every repaint: which Bubble Tea forces whenever it rewrites a
-// line the image shares, and the lyrics sit on those same lines, so a single
-// highlight moving to the next line costs a full retransmit. A 640×640 cover
-// is ~1 MB as PNG: iTerm2 reads that in chunks and refreshes the screen
-// between them, so the cover visibly blinks every time a lyric advances. The
-// same cover is ~40 KB as JPEG (less than the sixel tier already re-sends per
-// repaint), which puts the whole payload inside a single refresh and the blink
-// disappears (MUS-30). Album covers are opaque photographs, so JPEG's missing
-// alpha channel costs nothing.
+// A JPEG is typically much smaller than a PNG for cover photos, reducing
+// blinking on redraw (MUS-30). EncodeSixel composites translucent logos
+// over the terminal background before they reach the JPEG encoder.
 //
 // The image is sent at full source resolution: the protocol sizes it in cells,
 // so the terminal does the scaling with every pixel we have (as the kitty tier
@@ -64,8 +57,7 @@ const jpegQuality = 90
 //
 // inline=1 displays the image instead of offering a download.
 // preserveAspectRatio=0 fills the cell box exactly; the box was already
-// fitted to the image's aspect with the same 1-wide × 2-tall cell assumption
-// every other renderer uses, so letting iTerm2 letterbox a second time would
+// fitted to the image's aspect, so letting iTerm2 letterbox a second time would
 // only shrink the cover. doNotMoveCursor=1 keeps the cursor put (the payload
 // is wrapped in DECSC/DECRC by the caller anyway, but this also rules out a
 // scroll if the image ever touches the bottom row).

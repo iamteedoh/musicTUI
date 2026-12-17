@@ -19,9 +19,11 @@ type AlbumRef struct {
 }
 
 type Track struct {
-	Year        int      `json:"-"`
-	Genres      []string `json:"-"`
-	PlexPart    string   // Server-relative path, never includes credentials
+	Year        int       `json:"-"`
+	Genres      []string  `json:"-"`
+	PlexPart    string    // Server-relative path, never includes credentials
+	PlexCover   string    `json:"-"` // Local artwork for this track only, leaving the Plex album thumbnail intact.
+	PlexParent  *AlbumRef `json:"-"` // Original shared album when a local correction names a different album.
 	ID          string
 	Name        string
 	Artists     []Artist
@@ -31,6 +33,16 @@ type Track struct {
 	DiscNumber  uint32
 	Explicit    bool
 	URI         string
+}
+
+func (t Track) CoverURL() string {
+	if t.PlexPart != "" && (t.PlexCover != "" || t.PlexParent != nil) {
+		return t.PlexCover
+	}
+	if t.Album != nil {
+		return t.Album.ImageURL
+	}
+	return ""
 }
 
 func (t Track) ArtistNames() string {

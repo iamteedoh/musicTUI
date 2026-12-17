@@ -17,12 +17,15 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/term"
 	"github.com/iamteedoh/musicTUI/internal/config"
 	sp "github.com/iamteedoh/musicTUI/internal/spotify"
 	"github.com/iamteedoh/musicTUI/internal/termcap"
 	"github.com/iamteedoh/musicTUI/internal/theme"
 	"github.com/iamteedoh/musicTUI/internal/tui"
 	"github.com/iamteedoh/musicTUI/internal/tui/components"
+	"github.com/muesli/termenv"
 )
 
 //go:embed bridge-bin/*
@@ -118,9 +121,9 @@ func usage() {
 	fmt.Println("  musicTUI --version         Print the version and exit")
 	fmt.Println("  musicTUI --caps            Report what this terminal supports and exit")
 	fmt.Println("  musicTUI --artwork-probe [FILE|URL]")
-	fmt.Println("                             Send an image through the kitty-graphics")
-	fmt.Println("                             artwork pipeline with terminal responses")
-	fmt.Println("                             enabled, and report the terminal's verdict")
+	fmt.Println("                             Preview a cover or built-in illustration")
+	fmt.Println("                             using the selected renderer. Also report")
+	fmt.Println("                             terminal responses for kitty graphics.")
 	fmt.Println("  musicTUI --config-dir DIR  Use DIR for config, credentials and")
 	fmt.Println("                             import tokens instead of the default")
 	fmt.Println("  musicTUI --soloist-status  Show optional Spotify Soloist setup & status")
@@ -130,7 +133,7 @@ func usage() {
 	fmt.Println("(the setup wizard) without touching your real configuration. The")
 	fmt.Println("MUSICTUI_CONFIG_DIR environment variable does the same thing.")
 	fmt.Println("\nArtwork rendering can be forced with the MUSICTUI_ARTWORK")
-	fmt.Println("environment variable: kitty | sixel | iterm2 | blocks | braille.")
+	fmt.Println("environment variable: kitty | sixel | iterm2 | mosaic | blocks | braille.")
 	fmt.Println("Run `musicTUI --caps` inside a terminal to see what it supports.")
 	fmt.Println("\nWhen a specific cover won't render, set MUSICTUI_ARTWORK_DEBUG=1 to")
 	fmt.Println("log every artwork decision (renderer choice, transmit sizes, image")
@@ -140,13 +143,36 @@ func usage() {
 	fmt.Println("to capture the rejection reason the app itself must suppress.")
 }
 
+// Use the same palette for the UI and the frame renderer. Bubble Tea's
+// detector understands terminfo and tmux, including foot without COLORTERM.
+func configureColors() colorprofile.Profile {
+	profile := colorprofile.Detect(os.Stdout, os.Environ())
+	if termenv.EnvNoColor() {
+		profile = min(profile, colorprofile.ASCII)
+	}
+	switch profile {
+	case colorprofile.TrueColor:
+		lipgloss.SetColorProfile(termenv.TrueColor)
+	case colorprofile.ANSI256:
+		lipgloss.SetColorProfile(termenv.ANSI256)
+	case colorprofile.ANSI:
+		lipgloss.SetColorProfile(termenv.ANSI)
+	default:
+		lipgloss.SetColorProfile(termenv.Ascii)
+	}
+	return profile
+}
+
 // printCaps reports what the terminal said about itself and which artwork
 // renderer that selects. Run it inside the terminal you're diagnosing.
 func printCaps() {
+	configureColors()
 	caps := termcap.Detect()
-	detected := components.DetectArtworkStyle(caps.Kitty, caps.Sixel)
+	detected := components.DetectArtworkStyle(caps)
 	style := "blocks (character art)"
 	switch detected {
+	case components.StyleMosaic:
+		style = components.MosaicDescription()
 	case components.StyleKitty:
 		style = "kitty graphics (real pixels)"
 	case components.StyleSixel:
@@ -172,6 +198,7 @@ func printCaps() {
 	fmt.Printf("  sixel graphics %t\n", caps.Sixel)
 	fmt.Printf("  cell size      %dx%d px\n", caps.CellW, caps.CellH)
 	fmt.Printf("  artwork        %s\n", style)
+	fmt.Printf("  colors         %s\n", components.ColorProfileName())
 	fmt.Printf("  background     %s\n", bg)
 	fmt.Printf("  auto theme     %s (%s)\n", auto.Name, auto.Tier)
 	if p := components.ArtworkDebugPath(); p != "" {
@@ -216,13 +243,10 @@ func loadProbeImage(src string) (image.Image, string, error) {
 	return img, src, nil
 }
 
-// runArtworkProbe replays the kitty artwork pipeline for one image with
-// terminal responses enabled and prints what the terminal said. This exists
-// because the app must send its graphics escapes with responses suppressed
-// (a reply would be parsed as keystrokes), so a terminal that rejects a
-// specific cover does it silently: the panel stays empty and the reason is
-// discarded. Run this inside the misbehaving terminal.
+// runArtworkProbe uses the selected renderer. Kitty additionally reports
+// protocol errors that must be suppressed while the TUI reads keystrokes.
 func runArtworkProbe(src string) {
+	configureColors()
 	img, label, err := loadProbeImage(src)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -230,6 +254,11 @@ func runArtworkProbe(src string) {
 	}
 
 	caps := termcap.Detect()
+	style := components.DetectArtworkStyle(caps)
+	if style != components.StyleKitty {
+		previewCover(img, style, caps)
+		return
+	}
 	session, err := termcap.OpenProbeSession()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -239,7 +268,38 @@ func runArtworkProbe(src string) {
 	report := components.ProbeKittyArtwork(label, img, session, caps.CellW, caps.CellH)
 	session.Close()
 
-	printProbeReport(label, report)
+	printProbeReport(termcap.EscapeControls(label), report)
+}
+
+// Preview the same drawing or inline image the player would show. Reserve
+// the rows first so a probe near the bottom of a shell can scroll normally.
+func previewCover(img image.Image, style components.ArtworkStyle, caps termcap.Caps) {
+	cols, rows, err := term.GetSize(os.Stdout.Fd())
+	if err != nil || cols < 4 || rows < 4 {
+		cols, rows = 42, 22
+		if style == components.StyleSixel || style == components.StyleITerm2 {
+			style = components.StyleMosaic
+		}
+	}
+	art := components.NewArtwork()
+	art.SetStyle(style)
+	art.SetCellSize(caps.CellW, caps.CellH)
+	art.SetBackground(caps.Bg)
+	art.SetOrigin(1, 1)
+	art.LoadURL("probe")
+	art.SetResult(art.Prepare(components.ArtworkResult{Img: img, URL: "probe"}))
+	h := min(components.MaxSleeveRows, rows-3)
+	w := min(art.SleeveWidth(h), cols-1)
+	drawing := art.Sleeve(theme.Resolve(theme.Auto, caps.Bg), w, h, false)
+	fmt.Printf("musicTUI · %s · %s\n", style, components.ColorProfileName())
+	if work, ok := art.PendingSixel(); ok {
+		if payload, err := components.EncodeSixel(work); err == nil && payload != "" {
+			fmt.Printf("%s\x1b7\x1b[%dA\r%s\x1b8", strings.Repeat("\n", work.Rows), work.Rows, payload)
+			return
+		}
+		fmt.Println("Inline encoding failed. Showing the drawn preview.")
+	}
+	fmt.Println(drawing)
 }
 
 func printProbeReport(label string, r components.KittyProbeReport) {
@@ -404,6 +464,7 @@ func main() {
 }
 
 func runTerminal(cfg config.Config, bridgePath string) {
+	profile := configureColors()
 	app := tui.NewApp(cfg, bridgePath, Version)
 
 	// One writer for both the renderer and the out-of-band graphics payloads,
@@ -426,8 +487,9 @@ func runTerminal(cfg config.Config, bridgePath string) {
 	if app.UsesKitty() {
 		// Lip Gloss already adapts UI colors to the terminal. Do not let
 		// the renderer quantize (or strip under NO_COLOR) image IDs.
-		options = append(options, tea.WithColorProfile(colorprofile.TrueColor))
+		profile = colorprofile.TrueColor
 	}
+	options = append(options, tea.WithColorProfile(profile))
 	p := tea.NewProgram(app, options...)
 	final, err := p.Run()
 	if player, ok := final.(tui.App); ok {

@@ -4,12 +4,21 @@ package termcap
 
 import (
 	"os"
-	"strings"
 	"time"
 
 	"github.com/charmbracelet/x/term"
 	"golang.org/x/sys/unix"
 )
+
+// WindowCellSize reads the kernel's current cell geometry without consuming
+// terminal input. Terminals such as foot update it when a font zooms.
+func WindowCellSize(fd uintptr) (w, h int) {
+	ws, err := unix.IoctlGetWinsize(int(fd), unix.TIOCGWINSZ)
+	if err != nil {
+		return 0, 0
+	}
+	return exactCellSize(int(ws.Xpixel), int(ws.Ypixel), int(ws.Col), int(ws.Row))
+}
 
 // Detect asks the terminal what it supports by writing the probe query and
 // reading the replies before the DA1 fence arrives.
@@ -33,8 +42,9 @@ func Detect() Caps {
 	if !term.IsTerminal(inFd) || !term.IsTerminal(os.Stdout.Fd()) {
 		return Caps{}
 	}
-	if os.Getenv("TMUX") != "" || strings.HasPrefix(os.Getenv("TERM"), "screen") {
-		return Caps{}
+	if Multiplexed() {
+		w, h := WindowCellSize(inFd)
+		return Caps{CellW: w, CellH: h}
 	}
 
 	old, err := term.MakeRaw(inFd)
@@ -47,7 +57,13 @@ func Detect() Caps {
 		return Caps{}
 	}
 
-	return parseCaps(readReply(int(inFd), 300*time.Millisecond))
+	reply := readReply(int(inFd), 300*time.Millisecond)
+	caps := parseCaps(reply)
+	if caps.CellW == 0 {
+		caps.CellW, caps.CellH = WindowCellSize(inFd)
+		caps.Sixel = caps.CellW > 0 && parseSixelReply(reply)
+	}
+	return caps
 }
 
 // readReply drains fd until the DA1 reply's `c` terminator arrives or the total

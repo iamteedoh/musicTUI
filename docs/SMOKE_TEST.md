@@ -95,6 +95,40 @@ Expected:
 * `a` opens the add-to-playlist picker where supported.
 * Removing or moving playlist tracks asks for confirmation where destructive.
 
+## Terminal artwork and progress
+
+Run the following in the terminal you want to check. The probes work without an account.
+
+```bash
+./dist/musicTUI --caps
+./dist/musicTUI --artwork-probe
+MUSICTUI_ARTWORK=mosaic ./dist/musicTUI --artwork-probe
+MUSICTUI_ARTWORK=blocks ./dist/musicTUI --artwork-probe
+MUSICTUI_ARTWORK=braille ./dist/musicTUI --artwork-probe
+```
+
+* Check that the sun is round, the mountains are visible and the prompt returns below the picture. Watch for stray escape sequences or missing glyphs.
+* In Alacritty, expect `mosaic` from `--caps`. On local Linux with color and a compatible monospaced font, expect `2×4 and 2×3 blocks`. Without `fc-list` or that font, expect `2×3 blocks and Braille`. No missing-character boxes should appear.
+* Compare a portrait and a cover with thin lettering using `./dist/musicTUI --artwork-probe FILE` and the same command with `MUSICTUI_ARTWORK=blocks`. Check that strokes stay separate and flat areas have no bright seams. Try an odd cell size such as 7×17 pixels. A wide plain border may narrow in mosaic mode. A mark near any edge should stay visible.
+* In foot, check native Sixel and repeat with `MUSICTUI_ARTWORK=mosaic ./dist/musicTUI`. Inside tmux or screen, expect the portable mosaic without Alacritty-specific glyphs.
+* Play a song with a cover. Check Now Playing, `v` for fullscreen and `f` twice to hide and restore the header. Resize, change the font size and open and dismiss the theme picker. Check for stale pictures, flicker and overwritten lyrics.
+* Try a track without a cover. The record illustration should replace the last image. The next cover should replace the record.
+* Watch the playhead between whole-second changes. In foot or Ghostty with truecolor and a named color theme, the solid round marker should glide along a connected line. With `MUSICTUI_ARTWORK=blocks`, the filled bar should have a constant-width marker. Check for gaps, flashes and backward jumps.
+* Pause with Space and check that the marker stops. Click near each end of the bar while paused, then resume. Repeat in fullscreen and at 42 × 14. The seek message should leave the bar visible.
+* Play a song several pages down, note its screen row, then browse to another page and quit with `q`. Reopen the same profile at the same window size. Press Space. Check the saved time, highlighted song and screen row. Down should select the next row. Pause and resume while browsing elsewhere and check that the highlight stays where you put it.
+* Repeat with a scoped Plex filter, a shuffled queue, a playlist and Liked Songs. Try a narrow terminal with lyrics hidden. Press Space while a playlist is still loading. The highlight should follow when the song arrives unless you have moved the cursor or changed views.
+
+## Plex track credits and covers
+
+Use a disposable Plex library and a separate `--config-dir`. Saving edits can change Plex metadata. The automated fixture tests run without a Plex account.
+
+* Press **e** on a song with an inline `ft.` credit. Check that Artist and Featured artist are separate, including at 80 × 24. Tab through the fields and try a long guest name on a smaller terminal. **Esc** should discard changes.
+* Save a guest credit and reopen the editor. The Plex track artist should contain one `feat.`, the main artist should stay separate from the guest in both editors, and the album artist should stay unchanged.
+* Start with an incorrect match. Toggle **Ctrl+R** or the desktop **Rematch** checkbox and save. An accepted match should respect the guest and any freshly typed fields. An unconfirmed match must preserve the previous album, year, track number and cover.
+* Try an album with no cover, including one with all text fields filled in. Check the new cover while playing, after changing songs and after a restart. Verify the artwork in drawn mode with `MUSICTUI_ARTWORK=blocks`. For shared albums and filtered folders, verify that sibling tracks and Plex posters are unchanged.
+* Reopen an older per-track album correction with no cached cover and a different shared parent poster. Leave the song visible for one second. Expect the record illustration followed by the matched artwork if available. Confirm it survives a restart and never changes the parent's poster. With automatic lookup off, expect no catalog request.
+* Disable automatic lookup and save another edit. The manual credit should still save. Re-enable it and try an unavailable art source. The text edit should succeed.
+
 ## Playback, Artwork, Lyrics, and Visualizer
 
 With Spotify Premium and a working audio output device:
@@ -106,7 +140,7 @@ Expected:
 
 * Playback starts, pauses, resumes, and advances.
 * Queue highlights the current track.
-* Artwork loads or shows a graceful placeholder/error.
+* Artwork loads or shows the record illustration.
 * Lyrics load when available and can be toggled.
 * The mini visualizer moves while audio is playing.
 * Playback errors point to the bridge log without exposing secrets.

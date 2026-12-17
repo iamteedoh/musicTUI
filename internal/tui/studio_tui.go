@@ -156,6 +156,7 @@ type tuiBroadcast struct {
 	events    chan audio.Event
 	position  int64
 	posAt     time.Time
+	posOffset time.Duration
 	playing   bool
 	buffering bool
 	retried   bool
@@ -194,10 +195,7 @@ func (b *tuiBroadcast) complete(e audio.Event) bool {
 func (b *tuiBroadcast) livePositionMs() int64 {
 	pos := b.position
 	if b.playing && !b.posAt.IsZero() {
-		delta := min(int64(220), time.Since(b.posAt).Milliseconds())
-		if delta > 0 {
-			pos += delta
-		}
+		pos += displayAdvance(time.Since(b.posAt), b.posOffset).Milliseconds()
 		if b.item.MS > 0 && pos > b.item.MS {
 			pos = b.item.MS
 		}
@@ -406,8 +404,10 @@ func (s *tuiStudio) stopBroadcast(a *App) {
 		return
 	}
 	s.live.close()
+	// Let the library preview replace (or clear) the last cover. Retuning
+	// the same stream, e.g. after a seek, can reuse the decoded image.
+	a.previewURL = s.live.item.Art
 	s.live = nil
-	a.previewURL = ""
 	a.previewTarget = ""
 	if a.queue.IsEmpty() {
 		a.queueCursor = 0
@@ -623,6 +623,7 @@ func (a *App) tuneStream(list tuiStreamList, start int64) tea.Cmd {
 		a.artwork.LoadURL("")
 		a.artwork.SetAlbumInfo(track.Item.Title, track.Item.Detail)
 	}
+	a.viz.SetCover(a.artwork)
 	if b.lyrics.TrackID == "" {
 		if lcmd := fetchStreamLyricsCmd(b); lcmd != nil {
 			cmds = append(cmds, lcmd)
@@ -697,13 +698,16 @@ func (a *App) handleStreamEvent(msg tuiStreamEventMsg) tea.Cmd {
 	}
 	switch e := msg.event; e.Kind {
 	case "position":
+		now := time.Now()
+		advance := time.Duration(e.PositionMs-b.position) * time.Millisecond
+		b.posOffset = playbackCorrection(now.Sub(b.posAt), b.posOffset, advance)
 		b.position = e.PositionMs
-		b.posAt = time.Now()
+		b.posAt = now
 		a.studio.prepareNext(b)
 		return listenStreamEventsCmd(b)
 	case "playing", "paused":
 		b.position = e.PositionMs
-		b.posAt = time.Now()
+		b.posAt, b.posOffset = time.Now(), 0
 		b.playing = e.Kind == "playing"
 		b.buffering = false
 		a.viz.Update(b.playing)

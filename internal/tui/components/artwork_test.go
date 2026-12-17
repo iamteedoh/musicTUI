@@ -6,11 +6,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/iamteedoh/musicTUI/internal/theme"
+	"github.com/muesli/termenv"
 )
 
-// checkerImage builds a w×h image whose left half is `left` and right half
-// is `right`, for exercising the scaler with known colors.
+// fillImage builds a solid cover with a known color.
 func fillImage(w, h int, c color.RGBA) *image.RGBA {
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	for y := 0; y < h; y++ {
@@ -21,20 +22,19 @@ func fillImage(w, h int, c color.RGBA) *image.RGBA {
 	return img
 }
 
-// boxScale must average all covered source pixels: a half-white/half-black
+// The resampler must average all covered source pixels: a half-white/half-black
 // source collapsed to a single pixel is mid-gray, not whichever pixel a
 // nearest-neighbor sample would have hit.
-func TestBoxScaleAverages(t *testing.T) {
+func TestCoverScaleAverages(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
 	img.Set(0, 0, color.RGBA{255, 255, 255, 255})
 	img.Set(1, 0, color.RGBA{255, 255, 255, 255})
 	img.Set(0, 1, color.RGBA{0, 0, 0, 255})
 	img.Set(1, 1, color.RGBA{0, 0, 0, 255})
 
-	out := boxScale(img, 1, 1)
-	got := out[0][0]
-	if got.R != 127 || got.G != 127 || got.B != 127 {
-		t.Fatalf("boxScale(2x2 half white/black -> 1x1) = %+v, want ~{127 127 127}", got)
+	got := scaleToRGBA(img, 1, 1, color.RGBA{A: 255}).RGBAAt(0, 0)
+	if got.R < 127 || got.R > 128 || got.G != got.R || got.B != got.R {
+		t.Fatalf("half white/black -> 1x1 = %+v, want mid-gray", got)
 	}
 }
 
@@ -43,6 +43,9 @@ func TestBoxScaleAverages(t *testing.T) {
 // cover; the quadrant renderer paints every cell (a uniform cell renders as
 // a full block in its own color) (MUS-15).
 func TestArtworkRendersSolidCells(t *testing.T) {
+	old := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(old) })
 	th := theme.FromName("")
 	var a Artwork
 	a.LoadURL("http://example/x.jpg")
@@ -82,6 +85,360 @@ func TestBrailleGlyphSelection(t *testing.T) {
 	}
 }
 
+func TestBlockCellFineEdges(t *testing.T) {
+	ink, paper := rgbColor{246, 153, 29}, rgbColor{12, 14, 52}
+	for n, glyph := range []rune("▁▂▃▀▅▆▇▎▊▚") {
+		var tile [32]rgbColor
+		for i := range tile {
+			x, y := i%4, i/4
+			tile[i] = paper
+			if n < 7 && y >= 7-n || n == 7 && x == 0 || n == 8 && x < 3 || n == 9 && (x < 2) == (y < 4) {
+				tile[i] = ink
+			}
+		}
+		want := coverCell{glyph, ink, paper}
+		if glyph == '▀' {
+			want.fg, want.bg = paper, ink
+		}
+		for _, detail := range []coverDetail{basicBlocks, portableMosaic, sextantMosaic, octantMosaic} {
+			if got := fitCell(tile[:], 4, 8, detail); got != want {
+				t.Errorf("edge %c rendered as %+v, want %+v", glyph, got, want)
+			}
+		}
+	}
+}
+
+func TestMosaicUsesFineStrokesAndSolidBackgrounds(t *testing.T) {
+	dark, light := rgbColor{16, 24, 32}, rgbColor{240, 232, 224}
+	for _, reverse := range []bool{false, true} {
+		ink, paper := dark, light
+		if reverse {
+			ink, paper = light, dark
+		}
+		var tile [32]rgbColor
+		for i := range tile {
+			tile[i] = paper
+			// Two isolated dots, below the top left and above the bottom right.
+			x, y := i%4, i/4
+			if (x < 2 && y/2 == 1) || (x >= 2 && y/2 == 2) {
+				tile[i] = ink
+			}
+		}
+		for _, detail := range []coverDetail{portableMosaic, sextantMosaic} {
+			cell := fitCell(tile[:], 4, 8, detail)
+			if cell.glyph != '⠢' || (cell.fg.luma() > cell.bg.luma()) != reverse {
+				t.Fatalf("lost the fine strokes on %v: %+v", paper, cell)
+			}
+			want := meanColor(tile[:]).luma()
+			if got := (cell.fg.luma()*2 + cell.bg.luma()*22) / 24; got < want-2 || got > want+2 {
+				t.Fatalf("dots changed the tile brightness to %d", got)
+			}
+		}
+	}
+	// One bright corner and the opposite lower two thirds make a bend
+	// which no quadrant or fractional block can describe.
+	var tile [32]rgbColor
+	for i := range tile {
+		tile[i] = dark
+		if (i%4 < 2) == (i/4 < 3) {
+			tile[i] = light
+		}
+	}
+	if got := fitCell(tile[:], 4, 8, sextantMosaic); got != (coverCell{sextant(2 | 4 | 16), dark, light}) {
+		t.Fatalf("lost a solid 2×3 contour: %+v", got)
+	}
+	if got := fitCell(tile[:], 4, 8, portableMosaic); got.glyph >= 0x1fb00 {
+		t.Fatal("emitted an unsupported extended block")
+	}
+}
+
+func TestSextantMaskCoverage(t *testing.T) {
+	seen := make(map[rune]bool)
+	for mask := 1; mask < 63; mask++ {
+		g := sextant(mask)
+		if seen[g] || lipgloss.Width(string(g)) != 1 {
+			t.Fatalf("invalid single-cell glyph for mask %d: %c", mask, g)
+		}
+		seen[g] = true
+		c := coverCell{glyph: g, fg: rgbColor{}, bg: rgbColor{255, 255, 255}}
+		if got := c.mono(false, nil); got != sextant(63-mask) {
+			t.Fatalf("inverting %c gave %c", g, got)
+		}
+	}
+	if !seen['▌'] || !seen['▐'] || !seen[0x1fb00] || !seen[0x1fb3b] {
+		t.Fatal("missing sextants or half-block substitutes")
+	}
+}
+
+func TestOctantMasksAndFineStrokes(t *testing.T) {
+	seen := make(map[rune]bool)
+	for mask, g := range octants {
+		if g == 0 {
+			continue
+		}
+		if seen[g] || g < 0x1cd00 || g > 0x1cde5 || lipgloss.Width(string(g)) != 1 {
+			t.Fatalf("invalid single-cell octant %U for mask %d", g, mask)
+		}
+		seen[g] = true
+	}
+	if len(seen) != 230 || octants[85] != 0 || octants[170] != 0 || octants[254] != 0x1cde5 {
+		t.Fatal("wrong octant range or a half block was counted twice")
+	}
+	// These strokes have equal luminance. A brightness threshold would
+	// erase them, and extending either side to a half block smears them.
+	ink, paper := rgbColor{183, 0, 0}, rgbColor{0, 54, 0}
+	for mask, glyph := range map[int]rune{4: 0x1cd00, 18: 0x1cd0b, 39: 0x1cd1f, 173: 0x1cd9a, 243: 0x1cddd, 251: 0x1cde3} {
+		var tile [7 * 17]rgbColor
+		for i := range tile {
+			x, y := i%7, i/7
+			tile[i] = paper
+			if y > 0 && mask&(1<<(2*((y-1)/4)+x/4)) != 0 {
+				tile[i] = ink
+			}
+		}
+		if got := fitCell(tile[:], 7, 17, octantMosaic); got != (coverCell{glyph, ink, paper}) {
+			t.Errorf("stroke %08b rendered as %U with colors %+v", mask, got.glyph, got)
+		}
+		for _, detail := range []coverDetail{portableMosaic, sextantMosaic} {
+			if g := fitCell(tile[:], 7, 17, detail).glyph; seen[g] {
+				t.Fatalf("octant %U leaked into detail level %d", g, detail)
+			}
+		}
+	}
+}
+
+func TestMosaicSolidBase(t *testing.T) {
+	// A bright upper corner blending into a dark field. An almost full
+	// font glyph can leave a bright hairline across the bottom of the cell.
+	var tile [7 * 17]rgbColor
+	for i := range tile {
+		if i < 7 || (i%7 < 4 && i/7 < 5) {
+			tile[i] = rgbColor{240, 240, 240}
+		}
+	}
+	if got := fitCell(tile[:], 7, 17, octantMosaic); got.glyph != sextant(1) {
+		t.Errorf("expected the built-in upper corner, got %U", got.glyph)
+	}
+	// In even-height cells the same issue can occur on the upper edge.
+	var even [8 * 20]rgbColor
+	for i := range even {
+		if i%8 < 4 && i/8 >= 15 {
+			even[i] = rgbColor{240, 240, 240}
+		}
+	}
+	if got := fitCell(even[:], 8, 20, octantMosaic); got.glyph != sextant(16) {
+		t.Errorf("expected the built-in lower corner, got %U", got.glyph)
+	}
+}
+
+func TestMosaicCellGeometry(t *testing.T) {
+	a := Artwork{style: StyleMosaic}
+	for _, tc := range []struct{ w, h, sx, sy int }{
+		{0, 0, 8, 16}, {7, 17, 7, 17}, {9, 20, 9, 20},
+		{1, 1, 4, 8}, {200, 400, maxSampleWidth, maxSampleHeight},
+	} {
+		a.SetCellSize(tc.w, tc.h)
+		if x, y := a.sampleSize(); x != tc.sx || y != tc.sy {
+			t.Errorf("sampled %dx%d cells at %dx%d", tc.w, tc.h, x, y)
+		}
+	}
+	// Keep a one-pixel stroke at its original width in an odd-sized cell.
+	var tile [7 * 17]rgbColor
+	for y := range 17 {
+		tile[y*7] = rgbColor{255, 255, 255}
+	}
+	for _, detail := range []coverDetail{portableMosaic, sextantMosaic, octantMosaic} {
+		if got := fitCell(tile[:], 7, 17, detail); got != (coverCell{'▏', tile[0], tile[1]}) {
+			t.Errorf("detail %d broadened a narrow stroke: %+v", detail, got)
+		}
+	}
+}
+
+func TestSharpenCoverAvoidsHalos(t *testing.T) {
+	dark := color.RGBA{24, 66, 32, 255}
+	light := color.RGBA{222, 108, 229, 255}
+	src := fillImage(18, 12, dark)
+	for y := range 12 {
+		for x := 9; x < 18; x++ {
+			src.SetRGBA(x, y, light)
+		}
+	}
+	src.SetRGBA(8, 6, color.RGBA{16, 17, 18, 128})
+	dst := sharpenCover(src, 3)
+	for i := range src.Pix {
+		if src.Pix[i] != dst.Pix[i] {
+			t.Fatal("a flat area, hard edge or translucent pixel picked up a halo")
+		}
+	}
+}
+
+func TestMosaicTrimsOnlyBlankBordersInThePreview(t *testing.T) {
+	white := color.RGBA{255, 255, 255, 255}
+	ink := color.RGBA{24, 28, 32, 255}
+	img := fillImage(310, 300, white).SubImage(image.Rect(6, 5, 286, 285)).(*image.RGBA)
+	b := img.Bounds()
+	img.SetRGBA(140, 35, ink)
+	var a Artwork
+	a.LoadURL("cover")
+	for _, style := range []ArtworkStyle{StyleMosaic, StyleBlocks, StyleBraille, StyleSixel, StyleITerm2} {
+		a.SetStyle(style)
+		r := a.Prepare(ArtworkResult{Img: img, URL: "cover"})
+		want := b
+		if style == StyleMosaic {
+			want = b.Inset(20)
+		}
+		if r.Img != img || r.Img.Bounds() != b || r.preview.Bounds() != want {
+			t.Errorf("%s changed the original or trimmed the wrong area: %v", style, r.preview.Bounds())
+		}
+	}
+	for _, p := range []image.Point{{7, 8}, {285, 70}, {152, 284}, {9, 180}} {
+		img.SetRGBA(p.X, p.Y, ink)
+		if got := trimCoverFrame(img); got.Bounds() != b {
+			t.Errorf("cropped artwork near %v", p)
+		}
+		img.SetRGBA(p.X, p.Y, white)
+	}
+	for _, logo := range []image.Image{fillImage(88, 88, color.RGBA{}), fillImage(180, 120, white)} {
+		if trimCoverFrame(logo) != logo {
+			t.Error("changed a transparent or wide logo")
+		}
+	}
+}
+
+func TestCompactCoverUsesImageAndCellAspect(t *testing.T) {
+	old := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(old) })
+	th := theme.FromName("")
+	src := fillImage(820, 428, color.RGBA{173, 22, 71, 255}).SubImage(image.Rect(15, 5, 815, 405))
+	for _, style := range []ArtworkStyle{StyleBlocks, StyleBraille, StyleMosaic} {
+		var a Artwork
+		a.SetStyle(style)
+		a.LoadURL("previous")
+		previous := a.Prepare(ArtworkResult{Img: src, URL: "previous"})
+		a.LoadURL("album")
+		if a.SetResult(previous) {
+			t.Fatal("late image overwrote new cover")
+		}
+		loading := a.Sleeve(th, 34, 3, true)
+		a.SetError("album", "download failed")
+		if strings.TrimSpace(stripAnsi(loading)) == "" || a.Sleeve(th, 34, 3, true) != loading {
+			t.Fatal("loading and missing covers should show the same drawing")
+		}
+		a.LoadURL("album")
+		r := a.Prepare(ArtworkResult{Img: src, URL: "album"})
+		size := image.Pt(288, 144)
+		if style == StyleMosaic {
+			size = image.Pt(512, 256)
+		}
+		if r.Img != src || r.preview == nil || r.preview.Bounds().Size() != size || !a.SetResult(r) {
+			t.Fatal("expected a reduced preview and the original image")
+		}
+		for _, size := range []struct{ w, h, cols int }{{7, 17, 15}, {10, 20, 12}, {0, 0, 12}, {10, 10, 6}} {
+			a.SetCellSize(size.w, size.h)
+			s := a.Sleeve(th, 34, 3, true)
+			want := strings.Repeat(" ", (34-size.cols)/2) + strings.Repeat("█", size.cols)
+			if stripAnsi(s) != want+"\n"+want+"\n"+want || !strings.Contains(s, "173;22;71") {
+				t.Errorf("%s, %dx%d cells, wrong cover %q", style, size.w, size.h, s)
+			}
+			if got := stripAnsi(a.Sleeve(th, 1, 1, true)); got != "█" || a.TakeOOB() != "" {
+				t.Fatalf("expected a single painted cell, got %q", got)
+			}
+		}
+	}
+}
+
+func TestDrawnCoverPaletteAndTransparency(t *testing.T) {
+	old := lipgloss.ColorProfile()
+	t.Cleanup(func() { lipgloss.SetColorProfile(old) })
+	for _, style := range []ArtworkStyle{StyleBlocks, StyleMosaic} {
+		t.Run(style.String(), func(t *testing.T) {
+			w, h := 4, 8
+			if style == StyleMosaic {
+				w, h = 7, 17
+			}
+			var a Artwork
+			a.SetBackground("#14283c")
+			a.SetCellSize(w, h)
+			a.LoadURL("logo")
+			img := fillImage(2*w, h, color.RGBA{128, 0, 0, 128})
+			for y := range h {
+				for x := w; x < 2*w; x++ {
+					img.SetRGBA(x, y, color.RGBA{})
+				}
+			}
+			a.SetFullImage(img, "logo")
+			for _, profile := range []termenv.Profile{termenv.TrueColor, termenv.ANSI256, termenv.ANSI, termenv.Ascii} {
+				lipgloss.SetColorProfile(profile)
+				a.SetStyle(style)
+				s := a.Sleeve(theme.FromName(""), 4, 1, true)
+				if plain := []rune(stripAnsi(s)); len(plain) != 3 || plain[1] == ' ' || plain[2] != ' ' {
+					t.Fatalf("transparent cell painted or logo lost on %v: %q", profile, s)
+				}
+				if strings.Contains(s, "38;2;137;19;29") != (profile == termenv.TrueColor) ||
+					strings.Contains(s, "38;5;") != (profile == termenv.ANSI256) ||
+					strings.Contains(s, "\x1b") != (profile != termenv.Ascii) {
+					t.Errorf("incorrect matte or color depth on %v: %q", profile, s)
+				}
+			}
+		})
+	}
+}
+
+func TestInlinePreviewSurvivesFailureAndZoom(t *testing.T) {
+	th := theme.FromName("")
+	for _, style := range []ArtworkStyle{StyleSixel, StyleITerm2} {
+		var a Artwork
+		a.SetStyle(style)
+		a.SetCellSize(8, 16)
+		a.SetOrigin(2, 4)
+		img := fillImage(32, 32, color.RGBA{240, 141, 9, 255})
+		show := func() string { return a.Sleeve(th, 8, 3, true) }
+		a.LoadURL("first")
+		a.SetFullImage(img, "first")
+		drawing := show()
+		work, ok := a.PendingSixel()
+		if !ok || strings.TrimSpace(stripAnsi(drawing)) == "" || !a.SetSixelPayload(work, "") {
+			t.Fatal("expected visible preview while waiting for encoding")
+		}
+		if show() != drawing {
+			t.Fatal("failed encoding erased the preview")
+		}
+		if _, ok := a.PendingSixel(); ok {
+			t.Fatal("retrying failed encode on every frame")
+		}
+		a.LoadURL("second")
+		a.SetFullImage(img, "second")
+		show()
+		next, ok := a.PendingSixel()
+		if !ok || a.SetSixelPayload(work, "stale") {
+			t.Fatal("incorrect encode after track change")
+		}
+		if style == StyleSixel {
+			a.SetCellSize(10, 20)
+			show()
+			zoom, ok := a.PendingSixel()
+			if !ok || next.Cols != zoom.Cols || next.PxW == zoom.PxW || a.SetSixelPayload(next, "stale") {
+				t.Fatal("zoom must discard encodes for old pixel dimensions, even at the same cell count")
+			}
+			next = zoom
+		}
+		if !a.SetSixelPayload(next, "native") || strings.Count(show(), InlineBlank) != next.Cols*next.Rows {
+			t.Fatal("exact native footprint missing")
+		}
+		if seq, _, _ := a.SixelDraw(); !strings.Contains(seq, "native") {
+			t.Fatal("native payload missing after successful encode")
+		}
+		a.LoadURL("")
+		a.LoadURL("second")
+		a.SetFullImage(img, "second")
+		show()
+		if a.SetSixelPayload(next, "old") {
+			t.Fatal("accepted a previous load of the same URL")
+		}
+	}
+}
+
 // The default block renderer must pick the partition with least color error:
 // a left-white/right-black cell is exactly the left-half glyph ▌ (mask 1010).
 func TestBlocksGlyphSelection(t *testing.T) {
@@ -106,7 +463,7 @@ func TestBlocksGlyphSelection(t *testing.T) {
 // Regression for the resize crash: uniform (and near-uniform) covers used to
 // hit an integer divide-by-zero in the braille renderer when floating-point
 // rounding left the bright cluster empty. Render flat and noisy covers at
-// many panel sizes in both character styles; must not panic.
+// many panel sizes in each character style; must not panic.
 func TestArtworkNoPanicAcrossSizes(t *testing.T) {
 	th := theme.FromName("")
 	imgs := []image.Image{
@@ -123,7 +480,7 @@ func TestArtworkNoPanicAcrossSizes(t *testing.T) {
 			return img
 		}(),
 	}
-	for _, style := range []ArtworkStyle{StyleBlocks, StyleBraille} {
+	for _, style := range []ArtworkStyle{StyleBlocks, StyleBraille, StyleMosaic} {
 		for _, im := range imgs {
 			for _, dim := range [][2]int{{3, 4}, {20, 14}, {80, 50}, {200, 120}} {
 				var a Artwork

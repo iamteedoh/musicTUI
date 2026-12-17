@@ -110,3 +110,16 @@ func ColorProfileName() string {
 	}
 	return "unknown"
 }
+
+// MosaicDescription explains the drawing that --caps selected, including
+// whether the display has a font for the finer block characters.
+func MosaicDescription() string {
+	switch currentMosaicDetail() {
+	case octantMosaic:
+		return "mosaic (2×4 and 2×3 blocks)"
+	case sextantMosaic:
+		return "mosaic (2×3 blocks and Braille)"
+	default:
+		return "mosaic (blocks and Braille)"
+	}
+}

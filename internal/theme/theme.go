@@ -8,6 +8,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/lucasb-eyer/go-colorful"
+	"github.com/muesli/termenv"
 )
 
 // Tier buckets a theme by the terminal background brightness it is designed
@@ -60,6 +61,15 @@ type ControlColors struct {
 func ForTerminal(name, termBg string) Theme {
 	t := Resolve(name, termBg)
 	c := t.controlColors(termBg)
+	if lipgloss.ColorProfile() == termenv.ANSI {
+		// Quantizing a subtle background tint to the 16 user-defined
+		// colors can put white text on a bright blue selection. Use
+		// the terminal's own neutral shades for selected rows.
+		c.RowBg, c.RowFg, c.RowDetail, c.RowMark = "8", "15", "15", "14"
+		if t.Tier == TierLight {
+			c.RowBg, c.RowFg, c.RowDetail, c.RowMark = "7", "0", "0", "4"
+		}
+	}
 	t.controls = &c
 	return t
 }

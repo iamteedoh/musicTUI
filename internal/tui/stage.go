@@ -18,10 +18,37 @@ import (
 	"github.com/iamteedoh/musicTUI/internal/tui/components"
 )
 
+// Allow a few audio buffers between reports, then hold on a stalled decoder.
+const maxPlaybackLead = 220 * time.Millisecond
+
+// Reports can arrive a frame early or late. Keep the displayed position
+// continuous at each report, then gradually remove the timing error. The
+// decoder's confirmed position stays untouched for seeks and queue changes.
+func displayAdvance(elapsed, correction time.Duration) time.Duration {
+	elapsed = min(max(0, elapsed), maxPlaybackLead)
+	return elapsed + correction*(maxPlaybackLead-elapsed)/maxPlaybackLead
+}
+
+func playbackCorrection(elapsed, correction, advance time.Duration) time.Duration {
+	delta := displayAdvance(elapsed, correction) - advance
+	// A backwards seek, a stall or a jump larger than a typical audio
+	// buffer is a new position, not a late frame.
+	if advance <= 0 || elapsed >= maxPlaybackLead || delta.Abs() > 50*time.Millisecond {
+		return 0
+	}
+	return delta
+}
+
 func (a App) livePlayback() model.PlaybackState {
 	pb := a.playback
 	if pb.IsPlaying && !a.positionAt.IsZero() {
-		pb.Position += min(time.Since(a.positionAt), 220*time.Millisecond)
+		elapsed := max(0, time.Since(a.positionAt))
+		// Soloist sends sparse position_sync anchors and explicit state
+		// changes, so the local decoder's stall limit does not apply.
+		if !a.soloistActive {
+			elapsed = displayAdvance(elapsed, a.positionCorrection)
+		}
+		pb.Position += elapsed
 		if pb.Track != nil && pb.Track.Duration > 0 {
 			pb.Position = min(pb.Position, pb.Track.Duration)
 		}
@@ -153,6 +180,9 @@ func (a App) titleBar() string {
 				if active {
 					return accent.Render(" " + lbl + " ")
 				}
+				if components.Monochrome() {
+					return " " + strings.ToLower(lbl) + " "
+				}
 				return muted.Render(" " + lbl + " ")
 			}
 			right := dot + dim.Render(ansi.Truncate(connLabel, 24, "…")) + "   " +
@@ -233,7 +263,12 @@ func (a App) titleBar() string {
 		if a.focus == model.FocusSidebar {
 			style = style.Foreground(th.Bg).Background(th.Accent)
 		}
-		tabs[selected] = style.Render(" " + a.sidebar.Items[selected].Name + " ")
+		name := a.sidebar.Items[selected].Name
+		if components.Monochrome() {
+			tabs[selected] = "[" + name + "]"
+		} else {
+			tabs[selected] = style.Render(" " + name + " ")
+		}
 		space := a.width - lipgloss.Width(logo) - 2
 		lo, hi := 0, len(tabs)
 		for hi-lo > 1 && lipgloss.Width(strings.Join(tabs[lo:hi], " ")) > space-4 {
@@ -258,20 +293,47 @@ func (a App) titleBar() string {
 	})
 }
 
-func (a App) sceneHeader(pb model.PlaybackState, rows int) string {
+// Both the paint and mouse paths use the track's actual span. Shortcuts
+// can take up more or less room when the scene or window size changes.
+type sceneLayout struct {
+	padding, rows, cover, room, bar int
+	shortcuts                       string
+}
+
+func (l sceneLayout) barOrigin() (x, y int) {
+	return l.cover + 2, l.padding + (l.rows-3)/2 + 2
+}
+
+func (a App) sceneLayout() sceneLayout {
+	l := sceneLayout{rows: 3}
+	if a.height >= 25 {
+		l.padding = 1
+	}
+	if a.width >= 60 && a.height >= 20 {
+		l.rows = min(8, max(4, a.height/7+1))
+	}
+	l.cover = min(a.width/4, a.artwork.SleeveWidth(l.rows))
+	l.room = a.width - l.cover - 7
+	hints := []components.Hint{{Key: "m/M", Desc: "Cycle"}, {Key: "V", Desc: "Mode"}, {Key: "1–0", Desc: "Scenes"}}
+	if a.viz.Style() != "Mariposa" {
+		hints = append(hints, components.Hint{Key: "b", Desc: "Mariposa"})
+	}
+	if a.viz.Style() != "Eclipse" {
+		hints = append(hints, components.Hint{Key: "z", Desc: "Eclipse"})
+	}
+	l.shortcuts = components.ShortcutStrip(a.theme, l.room/2, hints)
+	l.bar = l.room - lipgloss.Width(l.shortcuts)
+	return l
+}
+
+func (a App) sceneHeader(pb model.PlaybackState, layout sceneLayout) string {
 	w, th := a.width, a.theme
 	accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
 	title := lipgloss.NewStyle().Foreground(th.Fg).Bold(true)
 	dim := lipgloss.NewStyle().Foreground(th.FgDim)
-	coverW := 0
-	var cover []string
-	if w >= 70 && rows >= 4 && !a.isStreaming() {
-		width := rows*2 + 2
-		if art := a.sleeve(2, 2, width, rows, true); art != "" {
-			coverW = width
-			cover = fitRows(art, width, rows)
-		}
-	}
+	rows, room := layout.rows, layout.room
+	art := a.sleeve(2, 1+layout.padding, layout.cover, rows, true)
+	cover := fitRows(art, layout.cover, rows)
 	credit := pb.Track.ArtistNames()
 	if pb.Track.Album != nil && pb.Track.Album.Name != "" {
 		if credit != "" {
@@ -299,44 +361,24 @@ func (a App) sceneHeader(pb model.PlaybackState, rows int) string {
 	if a.isStreaming() && a.studio.live.item.Live {
 		timing = "LIVE"
 	}
-	right := []string{accent.Render(meter + "  " + name), a.shuffleIndicator() + a.repeatIndicator() + dim.Render(timing)}
-	left := []string{accent.Render(icon+"  ") + title.Render(pb.Track.Name), dim.Render(credit)}
-	if rows >= 3 {
-		width := min(36, w-coverW-34)
-		fill := 0
-		if pb.Track.Duration > 0 {
-			fill = min(width, max(0, int(float64(width)*float64(pb.Position)/float64(pb.Track.Duration))))
-		}
-		left = append(left, th.GradientProgress(fill, width))
-		hint := "m / M  Cycle"
-		if w > 80 {
-			hint += "    Shift+V  Mode    1 to 0  Scenes"
-		}
-		if w >= 112 && a.viz.Style() != "Mariposa" {
-			hint += "    b  Mariposa"
-		}
-		if w >= 130 && a.viz.Style() != "Eclipse" {
-			hint += "    z  Eclipse"
-		}
-		right = append(right, dim.Render(hint))
+	// Reserve the cover and padding first. Drop whole shortcuts before
+	// shortening the song credit or the progress rail on narrow screens.
+	if lipgloss.Width(name)+3 > room-10 {
+		name = a.viz.Style()
 	}
+	right := []string{accent.Render(meter + "  " + name), a.playbackTiming(timing, room-8), layout.shortcuts}
+	x, y := layout.barOrigin()
+	left := []string{accent.Render(icon+"  ") + title.Render(pb.Track.Name), dim.Render(credit), a.playbackBarAt(pb, layout.bar, x, y)}
 	lines := make([]string, rows)
 	for i := range rows {
-		prefix := "  "
-		if coverW > 0 {
-			part := ""
-			if i < len(cover) {
-				part = cover[i]
-			}
-			prefix = " " + part + strings.Repeat(" ", max(0, coverW-lipgloss.Width(part))) + " "
-		}
+		prefix := " " + cover[i] + " "
 		j := i - (rows-len(left))/2
 		if j < 0 || j >= len(left) {
 			lines[i] = prefix
 			continue
 		}
-		room := w - lipgloss.Width(prefix+right[j]) - 5
-		lines[i] = components.StatusBar(prefix+ansi.Truncate(left[j], room, "…"), right[j]+"  ", w, th)
+		end := ansi.Truncate(right[j], room-4, "…")
+		lines[i] = components.StatusBar(prefix+ansi.Truncate(left[j], room-lipgloss.Width(end), "…"), end+"  ", w, th)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -348,58 +390,39 @@ func (a App) spectrumView() string {
 	if pb.Track == nil {
 		key := fmt.Sprintf("immersive/%s/%d/%d", th.Name, w, h)
 		return a.cache.welcome.get(key, func() string {
-			msg := components.Overture(th, w, min(h-6, 28)) + "\n\n" + lipgloss.PlaceHorizontal(min(w, 120), lipgloss.Center, dim.Render("Play a track to start listening")) + "\n\n" + lipgloss.PlaceHorizontal(min(w, 120), lipgloss.Center, dim.Render("Esc  Back     P  Plex"))
+			msg := components.Overture(th, w, min(h-6, 28), a.viz.CellAspect) + "\n\n" + lipgloss.PlaceHorizontal(min(w, 120), lipgloss.Center, dim.Render("Play a track to start listening")) + "\n\n" + lipgloss.PlaceHorizontal(min(w, 120), lipgloss.Center, dim.Render("Esc  Back     P  Plex"))
 			return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, msg)
 		})
 	}
 	if a.sceneOnly && (a.status == "" || a.status == "Loading track...") {
 		return a.viz.View(th, w, h)
 	}
-	headerH, lyricsH := 3, 0
-	if h < 20 {
-		headerH = 2
-	}
+	layout := a.sceneLayout()
+	padding, lyricsH := layout.padding, 0
 	if a.showLyrics {
 		lyricsH = min(9, max(3, h/5))
 	}
-	padding := 0
-	if h >= 25 {
-		padding = 1
-		if w >= 70 && a.artwork.NativeGraphics() && !a.isStreaming() {
-			headerH = min(8, h/7+1)
-		}
-	}
-	sceneH := max(3, h-headerH-lyricsH-1-padding*2)
+	sceneH := max(3, h-layout.rows-lyricsH-1-padding*2)
 	scene := a.viz.View(th, w, sceneH)
-	lines := []string{strings.Repeat("\n", padding) + a.sceneHeader(pb, headerH), scene}
+	lines := []string{strings.Repeat("\n", padding) + a.sceneHeader(pb, layout), scene}
 	if lyricsH > 0 {
 		text := a.reading(min(90, w-4), lyricsH)
 		block := lipgloss.NewStyle().MaxWidth(w - 2).MaxHeight(lyricsH).Render(text)
 		lines = append(lines, lipgloss.Place(w, lyricsH, lipgloss.Center, lipgloss.Center, block))
 	}
-	hint := "Esc  Back    f  Scene only    l  Lyrics    Shift+V  Mode"
-	if w >= 72 {
-		hint += "    ( ) / ←→  Seek 1s/10s"
+	hints := []components.Hint{
+		{Key: "Esc", Desc: "Back"}, {Key: "f", Desc: "Scene only"}, {Key: "l", Desc: "Lyrics"},
+		{Key: "V", Desc: "Mode"}, {Key: "() / ←→", Desc: "Seek 1s/10s"}, {Key: "s", Desc: "Shuffle"},
+		{Key: "[]", Desc: "Sync"}, {Key: "Space", Desc: "Play / pause"},
 	}
-	if w >= 98 {
-		hint += "    s  Shuffle    [ ]  Sync"
-	}
-	if w >= 122 {
-		hint += "    Space  Play / pause"
-	}
+	hint := components.ShortcutStrip(th, w-2, hints)
 	if a.activeLyrics().Synced && (a.config.LyricLines != 0 || a.config.LyricOffset != 0) && w >= 120 {
-		hint += "    " + a.lyricTitle()
-	}
-	if headerH == 2 {
-		hint = "Esc  Back    m  Cycle    f  Scene only"
+		label := "    " + a.lyricTitle()
+		hint = components.ShortcutStrip(th, w-2-lipgloss.Width(label), hints) + dim.Render(label)
 	}
 	if a.status != "" && a.status != "Loading track..." {
-		hint = strings.Join(strings.Fields(a.status), " ")
+		hint = dim.Render(ansi.Truncate(strings.Join(strings.Fields(a.status), " "), w-2, "…"))
 	}
-	lines = append(lines, lipgloss.PlaceHorizontal(w, lipgloss.Center, dim.Render(ansi.Truncate(hint, w-2, "…")))+strings.Repeat("\n", padding))
-	out := strings.Join(lines, "\n")
-	if headerH >= 4 {
-		a.repaintSixelIfClobbered(out)
-	}
-	return out
+	lines = append(lines, lipgloss.PlaceHorizontal(w, lipgloss.Center, hint)+strings.Repeat("\n", padding))
+	return strings.Join(lines, "\n")
 }

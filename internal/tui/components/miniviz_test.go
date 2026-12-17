@@ -63,6 +63,23 @@ func TestMiniVizReleaseTracksRealTime(t *testing.T) {
 	}
 }
 
+func TestSceneAspectCompensatesForFont(t *testing.T) {
+	v := NewMiniVisualizer()
+	v.CellAspect = CellAspect(7, 17)
+	c := v.newCanvas(80, 30)
+	// Two dots per column, four per row. An equal step along either
+	// axis of a circle should move the same physical distance.
+	if math.Abs(c.rowScale*17/4-7.0/2) > 1e-6 || math.Abs(c.cy*c.rowScale-59.5) > 1e-6 {
+		t.Fatalf("distorted or off-center scene: row scale %f center %f", c.rowScale, c.cy)
+	}
+	for _, style := range []spectrumStyle{oscilloscope, digitalRain} {
+		v.style = style
+		if v.newCanvas(80, 30).rowScale != 1 {
+			t.Fatal("pixel-addressed scene must retain individual dot rows")
+		}
+	}
+}
+
 func TestStylesHaveNoFloatingPeakBars(t *testing.T) {
 	v := NewMiniVisualizer()
 	s := audio.NewSharedSpectrum()
@@ -70,7 +87,8 @@ func TestStylesHaveNoFloatingPeakBars(t *testing.T) {
 	v.Update(true)
 	v.clock = fakeClock(16 * time.Millisecond)
 	for range styleCount {
-		for _, size := range [][2]int{{20, 4}, {42, 8}, {100, 25}, {60, 50}} {
+		for _, size := range [][3]int{{20, 4, 16}, {42, 8, 12}, {100, 25, 19}, {60, 50, 22}} {
+			v.CellAspect = CellAspect(8, size[2])
 			var d audio.SpectrumData
 			for i := range d.Magnitudes {
 				d.Magnitudes[i] = 1

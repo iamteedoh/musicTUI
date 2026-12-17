@@ -11,6 +11,7 @@ import (
 // setup without requiring the user to leave the TUI to read docs. It is its
 // own full-screen view while Active is true.
 type Onboard struct {
+	CellAspect    float64
 	Active        bool
 	Step          int
 	ClientIDInput string
@@ -144,7 +145,7 @@ func (o Onboard) View(th theme.Theme, width, height int) string {
 			}
 			logo = strings.Join(mark, "\n")
 		}
-		rows := []string{center(Overture(th, width, min(22, height-14))), "", center(logo), "", center(bright.Render("Choose your music source")), ""}
+		rows := []string{center(Overture(th, width, min(22, height-14), o.CellAspect)), "", center(logo), "", center(bright.Render("Choose your music source")), ""}
 		key := accent.Width(7).Align(lipgloss.Center)
 		for _, choice := range [][3]string{
 			{"Enter", "Spotify Premium", "Your own app"},

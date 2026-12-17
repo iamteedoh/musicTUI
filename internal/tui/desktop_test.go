@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -670,6 +671,45 @@ func TestDesktopPlexEditSeekByAndShuffle(t *testing.T) {
 	}
 	if d.a.plex.all[0].Name != "Renamed Track" || d.a.plex.all[0].ArtistNames() != "Fixed Artist" || d.a.plex.all[0].Album.Name != "Renamed Album" {
 		t.Fatalf("desktop plexEdit did not update track: %+v", d.a.plex.all[0])
+	}
+}
+
+func TestDesktopPlexCreditAndCover(t *testing.T) {
+	a, writes := plexCreditFixture(t)
+	a.desktop = true
+	d := Desktop{a: a, Covers: newCovers(), emit: func(string, any) {}}
+	song := d.snapshot()["Song"].(row)
+	if song.MainArtist != "Texas" || song.FeaturedArtist != "Method Man" || song.Artist != "Texas ft. Method Man" {
+		t.Fatalf("incorrect fields on open %+v", song)
+	}
+	plexEnrich = func(_ context.Context, q plex.TrackLookup) (plex.EnrichedMetadata, bool) {
+		if q.Artist != "Texas" || q.FeaturedArtist != "Method Man & The RZA" || q.Album != "" {
+			t.Fatalf("guest not used in rematch %+v", q)
+		}
+		return plex.EnrichedMetadata{Album: "The Greatest Hits", Year: 2000, TrackNumber: 16, Source: "MusicBrainz"}, true
+	}
+	plexFindCover = func(context.Context, string, string, plex.EnrichedMetadata) image.Image {
+		return image.NewRGBA(image.Rect(0, 0, 20, 20))
+	}
+	_, cmd := d.Update(Action{Op: "plexEdit", Text: `{"ID":"plex:1","Source":"song","Title":"Say What You Want","Artist":"Texas","FeaturedArtist":"Method Man & The RZA","Album":"White on Blonde","Year":"1997","TrackNum":"1","Rematch":true}`})
+	for i := 0; i < 3; i++ {
+		if cmd == nil {
+			t.Fatalf("missing desktop command at step %d", i)
+		}
+		_, cmd = d.Update(cmd())
+	}
+	if cmd != nil || len(writes) != 2 || (<-writes).Get("originalTitle.value") != "Texas feat. Method Man & The RZA" {
+		t.Fatal("wrong desktop edit or unexpected terminal render")
+	}
+	updated := d.snapshot()["Song"].(row)
+	if updated.Artist != "Texas feat. Method Man & The RZA" || updated.Album != "The Greatest Hits" || updated.Art == song.Art ||
+		!strings.HasPrefix(updated.Art, "/large/cover/") || strings.Contains(updated.Art, "plex-cover:") {
+		t.Fatalf("wrong desktop snapshot %+v", updated)
+	}
+	w := httptest.NewRecorder()
+	d.ServeHTTP(w, httptest.NewRequest(http.MethodGet, updated.Art, nil))
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatal("desktop did not serve cached cover")
 	}
 }
 

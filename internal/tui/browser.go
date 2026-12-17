@@ -8,6 +8,7 @@ package tui
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -132,13 +133,19 @@ func (a App) featuredTrack() *model.Track {
 
 // Debounce arrow-key repeats so scrolling doesn't fetch a cover per row.
 func (a *App) previewCover() tea.Cmd {
-	if a.isStreaming() || (a.playback.Track != nil && !a.resumePending) {
+	if a.isStreaming() {
 		return nil
 	}
 	t := a.featuredTrack()
+	if cmd := a.restoreEditedCover(t); cmd != nil {
+		return cmd
+	}
+	if a.playback.Track != nil && !a.resumePending {
+		return nil
+	}
 	url, album := "", ""
 	if t != nil && t.Album != nil {
-		url, album = t.Album.ImageURL, t.Album.Name
+		url, album = t.CoverURL(), t.Album.Name
 	}
 	if url != a.previewTarget {
 		a.previewTarget = url
@@ -157,6 +164,9 @@ func (a *App) previewCover() tea.Cmd {
 	}
 	a.previewURL = url
 	if !a.artwork.LoadURL(url) {
+		if url == "" {
+			a.viz.SetCover(a.artwork)
+		}
 		return nil
 	}
 	a.artwork.SetAlbumInfo(album, t.ArtistNames())
@@ -170,10 +180,10 @@ func (a *App) previewCover() tea.Cmd {
 }
 
 func (a App) sleeve(col, row, w, h int, compact bool) string {
-	key := fmt.Sprintf("%s/%d,%d/%dx%d/%t/%s", a.theme.Name, col, row, w, h, compact, a.artwork.Signature())
+	a.cache.artVisible = true
+	key := fmt.Sprintf("%s/%d,%d/%dx%d/%t/%d", a.theme.Name, col, row, w, h, compact, a.artwork.Revision())
 	return a.cache.art.get(key, func() string {
 		a.artwork.SetOrigin(col, row)
-		a.cache.artRows = ""
 		sleeve := a.artwork.Sleeve(a.theme, w, h, compact)
 		// Stage the upload with the first frame containing its cells.
 		if a.out != nil {
@@ -318,14 +328,36 @@ func (a App) reading(w, h int) string {
 
 // The mouse target for the Queue and Lyrics tabs moves with the cover.
 func (a App) sleeveHeight(w, h int) int {
-	rows := min(components.MaxSleeveRows, (w-2)/2, h/2)
+	if h < 15 {
+		return 0 // beside the credit, instead of above it
+	}
+	aspect := components.CellAspect(a.cellW, a.cellH)
+	rows := min(components.MaxSleeveRows, int(math.Round(float64(w-2)/aspect)), h/2)
 	if a.showLyrics && a.view != model.ViewLyrics && h < 24 {
 		rows = min(rows, max(0, h-11))
 	}
-	if rows < 4 || (a.isStreaming() && a.studio.live.item.Art == "") {
+	if rows < 4 {
 		return 0
 	}
 	return rows
+}
+
+// Single-column players and short side panels share the same compact sleeve.
+func (a App) compactSleeve(col, row, w, h int) ([]string, int) {
+	cols := min(w/3, a.artwork.SleeveWidth(h))
+	return fitRows(a.sleeve(col, row, cols, h, true), cols, h), w - cols
+}
+
+func besideCover(cover, text []string, textWidth int) []string {
+	start := (len(cover) - len(text)) / 2
+	for i := range cover {
+		if j := i - start; j >= 0 && j < len(text) {
+			cover[i] += text[j]
+		} else {
+			cover[i] += strings.Repeat(" ", textWidth)
+		}
+	}
+	return cover
 }
 
 // Keep the song list at a constant size while the right listening panel updates.
@@ -335,8 +367,8 @@ func (a App) listening(col, row, w, h int) string {
 	dim := lipgloss.NewStyle().Foreground(th.FgDim)
 	title := lipgloss.NewStyle().Foreground(th.Fg).Bold(true)
 	accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
-	center := func(s string) string {
-		return lipgloss.PlaceHorizontal(w, lipgloss.Center, ansi.Truncate(s, max(4, w-2), "…"))
+	center := func(s string, width int) string {
+		return lipgloss.PlaceHorizontal(width, lipgloss.Center, ansi.Truncate(s, max(4, width-2), "…"))
 	}
 
 	// Effective side tab: mirror musicGUI (when viewing Lyrics center, show Queue;
@@ -351,21 +383,26 @@ func (a App) listening(col, row, w, h int) string {
 	// Sleeve starts at top of right column (so row is exact for Kitty & Sixel!).
 	artH := a.sleeveHeight(w, h)
 	lines := []string{}
+	textW := w
+	var thumbnail []string
 	if artH > 0 {
 		lines = fitRows(a.sleeve(col, row, w, artH, false), w, artH)
 		if h > 16 {
 			lines = append(lines, "")
 		}
-	}
-
-	// Track info header
-	if t == nil {
-		lines = append(lines, center(accent.Render("musicTUI")), center(dim.Render(a.version)))
 	} else {
-		lines = append(lines, center(title.Render(t.Name)), center(accent.Render(t.ArtistNames())))
-		if t.Album != nil && h >= 17 {
-			lines = append(lines, center(dim.Render(t.Album.Name)))
+		thumbnail, textW = a.compactSleeve(col, row, w, 3)
+	}
+	if t == nil {
+		lines = append(lines, center(accent.Render("musicTUI"), textW), center(dim.Render(a.version), textW))
+	} else {
+		lines = append(lines, center(title.Render(t.Name), textW), center(accent.Render(t.ArtistNames()), textW))
+		if t.Album != nil && (h >= 17 || thumbnail != nil) {
+			lines = append(lines, center(dim.Render(t.Album.Name), textW))
 		}
+	}
+	if thumbnail != nil {
+		lines = besideCover(thumbnail, lines, textW)
 	}
 
 	// Queue | Lyrics tab header: clean underlined bold-accent typography
@@ -377,18 +414,18 @@ func (a App) listening(col, row, w, h int) string {
 			activeTab = lipgloss.NewStyle().Foreground(th.Accent).Background(c.RowBg).Bold(true)
 		}
 		qLbl, lLbl := lipgloss.NewStyle().Foreground(th.FgMuted).Render("Queue"), lipgloss.NewStyle().Foreground(th.FgMuted).Render("Lyrics")
-		if !sideLyrics {
+		active := func(label string) string {
 			if a.focus == model.FocusRight {
-				qLbl = activeTab.Render(" ▸ Queue ")
-			} else {
-				qLbl = activeTab.Render("Queue")
+				label = " ▸ " + label + " "
+			} else if components.Monochrome() {
+				label = "[" + label + "]"
 			}
+			return activeTab.Render(label)
+		}
+		if sideLyrics {
+			lLbl = active("Lyrics")
 		} else {
-			if a.focus == model.FocusRight {
-				lLbl = activeTab.Render(" ▸ Lyrics ")
-			} else {
-				lLbl = activeTab.Render("Lyrics")
-			}
+			qLbl = active("Queue")
 		}
 		tabs := qLbl + dim.Render("  ╱  ") + lLbl
 		rule := lipgloss.NewStyle().Foreground(th.Border).Render(strings.Repeat("─", max(0, (w-lipgloss.Width(tabs)-6)/2)))
@@ -401,10 +438,10 @@ func (a App) listening(col, row, w, h int) string {
 			if !sideLyrics {
 				message = "Press a on a song to queue it"
 			}
-			lines = append(lines, "", center(dim.Render(message)))
+			lines = append(lines, "", center(dim.Render(message), w))
 		}
 		if t != nil && a.focus != model.FocusSidebar && a.actions == nil {
-			lines = append(lines, "", center(dim.Render("Enter  Play selection")))
+			lines = append(lines, "", center(dim.Render("Enter  Play selection"), w))
 		}
 		return strings.Join(lines, "\n")
 	}
@@ -422,7 +459,7 @@ func (a App) listening(col, row, w, h int) string {
 			}
 			lines = append(lines, fitRows(a.reading(w, left), w, left)...)
 		} else {
-			lines = append(lines, "", center(dim.Render("Lyrics hidden · l to show")))
+			lines = append(lines, "", center(dim.Render("Lyrics hidden · l to show"), w))
 		}
 		return strings.Join(lines, "\n")
 	}
@@ -459,7 +496,7 @@ func (a App) shuffleIndicator() string {
 	return lipgloss.NewStyle().Foreground(a.theme.Accent).Bold(true).Render("s Shuffle") + "  "
 }
 
-func (a App) repeatIndicator() string {
+func (a App) repeatIndicator(compact bool) string {
 	rep := a.queue.Repeat
 	if a.isStreaming() && a.studio.live.list.music() {
 		rep = a.studio.live.list.repeat
@@ -467,8 +504,67 @@ func (a App) repeatIndicator() string {
 	if rep == model.RepeatOff {
 		return ""
 	}
+	prefix := "r Repeat "
+	if compact {
+		prefix = "r "
+	}
 	return lipgloss.NewStyle().Foreground(a.theme.Accent).Bold(true).
-		Render("r Repeat "+strings.ToLower(rep.String())) + "  "
+		Render(prefix+strings.ToLower(rep.String())) + "  "
+}
+
+func (a App) playbackBar(pb model.PlaybackState, width int) string {
+	return a.playbackBarAt(pb, width, (a.width-width)/2, a.browserSeekRow())
+}
+
+// Both layouts use the same interpolated playback position as the elapsed
+// time. Quantize only at the final drawing step, never to whole columns.
+func (a App) playbackBarAt(pb model.PlaybackState, width, x, y int) string {
+	if width <= 0 {
+		return ""
+	}
+	if pb.Track == nil || pb.Track.Duration <= 0 || (a.isStreaming() && a.studio.live.item.Live) {
+		return lipgloss.NewStyle().Foreground(a.theme.Border).Render(strings.Repeat("─", width))
+	}
+	fraction := float64(min(max(0, pb.Position), pb.Track.Duration)) / float64(pb.Track.Duration)
+	position := int(math.Round(fraction * float64((width-1)*components.PlayheadSteps)))
+	if a.out != nil && !a.modal.Active && !a.themePicker.Active {
+		style := a.artwork.Style()
+		bar, command := a.cache.slider.Pixels(a.theme, style, a.termBg, a.cellW, a.cellH, x+1, y+1, width, position)
+		if style == components.StyleKitty {
+			a.out.Queue(command)
+		} else if style == components.StyleSixel {
+			a.cache.inlineSlider = command
+		}
+		if bar != "" {
+			return bar
+		}
+	}
+	key := fmt.Sprintf("%s/%d/%d", a.theme.Name, width, position)
+	return a.cache.progress.get(key, func() string {
+		return components.PlaybackBar(a.theme, width, position, a.cellW)
+	})
+}
+
+func (a App) browserSeekRow() int {
+	if a.height >= 28 {
+		return a.height - 4
+	}
+	return a.height - 3
+}
+
+func (a App) playbackTiming(stamp string, width int) string {
+	shuffle, repeat := a.shuffleIndicator(), a.repeatIndicator(false)
+	dim := lipgloss.NewStyle().Foreground(a.theme.FgDim)
+	if lipgloss.Width(shuffle+repeat+stamp) > width {
+		stamp, _, _ = strings.Cut(stamp, "  /  ")
+	}
+	if shuffle != "" && lipgloss.Width(shuffle+repeat+stamp) > width {
+		shuffle = lipgloss.NewStyle().Foreground(a.theme.Accent).Bold(true).Render("s  ")
+	}
+	if lipgloss.Width(shuffle+repeat+stamp) > width {
+		repeat = a.repeatIndicator(true)
+	}
+	return shuffle + repeat + dim.Render(stamp)
 }
 
 func (a App) transport(pb model.PlaybackState, w int) string {
@@ -477,7 +573,7 @@ func (a App) transport(pb model.PlaybackState, w int) string {
 	accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
 	if pb.Track == nil {
 		if a.queue.Repeat != model.RepeatOff || a.queue.Shuffle {
-			return components.StatusBar(dim.Render(" s  Shuffle    r  Repeat"), a.shuffleIndicator()+a.repeatIndicator(), w, th)
+			return components.StatusBar(dim.Render(" s  Shuffle    r  Repeat"), a.playbackTiming("", w-10), w, th)
 		}
 		if a.focus == model.FocusRight {
 			return dim.Render(" Esc  Back to music")
@@ -506,7 +602,7 @@ func (a App) transport(pb model.PlaybackState, w int) string {
 	if a.isStreaming() && a.studio.live.item.Live {
 		stamp = "● LIVE"
 	}
-	right := a.shuffleIndicator() + a.repeatIndicator() + dim.Render(stamp+" ")
+	right := a.playbackTiming(stamp, w-12) + " "
 	if a.resumePending && !a.isStreaming() && w-lipgloss.Width(right) < 22 {
 		icon = "Ⅱ"
 	}
@@ -670,7 +766,7 @@ func (a App) browserView() string {
 			center = a.queueView(leftW, bodyH)
 		}
 	} else if a.view == model.ViewHome {
-		body = a.nowPlayingRows(leftW, bodyH)
+		body = a.nowPlayingRows(leftW, bodyH, top+1)
 	} else if rightW == 0 && !setup && a.view != model.ViewHelp && a.showLyrics && pb.Track != nil && a.view != model.ViewLyrics && bodyH >= 10 {
 		lh := min(9, bodyH/3)
 		center = strings.Join(fitRows(a.content(leftW, bodyH-lh-1), leftW, bodyH-lh-1), "\n") + "\n\n" + a.reading(leftW, lh)
@@ -740,34 +836,26 @@ func (a App) browserView() string {
 	if h >= 22 {
 		lines = append(lines, "")
 	}
-	progress := ""
-	if pb.Track != nil && pb.Track.Duration > 0 {
-		filled := min(inner, max(0, int(float64(inner)*float64(pb.Position)/float64(pb.Track.Duration))))
-		key := fmt.Sprintf("%s/%d/%d", a.theme.Name, inner, filled)
-		progress = a.cache.progress.get(key, func() string { return a.theme.GradientProgress(filled, inner) })
-	} else {
-		progress = lipgloss.NewStyle().Foreground(a.theme.Border).Render(strings.Repeat("─", max(0, inner)))
-	}
+	progress := a.playbackBar(pb, inner)
+	footer := a.footer(inner, pb, setup)
 	if note := a.feedback(inner); note != "" {
 		if h >= 22 {
 			lines[len(lines)-1] = margin + note
 		} else {
-			progress = note
+			// Keep the playhead visible through a seek on short screens.
+			footer = note
 		}
 	}
 	lines = append(lines, margin+progress, margin+a.transport(pb, inner))
 	if h >= 28 {
 		lines = append(lines, "")
 	}
-	lines = append(lines, margin+a.footer(inner, pb, setup))
+	lines = append(lines, margin+footer)
 	output := strings.Join(lines, "\n")
 	if a.themePicker.Active {
 		output = components.Overlay(output, a.themePicker.View(a.theme, a.termBg, w, h), w, h)
 	} else if a.modal.Active {
 		output = components.Overlay(output, a.modal.View(a.theme, w, h), w, h)
-	}
-	if rightW > 0 {
-		a.repaintSixelIfClobbered(output)
 	}
 	return output
 }

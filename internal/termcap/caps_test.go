@@ -14,6 +14,10 @@ func TestParseKittyReply(t *testing.T) {
 	}{
 		{"kitty OK before DA1", []byte("\x1b_Gi=4211;OK\x1b\\\x1b[?62;c"), true},
 		{"kitty OK with extra keys", []byte("\x1b_Gi=4211,q=2;OK\x1b\\"), true},
+		{"image id after other keys", []byte("\x1b_Gq=2,i=4211;OK\x1b\\"), true},
+		{"other image", []byte("\x1b_Gi=42110;OK\x1b\\"), false},
+		{"unrelated OK", []byte("\x1b_Gi=4211;EINVAL\x1b\\;OK"), false},
+		{"partial reply", []byte("\x1b_Gi=4211;OK"), false},
 		{"DA1 only (no graphics support)", []byte("\x1b[?62;22c"), false},
 		{"empty (timed out)", []byte(nil), false},
 		{"graphics error reply (not OK)", []byte("\x1b_Gi=4211;ENOSUP\x1b\\"), false},
@@ -48,6 +52,17 @@ func TestParseSixelReply(t *testing.T) {
 	for _, c := range cases {
 		if got := parseSixelReply(c.buf); got != c.want {
 			t.Errorf("%s: parseSixelReply(%q) = %v, want %v", c.name, c.buf, got, c.want)
+		}
+	}
+}
+
+func TestExactCellSize(t *testing.T) {
+	if w, h := exactCellSize(1050, 612, 150, 36); w != 7 || h != 17 {
+		t.Fatalf("cell size is %dx%d, want 7x17", w, h)
+	}
+	for _, grid := range [][4]int{{1078, 612, 150, 36}, {1050, 640, 150, 36}, {0, 612, 150, 36}, {1050, 612, 0, 0}} {
+		if w, h := exactCellSize(grid[0], grid[1], grid[2], grid[3]); w != 0 || h != 0 {
+			t.Errorf("guessed %dx%d cells for an ambiguous grid %v", w, h, grid)
 		}
 	}
 }

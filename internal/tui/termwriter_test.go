@@ -10,6 +10,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
+	"github.com/iamteedoh/musicTUI/internal/tui/components"
 )
 
 // Bubble Tea type-asserts its output to term.File to read the terminal size.
@@ -33,6 +34,28 @@ func tempWriter(t *testing.T) (*TermWriter, func() string) {
 			t.Fatal(err)
 		}
 		return string(b)
+	}
+}
+
+func TestSliderRepaintsIndependentlyOfCover(t *testing.T) {
+	tw, read := tempWriter(t)
+	const cover, thumb = components.InlineBlank, components.SliderBlank
+	var want string
+	for _, frame := range []struct{ art, slider, text, output string }{
+		{"<art>", "<1>", cover + thumb, beginSyncUpdate + cover + thumb + "<art><1>" + endSyncUpdate},
+		{"<art>", "<2>", beginSyncUpdate + thumb + endSyncUpdate, beginSyncUpdate + thumb + "<2>" + endSyncUpdate},
+		{"<art>", "<2>", "0:12", "0:12"},
+		{"<art>", "<2>", cover, beginSyncUpdate + cover + "<art>" + endSyncUpdate},
+		{"", "", thumb, thumb},
+	} {
+		tw.queueFrame(frame.art, frame.slider)
+		if n, err := tw.Write([]byte(frame.text)); err != nil || n != len(frame.text) {
+			t.Fatalf("write returned %d, %v", n, err)
+		}
+		want += frame.output
+		if got := read(); got != want {
+			t.Fatalf("frame %q: got %q, want %q", frame.text, got, want)
+		}
 	}
 }
 
@@ -108,6 +131,24 @@ func TestAtomicPayloadRendersWithTheFrame(t *testing.T) {
 	}
 	if got := read(); got != beginSyncUpdate+"<FRAME><SIXEL>"+endSyncUpdate+"<FRAME2>" {
 		t.Fatalf("a bare frame was wrapped, or the payload was re-emitted: %q", got)
+	}
+}
+
+func TestInlinePaintCoalescesAndCancels(t *testing.T) {
+	tw, read := tempWriter(t)
+	tw.QueueAtomic("old")
+	tw.QueueAtomic("new")
+	tw.FlushStale(0)
+	tw.QueueAtomic("new")
+	tw.FlushStale(0)
+	tw.QueueAtomic("hidden")
+	tw.QueueAtomic("")
+	tw.FlushStale(0)
+	if _, err := tw.Write([]byte(components.InlineBlank)); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); got != "new"+components.InlineBlank {
+		t.Fatalf("painted stale, duplicate or hidden cover: %q", got)
 	}
 }
 

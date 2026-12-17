@@ -6,7 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/lucasb-eyer/go-colorful"
+	"github.com/muesli/termenv"
 )
 
 // testLinear/testLuma/contrastRatio are an independent WCAG oracle; kept
@@ -573,6 +575,9 @@ func TestFitSelectionSurface(t *testing.T) {
 }
 
 func TestControlContrastOnTerminalAndSelectedRow(t *testing.T) {
+	old := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(old) })
 	for _, bg := range []string{"#111b21", "#000000", "#fdf6e3", "#ffffff", "#808080"} {
 		for _, key := range AllThemes {
 			c := ForTerminal(key, bg).Controls()
@@ -590,5 +595,17 @@ func TestControlContrastOnTerminalAndSelectedRow(t *testing.T) {
 	row := contrastRatio(string(c.RowBg), "#111b21")
 	if row < 1.1 || row >= 1.5 {
 		t.Fatalf("selected row contrast %.2f is outside the subtle tint range", row)
+	}
+}
+
+func TestSelectedRowIn16Colors(t *testing.T) {
+	old := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.ANSI)
+	t.Cleanup(func() { lipgloss.SetColorProfile(old) })
+	for _, bg := range []string{"#111b21", "#ffffff"} {
+		c := ForTerminal(Auto, bg).Controls()
+		if c.RowBg != "8" && c.RowBg != "7" || c.RowBg == c.RowFg || c.RowBg == c.RowDetail || c.RowBg == c.RowMark {
+			t.Errorf("ambiguous ANSI selection on %s: %+v", bg, c)
+		}
 	}
 }

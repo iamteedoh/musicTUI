@@ -59,11 +59,11 @@ var SidebarItems = []SidebarItem{
 	{ViewLyrics, "¶ ", "Lyrics", "Player", ""},
 	{ViewQueue, "≡ ", "Queue", "Player", ""},
 	{ViewMix, "◎ ", "DJ Automix", "Player", "plex"},
-	{ViewEqualizer, "⫴ ", "Equalizer", "Player", ""},
+	{ViewEqualizer, "▥ ", "Equalizer", "Player", ""},
 	// Library
 	{ViewPlex, "◇ ", "Plex Music", "Library", "plex"},
 	{ViewLibrary, "♥ ", "Liked songs", "Library", "spotify"},
-	{ViewPlaylists, "☰ ", "Playlists", "Library", "library"},
+	{ViewPlaylists, "▤ ", "Playlists", "Library", "library"},
 	{ViewPodcasts, "◉ ", "Podcasts", "Library", "podcasts"},
 	{ViewImport, "⇪ ", "Import", "Library", "import"},
 	// Streaming

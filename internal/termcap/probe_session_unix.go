@@ -5,7 +5,6 @@ package termcap
 import (
 	"errors"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/charmbracelet/x/term"
@@ -34,7 +33,7 @@ func OpenProbeSession() (*ProbeSession, error) {
 	if !term.IsTerminal(inFd) || !term.IsTerminal(os.Stdout.Fd()) {
 		return nil, errors.New("stdin and stdout must be a terminal (not redirected)")
 	}
-	if os.Getenv("TMUX") != "" || strings.HasPrefix(os.Getenv("TERM"), "screen") {
+	if Multiplexed() {
 		return nil, errors.New("running inside tmux/screen; graphics escapes would need passthrough wrapping")
 	}
 	old, err := term.MakeRaw(inFd)

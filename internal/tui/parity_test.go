@@ -24,6 +24,7 @@ import (
 	"github.com/iamteedoh/musicTUI/internal/studio"
 	"github.com/iamteedoh/musicTUI/internal/theme"
 	"github.com/iamteedoh/musicTUI/internal/tui/components"
+	"github.com/muesli/termenv"
 )
 
 func TestParityThemePickerPreviewSaveAndCancel(t *testing.T) {
@@ -1055,6 +1056,247 @@ func TestTerminalInputAndWelcome(t *testing.T) {
 	}
 	if keyName(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}) != " " || keyName(tea.KeyPressMsg{Code: 'v', Mod: tea.ModShift, Text: "V"}) != "V" {
 		t.Fatal("space or shifted hotkey mismatch")
+	}
+}
+
+func TestPlayheadMovesWithinACell(t *testing.T) {
+	old := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(old) })
+	app := NewApp(config.Default(), "", "test")
+	app.theme = theme.MidnightNeon()
+	pb := model.PlaybackState{Track: &model.Track{Duration: 160 * time.Second}}
+	bar := func(ms int) string {
+		pb.Position = time.Duration(ms) * time.Millisecond
+		return app.playbackBar(pb, 81) // two seconds per cell
+	}
+	head := lipgloss.NewStyle().Foreground(app.theme.Fg).Render("█")
+	if !strings.HasPrefix(bar(-1), head) || !strings.HasSuffix(bar(160001), head) {
+		t.Fatal("playhead does not reach both ends")
+	}
+	for _, tc := range []struct {
+		px    int
+		steps string
+	}{{0, "█▏▎▍▌▋▊▉"}, {7, "█▏▎▍▋▊▉"}, {12, "█▏▎▍▌▋▊▉"}} {
+		app.setCellSize(tc.px, 17)
+		steps := []rune(tc.steps)
+		for i, glyph := range steps {
+			ms := 80000 + 2000*i/len(steps)
+			out := bar(ms)
+			want := strings.Repeat("█", 40) + string(glyph)
+			if i > 0 {
+				want += string(glyph)
+			}
+			want += strings.Repeat("█", 81-ansi.StringWidth(want))
+			if got := ansi.Strip(out); got != want || bar(ms) != out {
+				t.Fatalf("cell width %d at %d ms: %q, want %q", tc.px, ms, got, want)
+			}
+		}
+	}
+	if bar(80000) != bar(80080) {
+		t.Fatal("solid text rail changed color between physical steps")
+	}
+	for _, profile := range []termenv.Profile{termenv.TrueColor, termenv.ANSI256, termenv.ANSI, termenv.Ascii} {
+		lipgloss.SetColorProfile(profile)
+		for _, w := range []int{0, 1, 2, 13, 140} {
+			for _, tick := range []int{-10, 0, 50, 117, 129, w * components.PlayheadSteps} {
+				got := components.PlaybackBar(app.theme, w, tick, 7)
+				if ansi.StringWidth(got) != w || profile == termenv.Ascii && strings.Contains(got, "\x1b") {
+					t.Fatalf("invalid %v bar at %d/%d: %q", profile, tick, w, got)
+				}
+			}
+		}
+	}
+}
+
+func TestSixelPlayheadMatchesVisibleRow(t *testing.T) {
+	old := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(old) })
+	t.Setenv(config.DirEnvVar, t.TempDir())
+	app := NewApp(config.Default(), "", "test")
+	app.onboard.Close()
+	app.out, _ = tempWriter(t)
+	app.theme = theme.MidnightNeon()
+	app.artwork.SetStyle(components.StyleSixel)
+	app.setCellSize(7, 17)
+	app.playback.Track = &model.Track{Name: "Song", Duration: time.Minute}
+	for _, size := range [][2]int{{42, 14}, {81, 23}, {114, 28}, {150, 36}} {
+		app.width, app.height = size[0], size[1]
+		for _, stage := range []bool{false, true} {
+			app.immersive = stage
+			for _, pos := range []time.Duration{0, 31 * time.Second, time.Minute} {
+				app.playback.Position = pos
+				screen := ansi.Strip(app.View().Content)
+				before, _, ok := strings.Cut(screen, components.SliderBlank)
+				if !ok || strings.Count(screen, components.SliderBlank) != 3 {
+					t.Fatalf("%v stage=%v: missing or duplicate slider", size, stage)
+				}
+				row := strings.Count(before, "\n") + 1
+				col := ansi.StringWidth(before[strings.LastIndexByte(before, '\n')+1:]) + 1
+				want := fmt.Sprintf("\x1b7\x1b[%d;%dH\x1bP", row, col)
+				if !strings.HasPrefix(app.out.slider, want) {
+					t.Fatalf("%v stage=%v: placement %.18q, want %q", size, stage, app.out.slider, want)
+				}
+			}
+		}
+	}
+	app.sceneOnly = true
+	if strings.Contains(app.View().Content, components.SliderBlank) || app.out.slider != "" {
+		t.Fatal("hidden slider left a pending graphic")
+	}
+}
+
+func TestPlayheadKeepsRailConnected(t *testing.T) {
+	old := lipgloss.ColorProfile()
+	t.Cleanup(func() { lipgloss.SetColorProfile(old) })
+	th := theme.MidnightNeon()
+	// Two cells isolate the moving thumb. A partial block with just a
+	// foreground (even in reverse video) erases the line on the other side.
+	for _, profile := range []termenv.Profile{termenv.TrueColor, termenv.ANSI256} {
+		lipgloss.SetColorProfile(profile)
+		head := profile.Color(string(th.Fg))
+		for tick := 0; tick <= components.PlayheadSteps; tick++ {
+			bar := components.PlaybackBar(th, 2, tick, 7)
+			if strings.Contains(bar, "█") {
+				continue
+			}
+			parts := 0
+			for _, span := range strings.Split(bar, "\x1b[0m") {
+				if !strings.ContainsAny(span, "▏▎▍▌▋▊▉") {
+					continue
+				}
+				if !strings.Contains(span, "38;") || !strings.Contains(span, "48;") ||
+					!strings.Contains(span, head.Sequence(parts == 0)) {
+					t.Fatalf("%v at tick %d left a gap in %q", profile, tick, span)
+				}
+				parts++
+			}
+			if parts != 2 {
+				t.Fatalf("%v at tick %d split into %d cells: %q", profile, tick, parts, bar)
+			}
+		}
+	}
+	lipgloss.SetColorProfile(termenv.Ascii)
+	if got := components.PlaybackBar(th, 5, 2*components.PlayheadSteps, 7); got != "━━●──" {
+		t.Fatalf("monochrome playhead: %q", got)
+	}
+}
+
+func TestPlayheadSmoothsUnevenAudioReports(t *testing.T) {
+	// The decoder advances 43 ms per buffer. Simulate the delivery jitter
+	// of the event loop without depending on the test host's scheduler.
+	const buffer = 43 * time.Millisecond
+	var correction time.Duration
+	for _, delay := range []int{55, 30, 60, 25, 43, 47, 39} {
+		elapsed := time.Duration(delay) * time.Millisecond
+		before := displayAdvance(elapsed, correction)
+		correction = playbackCorrection(elapsed, correction, buffer)
+		after := buffer + displayAdvance(0, correction)
+		if after != before {
+			t.Fatalf("report at %v moved the display from %v to %v", elapsed, before, after)
+		}
+		if displayAdvance(16*time.Millisecond, correction) <= correction {
+			t.Fatal("playhead stopped or reversed while correcting the time")
+		}
+		if displayAdvance(time.Second, correction) != maxPlaybackLead {
+			t.Fatal("a stalled decoder retained a timing correction")
+		}
+	}
+	for _, jump := range []time.Duration{-time.Second, 0, time.Second} {
+		if playbackCorrection(buffer, correction, jump) != 0 {
+			t.Fatalf("unexpected interpolation across %v jump", jump)
+		}
+	}
+}
+
+func TestPlayheadUsesPlaybackClock(t *testing.T) {
+	app := NewApp(config.Default(), "", "test")
+	app.playback = model.PlaybackState{Track: &model.Track{Duration: time.Minute}, Position: 10 * time.Second}
+	app.positionAt = time.Now().Add(-time.Second)
+	app.positionCorrection = 15 * time.Millisecond
+	if pb := app.activePlayback(); pb.Position != app.playback.Position {
+		t.Fatal("paused track advanced")
+	}
+	app.seekTo(30000)
+	if pb := app.activePlayback(); pb.Position != 30*time.Second || app.positionCorrection != 0 ||
+		app.playbackBar(pb, 11) != components.PlaybackBar(app.theme, 11, 5*components.PlayheadSteps, app.cellW) {
+		t.Fatal("paused seek did not move immediately to the new position")
+	}
+	app.playback.IsPlaying = true
+	app.positionAt = time.Now().Add(-time.Second)
+	if p := app.activePlayback().Position; p != 30220*time.Millisecond || app.playback.Position != 30*time.Second {
+		t.Fatalf("unexpected drift from a stalled decoder: %v", p)
+	}
+	app.soloistActive = true
+	if p := app.activePlayback().Position; p < 31*time.Second {
+		t.Fatalf("froze between remote player updates: %v", p)
+	}
+	app.playback.Position = 59999 * time.Millisecond
+	if p := app.activePlayback().Position; p != time.Minute {
+		t.Fatalf("advanced past end: %v", p)
+	}
+	app.studio.live = &tuiBroadcast{item: studio.Item{MS: 20000}, position: 5000, posAt: app.positionAt, playing: true}
+	if pb := app.activePlayback(); pb.Position != 5220*time.Millisecond || pb.Track.Duration != 20*time.Second {
+		t.Fatalf("stream did not use its own clock: %+v", pb)
+	}
+	app.studio.live.playing = false
+	if pb := app.activePlayback(); pb.Position != 5*time.Second {
+		t.Fatalf("paused stream advanced: %v", pb.Position)
+	}
+	app.studio.live.item.Live = true
+	if s := ansi.Strip(app.playbackBar(app.activePlayback(), 11)); s != strings.Repeat("─", 11) {
+		t.Fatalf("live broadcast showed a finite playhead: %q", s)
+	}
+}
+
+func TestSeekAtVisibleBarEndpoints(t *testing.T) {
+	old := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.Ascii)
+	t.Cleanup(func() { lipgloss.SetColorProfile(old) })
+	app := NewApp(config.Default(), "", "test")
+	app.onboard.Close()
+	app.playback.Track = &model.Track{Name: "Song", Duration: time.Minute}
+	app.setCellSize(7, 17)
+	click := func(x, y int) {
+		m, _ := app.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: y})
+		app = m.(App)
+	}
+	for _, size := range [][2]int{{42, 14}, {80, 24}, {110, 30}, {160, 48}} {
+		app.width, app.height = size[0], size[1]
+		for _, stage := range []bool{false, true} {
+			app.immersive, app.sceneOnly = stage, false
+			app.playback.Position = 30 * time.Second
+			// Locate the rail in the actual rendered frame, independently
+			// of the geometry used for hit testing.
+			rows := strings.Split(ansi.Strip(app.View().Content), "\n")
+			y := slices.IndexFunc(rows, func(row string) bool {
+				return strings.Contains(row, "━━●──")
+			})
+			if y < 0 {
+				t.Fatalf("no visible rail at %v, stage=%v", size, stage)
+			}
+			x0 := ansi.StringWidth(rows[y][:strings.Index(rows[y], "━━")])
+			x1 := ansi.StringWidth(rows[y][:strings.LastIndex(rows[y], "─")])
+			click(x0, y)
+			if app.playback.Position != 0 {
+				t.Fatalf("first column missed at %v stage=%v, (%d,%d) %q", size, stage, x0, y, rows[y])
+			}
+			if line := strings.Split(ansi.Strip(app.View().Content), "\n")[y]; !strings.Contains(line, "──") {
+				t.Fatalf("seek notice replaced the playhead at %v, stage=%v: %q", size, stage, line)
+			}
+			click(x1, y)
+			if got := app.playback.Position; got != time.Minute-time.Millisecond {
+				t.Fatalf("last column missed at %v stage=%v, got %v", size, stage, got)
+			}
+			if stage {
+				app.sceneOnly = true
+				click(x0, y)
+				if app.playback.Position == 0 {
+					t.Fatal("hidden playhead accepted a seek")
+				}
+			}
+		}
 	}
 }
 

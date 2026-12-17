@@ -46,22 +46,33 @@ type audioTrace struct {
 	pcm [audio.WaveformSize][2]int16
 }
 
-// Dots are nearly square in a 1:2 cell. All geometry is in dot coordinates,
-// including clipping, so narrow sidebars and full screens share the same camera.
+// A Braille cell holds two dots across and four down. Work in physical
+// units (one horizontal dot), projecting onto the dot grid only at the end.
 type canvas struct {
 	*MiniVisualizer
 	w, h                         int
 	cx, cy, radius, fade         float64
 	bass, mids, highs, t, travel float64
-	dim                          float64
+	dim, rowScale                float64
 }
 
-func (v *MiniVisualizer) scene(cols, rows int, dt float64, data *audio.SpectrumData) {
-	c := canvas{MiniVisualizer: v, w: cols * 2, h: rows * 4, cx: float64(cols) - .5, cy: float64(rows*2) - .5, dim: 1}
+func (v *MiniVisualizer) newCanvas(cols, rows int) canvas {
+	scale := 1.
+	// The scope and rain address individual dot rows directly.
+	if v.CellAspect > 0 && v.style != oscilloscope && v.style != digitalRain {
+		scale = 2 / v.CellAspect
+	}
+	c := canvas{MiniVisualizer: v, w: cols * 2, h: rows * 4,
+		cx: float64(cols) - .5, cy: (float64(rows*2) - .5) / scale, dim: 1, rowScale: scale}
 	if v.response == ResponseFocus {
 		c.dim = 0.58
 	}
 	c.radius = min(c.cx, c.cy)
+	return c
+}
+
+func (v *MiniVisualizer) scene(cols, rows int, dt float64, data *audio.SpectrumData) {
+	c := v.newCanvas(cols, rows)
 	var peak float64
 	for i, h := range v.heights {
 		level := clamp01(v.amplify(h * v.peakGain))
@@ -145,7 +156,7 @@ func (c canvas) band(u float64) float64 {
 }
 
 func (c canvas) point(x, y, hue, light float64) {
-	ix, iy := int(math.Floor(x+.5)), int(math.Floor(y+.5))
+	ix, iy := int(math.Floor(x+.5)), int(math.Floor(y*c.rowScale+.5))
 	brightness := int(min(15., light*c.fade*c.dim) + .5)
 	if ix >= 0 && ix < c.w && iy >= 0 && iy < c.h && brightness > 0 {
 		c.dot(c.w/2, ix, iy, int(clamp01(hue)*(hues-1)), brightness)
@@ -154,7 +165,7 @@ func (c canvas) point(x, y, hue, light float64) {
 
 func (c canvas) line(x, y, x2, y2, hue, light float64) {
 	dx, dy := x2-x, y2-y
-	n := max(1, int(math.Ceil(max(math.Abs(dx), math.Abs(dy)))))
+	n := max(1, int(math.Ceil(max(math.Abs(dx), math.Abs(dy*c.rowScale)))))
 	for i := 0; i <= n; i++ {
 		t := float64(i) / float64(n)
 		c.point(x+t*dx, y+t*dy, hue, light)

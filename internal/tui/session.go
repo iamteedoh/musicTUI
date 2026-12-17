@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -30,6 +31,10 @@ type bookmark struct {
 	PlexListOpen, PlexListsSelected            bool
 	Order                                      []string `json:",omitempty"`
 	View                                       model.View
+	QueueFocused                               bool   `json:",omitempty"`
+	LyricsHidden                               bool   `json:",omitempty"`
+	FilterField                                string `json:",omitempty"`
+	PlaylistRow                                int    `json:",omitempty"`
 	PlexKey, Filter, Selected                  string
 	SpotifyKey, Playlist, PlaylistTrack, Liked string
 	OpenPlaylist                               bool
@@ -89,6 +94,10 @@ func (a *App) restoreBrowser() {
 		if a.plex.server == "" || libraryKey(a.plex.profile) != b.PlexKey {
 			return
 		}
+	case model.ViewQueue:
+		if a.plex.server == "" && a.config.Spotify.ClientID == "" {
+			return
+		}
 	case model.ViewLibrary, model.ViewPlaylists:
 		if b.View == model.ViewPlaylists && b.PlexListsSelected && a.plex.server != "" {
 			a.pls.selected = true
@@ -99,13 +108,11 @@ func (a *App) restoreBrowser() {
 		return
 	}
 	a.onboard.Close()
-	a.view = b.View
-	a.focus = model.FocusContent
-	for i, it := range a.sidebar.Items {
-		if it.View == b.View {
-			a.sidebar.Selected = i
-		}
+	if !a.desktop {
+		// Inline lyrics change the number of songs per page on narrow screens.
+		a.showLyrics = !b.LyricsHidden
 	}
+	a.navigate(b.View)
 }
 
 // SaveSession runs on exit and when a second player requests a handoff.
@@ -113,11 +120,22 @@ func (a *App) restoreBrowser() {
 func (a App) SaveSession() error {
 	b := a.saved
 	switch a.view {
-	case model.ViewPlex, model.ViewLibrary, model.ViewPlaylists:
+	case model.ViewPlex, model.ViewLibrary, model.ViewPlaylists, model.ViewQueue:
 		b.View = a.view
 	default:
-		if a.playback.Track != nil && a.playback.Track.PlexPart != "" {
+		if a.playback.Track != nil && a.playback.Track.PlexPart != "" && !(b.View == model.ViewPlaylists && a.pls.selected) {
 			b.View = model.ViewPlex
+		}
+	}
+	if a.playback.Track != nil {
+		if !a.desktop {
+			b.LyricsHidden = !a.showLyrics
+		}
+		b.QueueFocused = a.focus == model.FocusRight || a.view == model.ViewQueue
+		if b.View == model.ViewPlaylists {
+			if p := a.activeLists(); p.Mode == components.PlaylistModeTracks && !p.TracksLoading {
+				b.PlaylistRow = p.TrackSelected + 1 // zero means no stored occurrence
+			}
 		}
 	}
 	if a.plex.stage == plexBrowse && a.plex.client != nil {
@@ -138,6 +156,7 @@ func (a App) SaveSession() error {
 			}
 		}
 		b.Filter = a.plex.query
+		b.FilterField = a.plex.normalizedFilterField()
 		b.Selected = ""
 		if t := a.plex.list.SelectedTrack(); t != nil {
 			b.Selected = t.ID
@@ -271,6 +290,7 @@ func (a *App) stageSong(i int, ms int64) {
 	a.library.PlayingTrackID = t.ID
 	a.playlist.PlayingTrackID = t.ID
 	a.resumePending = true
+	a.bookmarked = false
 }
 
 // Either provider may connect first. Reconcile an untouched queue when the
@@ -319,6 +339,10 @@ func (a *App) restoreQueue() {
 	a.queue.SetQueue(tracks, idx)
 	if idx >= 0 {
 		a.stageSong(idx, b.PositionMS)
+		a.bookmarked = !a.desktop
+		if a.bookmarked && b.QueueFocused && a.focus != model.FocusRight {
+			a.toggleQueue()
+		}
 	}
 }
 
@@ -329,6 +353,7 @@ func (a *App) restorePlex() {
 	}
 	a.plexRestored = true
 	a.plex.query = cleanLabel(b.Filter)
+	a.plex.filterField = normalizePlexFilterField(b.FilterField)
 	a.plex.filter()
 	a.plex.list.Selected = max(0, trackIndex(a.plex.list.Tracks, b.Selected))
 	a.restoreQueue()
@@ -345,8 +370,9 @@ func (a *App) restoreSpotify() tea.Cmd {
 		a.pendingPlaylist = b.Playlist
 		a.restoreQueue()
 	}
-	if a.view == model.ViewLibrary {
-		return a.onViewEnter()
+	if a.view == model.ViewLibrary && a.client != nil && a.library.NeedsFetch() {
+		a.library.Loading = true
+		return FetchLibraryCmd(a.client, 0)
 	}
 	return nil
 }
@@ -382,7 +408,146 @@ func (a *App) attachMetadata(tracks []model.Track) {
 }
 
 func (a App) resumePlayback() (tea.Model, tea.Cmd) {
-	return a.Update(PlayTrackMsg{Track: *a.playback.Track})
+	var load tea.Cmd
+	if a.bookmarked {
+		a.bookmarked = false
+		load = a.focusBookmark()
+	}
+	m, play := a.Update(PlayTrackMsg{Track: *a.playback.Track})
+	return m, tea.Batch(play, load)
+}
+
+// Keep the saved browsing cursor until the listener explicitly resumes.
+// The queue can be ready before a playlist or Liked Songs finishes loading.
+func (a *App) focusBookmark() tea.Cmd {
+	t := a.playback.Track
+	a.queueCursor = max(0, a.queue.Index)
+	if a.focus == model.FocusRight || a.view == model.ViewQueue {
+		a.focus = model.FocusRight
+		return nil
+	}
+	if a.view == model.ViewPlaylists && a.pls.selected == (t.PlexPart != "") && a.loadingPlaylist() {
+		a.revealSong = t.ID
+		return nil
+	}
+	if a.view == model.ViewLibrary && t.PlexPart == "" && a.client != nil &&
+		(a.library.Loading || uint32(len(a.library.Tracks)) < a.library.Total) && trackIndex(a.library.Tracks, t.ID) < 0 {
+		a.pendingLiked, a.revealSong = t.ID, t.ID
+		if !a.library.Loading {
+			a.library.Loading = true
+			return FetchLibraryCmd(a.client, a.library.NextOffset())
+		}
+		return nil
+	}
+	a.selectResumedSong()
+	return nil
+}
+
+func (a *App) loadingPlaylist() bool {
+	p := a.activeLists()
+	if p.Error != "" {
+		return false
+	}
+	if a.pls.selected {
+		return p.TracksLoading || (a.pls.restore && a.saved.PlexListOpen)
+	}
+	return p.TracksLoading || (a.pendingPlaylist != "" && a.saved.OpenPlaylist)
+}
+
+// Apply a deferred selection only to its original view. A later key or
+// mouse action that moves the cursor belongs to the listener.
+func (a *App) finishResume(prev *App, msg tea.Msg) {
+	cancel := a.playback.Track == nil || a.playback.Track.ID != a.revealSong ||
+		a.view != prev.view || a.focus != prev.focus ||
+		(prev.view == model.ViewPlaylists && a.pls.selected != prev.pls.selected)
+	switch msg.(type) {
+	case tea.KeyPressMsg, tea.MouseWheelMsg, tea.MouseClickMsg:
+		if prev.view == model.ViewLibrary {
+			cancel = cancel || a.library.Selected != prev.library.Selected
+		} else {
+			p, old := a.activeLists(), prev.activeLists()
+			cancel = cancel || p.Mode != old.Mode || p.CurrentID != old.CurrentID ||
+				p.Selected != old.Selected || p.TrackSelected != old.TrackSelected
+		}
+	}
+	if cancel {
+		if prev.view == model.ViewLibrary && a.pendingLiked == a.revealSong {
+			a.pendingLiked = ""
+		} else if prev.view == model.ViewPlaylists && !prev.pls.selected {
+			a.pendingSong = ""
+		}
+		a.revealSong = ""
+		return
+	}
+	switch msg.(type) {
+	case LibraryLoadedMsg:
+		if a.view != model.ViewLibrary || a.library.Loading {
+			return
+		}
+	case plexListsResult, PlaylistsLoadedMsg, PlaylistTracksLoadedMsg:
+		if a.view != model.ViewPlaylists || a.loadingPlaylist() {
+			return
+		}
+	case DataErrorMsg:
+		if a.pls.selected && a.view == model.ViewPlaylists {
+			return
+		}
+	default:
+		return
+	}
+	a.revealSong = ""
+	a.selectResumedSong()
+}
+
+// A playlist can contain the same recording several times. The queue
+// index identifies the exact occurrence only if both lists still match.
+func (a *App) resumedPlaylistRow(tracks []model.Track, id string) int {
+	if i := a.queue.Index; i >= 0 && i < len(tracks) && tracks[i].ID == id &&
+		slices.EqualFunc(tracks, a.queue.Tracks, func(x, y model.Track) bool { return x.ID == y.ID }) {
+		return i
+	}
+	if i := a.saved.PlaylistRow - 1; i >= 0 && i < len(tracks) && tracks[i].ID == id {
+		return i
+	}
+	return trackIndex(tracks, id)
+}
+
+// Find the song by ID after a shuffle, edit or library refresh. PageStart
+// then keeps that row in view.
+func (a *App) selectResumedSong() {
+	t := a.playback.Track
+	isPlex := t.PlexPart != ""
+	if a.view == model.ViewPlaylists && a.pls.selected == isPlex {
+		p := a.activeLists()
+		if p.Mode == components.PlaylistModeTracks && p.Error == "" {
+			if i := a.resumedPlaylistRow(p.Tracks, t.ID); i >= 0 {
+				p.TrackSelected = i
+				a.navigate(model.ViewPlaylists)
+				return
+			}
+		}
+	}
+	if isPlex && a.queuePlex == a.plex.client && a.plex.stage == plexBrowse {
+		i := trackIndex(a.plex.list.Tracks, t.ID)
+		if i < 0 && a.plex.query != "" {
+			if i = trackIndex(a.plex.all, t.ID); i >= 0 {
+				a.plex.clearFilter()
+			}
+		}
+		if i >= 0 {
+			a.plex.list.Selected = i
+			a.navigate(model.ViewPlex)
+			return
+		}
+	} else if !isPlex {
+		if i := trackIndex(a.library.Tracks, t.ID); i >= 0 {
+			a.library.Selected, a.pendingLiked = i, ""
+			a.navigate(model.ViewLibrary)
+			return
+		}
+	}
+	// A removed playlist item can still be playable in the queue.
+	a.toggleQueue()
 }
 
 // Keep following automatic skips only while the cursor is on the
