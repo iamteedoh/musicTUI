@@ -20,7 +20,7 @@ import (
 // panel just stays empty. This log is the app-side half of the diagnosis: an
 // append-only trace of every decision the artwork pipeline makes; which
 // renderer was chosen and why, what was transmitted (size, chunk count, image
-// id, grid), and whether a PNG encode failed and fell back to block art. The
+// id, grid), and whether a PNG encode failed and fell back to dot art. The
 // terminal-side half is `musicTUI --artwork-probe`, which replays the same
 // escapes with responses enabled.
 //

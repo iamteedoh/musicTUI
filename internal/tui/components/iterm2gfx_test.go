@@ -174,9 +174,9 @@ func primeITerm2(t *testing.T, a *Artwork, w, h int) {
 func TestRenderITerm2FallsBackOnlyWithoutOrigin(t *testing.T) {
 	a := newITerm2Artwork(0, 0)
 	got := a.renderInline(30, 15)
-	want := newITerm2Artwork(0, 0).renderBlocks(30, 15)
+	want := newITerm2Artwork(0, 0).renderDrawing(30, 15)
 	if got != want {
-		t.Error("renderITerm2 did not fall back to blocks without an origin")
+		t.Error("renderITerm2 did not fall back to dots without an origin")
 	}
 	if seq, _, _ := a.SixelDraw(); seq != "" {
 		t.Errorf("published a %d-byte draw despite an unknown origin", len(seq))

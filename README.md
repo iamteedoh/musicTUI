@@ -93,7 +93,7 @@ Both **musicTUI** (cross-platform terminal) and **musicGUI** (Linux desktop) sha
 - **Audio Telemetry & Interactive 10-Band Equalizer:** toggle live stereo `L`/`R` dBFS peak meters, Low/Mid/High bands, Energy sparkline, BPM, queue time left, and session timer (`T`), plus an interactive 10-band graphic EQ (`31 Hz to 16 kHz`, `±12 dB`, presets, bypass, Flat reset) with **`E`**.
 - **Accurate Synced Lyrics:** live clock interpolation + `240 ms` display lead matching across TUI and GUI, centered word-timed highlighting, manual scroll + **`Enter`-to-seek**, `100 ms` / line timing offsets, two-line caption overlay in fullscreen visualizer mode, and automatic LRCLIB lookup for YouTube Music & SoundCloud streams.
 - **17 Themes & Live Theme Picker (`Ctrl+T`):** `Auto` plus 16 built-in themes (including **Midnight Neon**, **Synthwave**, and **Kanagawa**) with live swatch preview and synchronized visualizer palettes.
-- **Album artwork** follows the current track into fullscreen. musicTUI uses native images where available and draws covers with Unicode blocks or Braille on text-only terminals.
+- **Album artwork** follows the current track into fullscreen. musicTUI uses native images where available and draws covers with colored Braille dots on text-only terminals.
 - **Playback progress** moves in fractions of a character cell. Click the bar in the browser or fullscreen to seek, even while paused.
 - **Resume listening, Media Keys & Single Binary:** restores your queue, song, and position paused across restarts and between TUI/GUI; Linux MPRIS media-key support; embedded Rust audio bridge with zero external audio-engine installs.
 
@@ -631,16 +631,16 @@ The playback slider follows the song clock in both views. With truecolor, measur
 ```bash
 musicTUI --caps
 musicTUI --artwork-probe
-MUSICTUI_ARTWORK=mosaic musicTUI --artwork-probe
+MUSICTUI_ARTWORK=braille musicTUI --artwork-probe
 ```
 
 The first command reports detected graphics, color depth, cell dimensions and the selected renderer. To preview a specific cover, pass a local image path or HTTP(S) URL after `--artwork-probe`. In a source checkout, use `./dist/musicTUI` after [building the app](#building-from-source-detailed).
 
-**Drawn covers in Alacritty.** The automatic `mosaic` renderer matches shapes to the measured cell size to keep fine edges and lettering distinct. It can narrow a wide, plain frame around a square cover. The source image stays intact.
+**Dot art in Alacritty.** Without a native image protocol, musicTUI draws every cover on a regular grid of Braille dots. Each character holds two columns of four dots. A 41 × 17 cover has 82 × 68 dots. The renderer follows edges across character boundaries and uses dark dots on light covers. In 16 colors and monochrome it uses more variation in dot density to show shading.
 
-Run `musicTUI --caps` to see the available shapes. Alacritty supplies 2×3 blocks. In a local Linux session, musicTUI also uses 2×4 blocks when Fontconfig finds a monospaced font with those characters. If `fc-list` or the font is missing, the player continues with the built-in blocks and Braille. Drawn covers work in truecolor, 256 colors, 16 colors and monochrome.
+The dots work with any cover, even without track details. When you select a track, the player also checks isolated lettering against the artist, album and edition. If the shapes match and there’s room, the words appear as terminal text in the cover’s colors. Busy or unfamiliar lettering stays in the dot drawing. This runs locally and leaves the source image intact. The standalone `--artwork-probe` shows the dots without track details.
 
-![Now Playing in Alacritty with a drawn sunset cover, Eclipse visualizer, lyrics and playback bar, using demo data](docs/artwork_alacritty.png)
+![Now Playing in Alacritty with a Braille dot sunset cover, Eclipse visualizer, lyrics and playback bar, using demo data](docs/artwork_alacritty.png)
 
 **Native images in Ghostty.** The player uploads the cover once and updates its placement as the layout changes.
 
@@ -648,15 +648,15 @@ Run `musicTUI --caps` to see the available shapes. Alacritty supplies 2×3 block
 
 ### Choosing a renderer
 
-Automatic selection uses the terminal's replies. In foot, a Sixel reply and a measured cell size enable native images. A drawing stays visible while a Sixel or iTerm2 image is being prepared, and remains if encoding fails. Inside tmux or GNU screen, automatic mode uses drawn covers.
+Automatic selection uses the terminal's replies. In foot, a Sixel reply and a measured cell size enable native images. A drawing stays visible while a Sixel or iTerm2 image is being prepared, and remains if encoding fails. Inside tmux or GNU screen, automatic mode uses the same dot grid as Alacritty.
 
-To try the drawing in a graphics terminal such as foot, run `MUSICTUI_ARTWORK=mosaic musicTUI`. If your font shows missing characters, try `MUSICTUI_ARTWORK=blocks musicTUI`. Omit the variable to return to automatic selection.
+To try dots in a graphics terminal such as foot, run `MUSICTUI_ARTWORK=braille musicTUI`. If your font shows missing characters, try `MUSICTUI_ARTWORK=blocks musicTUI`. Omit the variable to return to automatic selection.
 
 | Value | Renderer |
 | --- | --- |
-| `mosaic` | Automatic fallback. Fits blocks or Braille dots to the cover with a painted background. |
+| `braille` or `dots` | Automatic text fallback. Uses a 2×4 dot grid in truecolor, 256 colors, 16 colors or monochrome. |
+| `mosaic` | Previous drawing style. Fits solid shapes and fine strokes to each cell. In Alacritty it can use 2×3 blocks and, with a compatible local font on Linux, 2×4 blocks. |
 | `blocks` | Colored quadrants, fractional blocks and shades only. Keeps the full image border. |
-| `braille` | A finer dot pattern with a painted background. |
 | `kitty` | Unicode image placeholders in [kitty](https://sw.kovidgoyal.net/kitty/) and [Ghostty](https://ghostty.org). |
 | `sixel` | Native images in terminals such as foot and Konsole. Requires measured cell dimensions. |
 | `iterm2` | [iTerm2 inline images](https://iterm2.com/documentation-images.html) sized in cells. |

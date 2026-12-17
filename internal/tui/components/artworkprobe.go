@@ -61,8 +61,7 @@ type KittyProbeReport struct {
 	// Raw is every byte the terminal sent back, unparsed ground truth.
 	Raw string
 
-	// EncodeErr set means png.Encode failed and nothing was sent; in the app
-	// this cover falls back to block art (the "chunky blocks" symptom).
+	// If png.Encode fails, the app draws dots without transmitting an image.
 	EncodeErr error
 	// WriteErr set means the escapes couldn't be written to the terminal.
 	WriteErr error

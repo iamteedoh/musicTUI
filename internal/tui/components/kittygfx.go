@@ -107,7 +107,7 @@ func encodeKittyCover(img image.Image, url string, cellW, cellH int) string {
 	id := kittyImageID(url)
 	tx, stats, err := kittyTransmit(id, cover, 2)
 	if err != nil {
-		artworkDebugf("kitty: png encode FAILED for %s; falling back to block art: %v", url, err)
+		artworkDebugf("kitty: png encode FAILED for %s; falling back to dot art: %v", url, err)
 		return ""
 	}
 	artworkDebugf("kitty: encoded id=%d src=%dx%d pixels=%dx%d png=%dB b64=%d chunks=%d url=%s",
@@ -148,8 +148,7 @@ type ArtworkStyle int
 const (
 	// StyleBlocks draws with quadrants, fractional blocks and shades.
 	StyleBlocks ArtworkStyle = iota
-	// StyleBraille: colored braille over painted backgrounds; higher
-	// spatial detail, visible dot texture. Opt-in for those who prefer it.
+	// StyleBraille is the portable 2×4 dot grid used without native images.
 	StyleBraille
 	// StyleKitty: the actual image via kitty-graphics Unicode placeholders.
 	StyleKitty
@@ -161,8 +160,7 @@ const (
 	// protocol, sized in cells. iTerm2 answers the kitty probe but renders
 	// no placeholders, and reports no usable cell size for sixel (MUS-30).
 	StyleITerm2
-	// StyleMosaic fits a mix of solid shapes and fine dot patterns to the
-	// cover. This is the default on terminals without an image protocol.
+	// StyleMosaic fits solid shapes and fine dot patterns to the cover.
 	StyleMosaic
 )
 
@@ -185,7 +183,7 @@ func (s ArtworkStyle) String() string {
 
 // DetectArtworkStyle picks the artwork renderer. MUSICTUI_ARTWORK overrides
 // detection: "kitty", "sixel" and "iterm2" force the respective pixel
-// protocols, "mosaic", "blocks" and "braille" force character art.
+// protocols, "mosaic", "blocks" and "braille" (or "dots") force character art.
 //
 // A negative graphics reply and a probe that never ran are different.
 // Only the latter should consult a fallback terminal name.
@@ -205,20 +203,20 @@ func detectArtworkStyle(caps termcap.Caps) (ArtworkStyle, string) {
 		return StyleMosaic, "MUSICTUI_ARTWORK override"
 	case "blocks":
 		return StyleBlocks, "MUSICTUI_ARTWORK override"
-	case "braille":
+	case "braille", "dots":
 		return StyleBraille, "MUSICTUI_ARTWORK override"
 	case "kitty", "hires":
 		return StyleKitty, "MUSICTUI_ARTWORK override"
 	case "sixel":
 		if caps.CellW <= 0 || caps.CellH <= 0 {
-			return StyleMosaic, "sixel requested without a measured cell size"
+			return StyleBraille, "sixel requested without a measured cell size"
 		}
 		return StyleSixel, "MUSICTUI_ARTWORK override"
 	case "iterm2", "iterm":
 		return StyleITerm2, "MUSICTUI_ARTWORK override"
 	}
 	if termcap.Multiplexed() {
-		return StyleMosaic, "tmux/screen (no graphics passthrough)"
+		return StyleBraille, "tmux/screen (no graphics passthrough)"
 	}
 	// iTerm2 must be identified before the kitty probe is consulted: it
 	// answers a=q with ";OK" (≥ 3.6) but renders no Unicode placeholders, so
@@ -251,7 +249,7 @@ func detectArtworkStyle(caps termcap.Caps) (ArtworkStyle, string) {
 			return StyleKitty, "no probe reply; dedicated TERM"
 		}
 	}
-	return StyleMosaic, "no usable native graphics"
+	return StyleBraille, "no usable native graphics"
 }
 
 // Alacritty draws the 2×3 block characters itself. Elsewhere a missing

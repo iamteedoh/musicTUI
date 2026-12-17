@@ -62,9 +62,9 @@ func TestMosaicFontCheckIsLocal(t *testing.T) {
 	}
 }
 
-func TestMosaicOnTextTerminals(t *testing.T) {
+func TestBrailleOnTextTerminals(t *testing.T) {
 	clearArtworkEnv(t)
-	if got := DetectArtworkStyle(termcap.Caps{}); got != StyleMosaic || got.String() != "mosaic" || hasSextants() {
+	if got := DetectArtworkStyle(termcap.Caps{}); got != StyleBraille || got.String() != "braille" || hasSextants() {
 		t.Fatalf("generic terminal chose %s, sextants %t", got, hasSextants())
 	}
 	// A user can override TERM in Alacritty. Its window ID survives that.
@@ -77,6 +77,10 @@ func TestMosaicOnTextTerminals(t *testing.T) {
 		t.Fatal("a multiplexer trusted the starting terminal's font")
 	}
 	t.Setenv("TMUX", "")
+	t.Setenv("MUSICTUI_ARTWORK", "dots")
+	if got := DetectArtworkStyle(termcap.Caps{Kitty: true}); got != StyleBraille {
+		t.Fatalf("dots override chose %s", got)
+	}
 	for _, style := range []ArtworkStyle{StyleBlocks, StyleBraille, StyleMosaic} {
 		t.Setenv("MUSICTUI_ARTWORK", style.String())
 		if got := DetectArtworkStyle(termcap.Caps{Kitty: true}); got != style {
@@ -92,12 +96,12 @@ func TestDrawingSurvivesInheritedTerminalHints(t *testing.T) {
 	t.Setenv("KITTY_WINDOW_ID", "2")
 	for _, term := range []string{"foot", "xterm-256color", "screen-256color", "tmux-256color"} {
 		t.Setenv("TERM", term)
-		if style := DetectArtworkStyle(termcap.Caps{}); style != StyleMosaic {
+		if style := DetectArtworkStyle(termcap.Caps{}); style != StyleBraille {
 			t.Errorf("%s selected %s on stale hints", term, style)
 		}
 	}
 	t.Setenv("TERM", "xterm-ghostty")
-	if style := DetectArtworkStyle(termcap.Caps{Raw: "\x1b[?62;22c"}); style != StyleMosaic {
+	if style := DetectArtworkStyle(termcap.Caps{Raw: "\x1b[?62;22c"}); style != StyleBraille {
 		t.Fatalf("negative reply selected %s", style)
 	}
 	if style := DetectArtworkStyle(termcap.Caps{}); style != StyleKitty {
@@ -112,7 +116,7 @@ func TestDrawingSurvivesInheritedTerminalHints(t *testing.T) {
 		t.Fatalf("foot inherited the parent terminal's renderer %s", style)
 	}
 	t.Setenv("MUSICTUI_ARTWORK", "sixel")
-	if style := DetectArtworkStyle(termcap.Caps{}); style != StyleMosaic {
+	if style := DetectArtworkStyle(termcap.Caps{}); style != StyleBraille {
 		t.Fatalf("sixel without geometry selected %s", style)
 	}
 }
@@ -134,8 +138,8 @@ func TestKonsolePrefersSixelOverKittyPlaceholders(t *testing.T) {
 		t.Fatalf("Konsole (kitty=true, sixel=true) chose %v, want StyleSixel", got)
 	}
 	// A Konsole build without sixel must not fall back to kitty placeholders.
-	if got := DetectArtworkStyle(termcap.Caps{Kitty: true}); got != StyleMosaic {
-		t.Fatalf("Konsole (kitty=true, sixel=false) chose %v, want StyleMosaic", got)
+	if got := DetectArtworkStyle(termcap.Caps{Kitty: true}); got != StyleBraille {
+		t.Fatalf("Konsole (kitty=true, sixel=false) chose %v, want StyleBraille", got)
 	}
 }
 
@@ -201,8 +205,8 @@ func TestITerm2InsideTmuxStillCharacterArt(t *testing.T) {
 	t.Setenv("TERM_PROGRAM", "iTerm.app")
 	t.Setenv("TMUX", "/tmp/tmux-1000/default,123,0")
 
-	if got := DetectArtworkStyle(termcap.Caps{Kitty: true, Sixel: true, CellW: 8, CellH: 16}); got != StyleMosaic {
-		t.Fatalf("iTerm2 inside tmux chose %v, want StyleMosaic", got)
+	if got := DetectArtworkStyle(termcap.Caps{Kitty: true, Sixel: true, CellW: 8, CellH: 16}); got != StyleBraille {
+		t.Fatalf("iTerm2 inside tmux chose %v, want StyleBraille", got)
 	}
 }
 
@@ -250,7 +254,7 @@ func TestArtworkEnvOverrideWins(t *testing.T) {
 func TestTmuxAlwaysCharacterArt(t *testing.T) {
 	clearArtworkEnv(t)
 	t.Setenv("TMUX", "/tmp/tmux-1000/default,123,0")
-	if got := DetectArtworkStyle(termcap.Caps{Kitty: true, Sixel: true, CellW: 8, CellH: 16}); got != StyleMosaic {
-		t.Fatalf("inside tmux chose %v, want StyleMosaic", got)
+	if got := DetectArtworkStyle(termcap.Caps{Kitty: true, Sixel: true, CellW: 8, CellH: 16}); got != StyleBraille {
+		t.Fatalf("inside tmux chose %v, want StyleBraille", got)
 	}
 }

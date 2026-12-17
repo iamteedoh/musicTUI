@@ -284,7 +284,7 @@ func TestMosaicTrimsOnlyBlankBordersInThePreview(t *testing.T) {
 		a.SetStyle(style)
 		r := a.Prepare(ArtworkResult{Img: img, URL: "cover"})
 		want := b
-		if style == StyleMosaic {
+		if style == StyleBraille || style == StyleMosaic {
 			want = b.Inset(20)
 		}
 		if r.Img != img || r.Img.Bounds() != b || r.preview.Bounds() != want {
@@ -328,7 +328,7 @@ func TestCompactCoverUsesImageAndCellAspect(t *testing.T) {
 		a.LoadURL("album")
 		r := a.Prepare(ArtworkResult{Img: src, URL: "album"})
 		size := image.Pt(288, 144)
-		if style == StyleMosaic {
+		if style == StyleBraille || style == StyleMosaic {
 			size = image.Pt(512, 256)
 		}
 		if r.Img != src || r.preview == nil || r.preview.Bounds().Size() != size || !a.SetResult(r) {
@@ -337,6 +337,26 @@ func TestCompactCoverUsesImageAndCellAspect(t *testing.T) {
 		for _, size := range []struct{ w, h, cols int }{{7, 17, 15}, {10, 20, 12}, {0, 0, 12}, {10, 10, 6}} {
 			a.SetCellSize(size.w, size.h)
 			s := a.Sleeve(th, 34, 3, true)
+			if style == StyleBraille {
+				for _, line := range strings.Split(stripAnsi(s), "\n") {
+					dots := []rune(strings.TrimLeft(line, " "))
+					if len(dots) != size.cols || len([]rune(line)) != (34-size.cols)/2+size.cols {
+						t.Fatal("dot count or centering changed")
+					}
+					for _, g := range dots {
+						if g <= 0x2800 || g > 0x28ff {
+							t.Errorf("expected a lit dot cell, got %U", g)
+						}
+					}
+				}
+				if lipgloss.Height(s) != 3 || !strings.Contains(s, "38;2;") || !strings.Contains(s, "48;2;") {
+					t.Error("compact dot artwork lost its rows or color")
+				}
+				if got := a.Sleeve(th, 1, 1, true); lipgloss.Width(got) != 1 || a.TakeOOB() != "" {
+					t.Fatal("wrong single dot cell")
+				}
+				continue
+			}
 			want := strings.Repeat(" ", (34-size.cols)/2) + strings.Repeat("█", size.cols)
 			if stripAnsi(s) != want+"\n"+want+"\n"+want || !strings.Contains(s, "173;22;71") {
 				t.Errorf("%s, %dx%d cells, wrong cover %q", style, size.w, size.h, s)
@@ -439,7 +459,7 @@ func TestInlinePreviewSurvivesFailureAndZoom(t *testing.T) {
 	}
 }
 
-// The default block renderer must pick the partition with least color error:
+// The block renderer must pick the partition with least color error:
 // a left-white/right-black cell is exactly the left-half glyph ▌ (mask 1010).
 func TestBlocksGlyphSelection(t *testing.T) {
 	th := theme.FromName("")

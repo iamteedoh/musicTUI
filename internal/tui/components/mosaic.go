@@ -18,15 +18,16 @@ const maxSampleWidth, maxSampleHeight = 12, 24
 // for very large fonts and use an even grid when no size was reported.
 func (a *Artwork) sampleSize() (int, int) {
 	switch a.style {
-	case StyleBraille:
-		return 2, 4
+	case StyleBlocks:
+		return 4, 8
 	case StyleMosaic:
 		if a.cellW <= 0 || a.cellH <= 0 {
 			return 8, 16
 		}
 		return min(maxSampleWidth, max(4, a.cellW)), min(maxSampleHeight, max(8, a.cellH))
 	}
-	return 4, 8
+	// Native image previews also use the portable dot grid.
+	return 2, 4
 }
 
 // Restore a little of the local contrast lost when a whole photo is reduced
