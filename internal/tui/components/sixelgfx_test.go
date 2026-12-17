@@ -117,11 +117,11 @@ func TestRenderSixelFallsBackWhenGeometryUnknown(t *testing.T) {
 		a := newSixelArtwork(c.cellW, c.cellH, c.originCol, c.originRow)
 		got := a.renderInline(30, 15)
 
-		blocks := newSixelArtwork(c.cellW, c.cellH, c.originCol, c.originRow)
-		want := blocks.renderBlocks(30, 15)
+		drawing := newSixelArtwork(c.cellW, c.cellH, c.originCol, c.originRow)
+		want := drawing.renderDrawing(30, 15)
 
 		if got != want {
-			t.Errorf("%s: renderSixel did not fall back to blocks", c.name)
+			t.Errorf("%s: renderSixel did not fall back to dots", c.name)
 		}
 		if seq, _, _ := a.SixelDraw(); seq != "" {
 			t.Errorf("%s: published a %d-byte draw despite unknown geometry", c.name, len(seq))

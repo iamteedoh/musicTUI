@@ -25,6 +25,7 @@ type Artwork struct {
 	imageURL   string
 	img        image.Image
 	preview    image.Image
+	print      *coverPrint
 	background color.RGBA
 	light      bool
 	loading    bool
@@ -50,8 +51,8 @@ type Artwork struct {
 	// it to the frame, so they need the panel's absolute screen position;
 	// and sixel additionally the terminal's pixel-per-cell size (iTerm2's
 	// protocol is sized in cells and skips that requirement, MUS-30). Zero
-	// values mean "we weren't told", and the renderer falls back to blocks
-	// rather than guess. The field names say "sixel" because that tier came
+	// values mean "we weren't told", and the renderer uses the dot preview
+	// until the geometry is known. The field names say "sixel" because that tier came
 	// first; the plumbing is protocol-agnostic.
 	cellW, cellH         int
 	originCol, originRow int // 1-based origin of the artwork content area
@@ -68,12 +69,13 @@ type rgbColor struct{ R, G, B uint8 }
 type ArtworkResult struct {
 	Img        image.Image
 	preview    image.Image
+	print      *coverPrint
 	kittyReady string
 	URL        string
 	Err        string
 }
 
-func NewArtwork() Artwork { return Artwork{} }
+func NewArtwork() Artwork { return Artwork{style: StyleBraille} }
 
 // Invalidate both the cached drawing and any work for the previous
 // source or pixel geometry. An old request may finish after a round trip
@@ -96,6 +98,7 @@ func (a *Artwork) LoadURL(url string) bool {
 	a.err = ""
 	a.img = nil
 	a.preview = nil
+	a.print = nil
 	a.kittyReady = ""
 	a.invalidate()
 	return a.loading
@@ -123,7 +126,7 @@ func (a *Artwork) sleeve(th theme.Theme, width, height int, compact bool) string
 		case StyleSixel, StyleITerm2:
 			return a.renderInline(width, height)
 		}
-		return a.renderBlocks(width, height)
+		return a.renderDrawing(width, height)
 	}
 	if a.style == StyleKitty && !compact && !a.loading && height >= 6 {
 		// One stable ID across resizes and track changes. Never assign
@@ -166,14 +169,16 @@ func (a *Artwork) Prepare(r ArtworkResult) ArtworkResult {
 	} else if current && style != StyleKitty && !r.Img.Bounds().Empty() {
 		b := r.Img.Bounds()
 		limit := 288.
-		if style == StyleMosaic {
+		detailed := style == StyleMosaic || style == StyleBraille
+		if detailed {
 			// Leave room for the frame trim and a full cell's worth of
 			// samples. Avoid blurring a typical 500px cover twice.
 			limit = 512
 		}
 		r.preview = reduceCover(r.Img, limit/float64(max(b.Dx(), b.Dy())))
-		if style == StyleMosaic {
+		if detailed {
 			r.preview = trimCoverFrame(r.preview)
+			r.print = scanPrint(r.preview)
 		}
 	}
 	return r
@@ -189,6 +194,7 @@ func (a *Artwork) SetResult(r ArtworkResult) bool {
 	}
 	a.img = r.Img
 	a.preview = r.preview
+	a.print = r.print
 	a.kittyReady = r.kittyReady
 	a.loading = false
 	a.err = ""
@@ -199,6 +205,9 @@ func (a *Artwork) SetResult(r ArtworkResult) bool {
 func (a *Artwork) SetAlbumInfo(album, artist string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.print != nil && (a.albumName != album || a.artist != artist) {
+		a.revision++
+	}
 	a.albumName = album
 	a.artist = artist
 }
@@ -455,13 +464,13 @@ func (a *Artwork) View(th theme.Theme, width, height int) string {
 // renderPlaceholders draws the artwork as a kitty-graphics Unicode
 // placeholder grid: real pixels, rendered by the terminal itself. Queues the
 // transmit/placement escapes in a.oob when the image or grid size changes
-// (flushed out-of-band by the app layer). Falls back to quadrant blocks if
+// (flushed out-of-band by the app layer). Falls back to a dot drawing if
 // PNG encoding fails. Caller must hold a.mu.
 func (a *Artwork) renderPlaceholders(width, height int) string {
 	if grid := a.placeKitty(a.img, a.imageURL, width, height); grid != "" {
 		return grid
 	}
-	return a.renderBlocks(width, height)
+	return a.renderDrawing(width, height)
 }
 
 func (a *Artwork) placeKitty(img image.Image, url string, width, height int) string {
@@ -556,7 +565,7 @@ const InlineBlank = "\u00a0"
 func (a *Artwork) renderInline(width, height int) string {
 	if a.originCol <= 0 || a.originRow <= 0 ||
 		(a.style == StyleSixel && (a.cellW <= 0 || a.cellH <= 0)) {
-		return a.renderBlocks(width, height)
+		return a.renderDrawing(width, height)
 	}
 
 	cols, rows, left, top := a.grid(a.img, width, height)
@@ -565,7 +574,7 @@ func (a *Artwork) renderInline(width, height int) string {
 		a.wanted.PxW, a.wanted.PxH = cols*a.cellW, rows*a.cellH
 	}
 	if a.sixelPayload == "" || a.wanted != a.encoded {
-		return a.renderBlocks(width, height)
+		return a.renderDrawing(width, height)
 	}
 	a.drawRow, a.drawRows = a.originRow+top, rows
 	a.drawSeq = sixelAt(a.drawRow, a.originCol+left, a.sixelPayload)
@@ -573,7 +582,7 @@ func (a *Artwork) renderInline(width, height int) string {
 	return strings.Repeat("\n", top) + strings.Repeat(blank+"\n", rows-1) + blank
 }
 
-func (a *Artwork) renderBlocks(width, height int) string {
+func (a *Artwork) renderDrawing(width, height int) string {
 	img := a.preview
 	if img == nil {
 		img = a.img
@@ -637,15 +646,25 @@ func (a *Artwork) drawCover(img image.Image, width, height int) string {
 	sx, sy := a.sampleSize()
 	samples := image.NewRGBA(image.Rect(0, 0, cols*sx, rows*sy))
 	filter := draw.BiLinear
-	if a.style == StyleMosaic {
+	if a.style != StyleBlocks {
 		filter = draw.CatmullRom
 	}
-	filter.Scale(samples, samples.Bounds(), img, img.Bounds(), draw.Src, nil)
-	if a.style == StyleMosaic {
+	var labels map[int]printRow
+	if (a.style == StyleMosaic || a.style == StyleBraille) && a.img != nil {
+		labels = a.print.draw(samples, img, cols, rows, a.albumName, a.artist)
+	}
+	if labels == nil {
+		filter.Scale(samples, samples.Bounds(), img, img.Bounds(), draw.Src, nil)
+	}
+	if a.style != StyleBlocks {
 		samples = sharpenCover(samples, max(1, sy/5))
 	}
 	profile := lipgloss.ColorProfile()
 	bg := a.matte()
+	var dots *dotGrid
+	if a.style != StyleBlocks && a.style != StyleMosaic {
+		dots = newDotGrid(samples, bg, profile)
+	}
 	tile := make([]rgbColor, sx*sy)
 	var out strings.Builder
 	pad := strings.Repeat(" ", left)
@@ -655,24 +674,36 @@ func (a *Artwork) drawCover(img image.Image, width, height int) string {
 			out.WriteByte('\n')
 		}
 		out.WriteString(pad)
+		line := labels[y]
 		var prev coverCell
 		for x := range cols {
-			visible := false
-			for j := range sy {
-				for i := range sx {
-					p := samples.RGBAAt(x*sx+i, y*sy+j)
-					visible = visible || p.A != 0
-					// RGBA is premultiplied. Flatten translucent edges over
-					// the terminal color, not a black box around a station logo.
-					alpha := int(255 - p.A)
-					tile[j*sx+i] = rgbColor{
-						p.R + uint8(int(bg.R)*alpha/255),
-						p.G + uint8(int(bg.G)*alpha/255),
-						p.B + uint8(int(bg.B)*alpha/255),
+			if x >= line.x && x < line.x+line.width {
+				if x == line.x {
+					if prev.glyph != 0 {
+						out.WriteString("\x1b[0m")
+						prev = coverCell{}
+					}
+					out.WriteString(line.text)
+				}
+				continue
+			}
+			var cell coverCell
+			if dots != nil {
+				cell = dots.cell(x, y)
+			} else {
+				visible := false
+				for j := range sy {
+					for i := range sx {
+						p := samples.RGBAAt(x*sx+i, y*sy+j)
+						visible = visible || p.A != 0
+						tile[j*sx+i] = flattenPixel(p, bg)
 					}
 				}
+				if visible {
+					cell = fitCell(tile, sx, sy, a.detail)
+				}
 			}
-			if !visible {
+			if cell.glyph == 0 {
 				if prev.glyph != 0 {
 					out.WriteString("\x1b[0m")
 					prev = coverCell{}
@@ -680,15 +711,13 @@ func (a *Artwork) drawCover(img image.Image, width, height int) string {
 				out.WriteByte(' ')
 				continue
 			}
-			var cell coverCell
-			if a.style == StyleBraille {
-				cell = brailleCell(tile)
-			} else {
-				cell = fitCell(tile, sx, sy, a.detail)
-			}
 			switch profile {
 			case termenv.Ascii:
-				out.WriteRune(cell.mono(a.light, tile))
+				if dots != nil {
+					out.WriteRune(cell.glyph)
+				} else {
+					out.WriteRune(cell.mono(a.light, tile))
+				}
 			case termenv.TrueColor:
 				// Change both colors in a single SGR. Reset at the boundary
 				// of a run, never let a painted cell tint the rest of a row.
@@ -699,7 +728,13 @@ func (a *Artwork) drawCover(img image.Image, width, height int) string {
 				out.WriteRune(cell.glyph)
 				prev = cell
 			default:
-				glyph, fg, bg := cell.indexed(profile, tile)
+				var glyph rune
+				var fg, bg lipgloss.Color
+				if dots != nil {
+					glyph, fg, bg = dots.indexed(cell, profile)
+				} else {
+					glyph, fg, bg = cell.indexed(profile, tile)
+				}
 				out.WriteString(lipgloss.NewStyle().Foreground(fg).Background(bg).Render(string(glyph)))
 			}
 		}
@@ -899,31 +934,4 @@ func dotColors(c coverCell, avg rgbColor, dots int) coverCell {
 	c.fg.G, c.bg.G = pair(c.fg.G, c.bg.G, avg.G)
 	c.fg.B, c.bg.B = pair(c.fg.B, c.bg.B, avg.B)
 	return c
-}
-
-// In dot-only mode, keep fine dark strokes on light backgrounds as well
-// as highlights on darker backgrounds.
-func brailleCell(tile []rgbColor) coverCell {
-	var total, bright colorSum
-	lo, hi := 255, 0
-	for _, p := range tile {
-		total = total.plus(colorSum{int(p.R), int(p.G), int(p.B)})
-		lo, hi = min(lo, p.luma()), max(hi, p.luma())
-	}
-	avg := total.mean(8)
-	if hi-lo < 10 {
-		return solidCell(avg)
-	}
-	mask, n := 0, 0
-	for i, p := range tile {
-		if p.luma() > avg.luma() {
-			mask |= int(dotBit[i%2][i/2])
-			bright = bright.plus(colorSum{int(p.R), int(p.G), int(p.B)})
-			n++
-		}
-	}
-	if n == 0 || n == 8 {
-		return solidCell(avg)
-	}
-	return dotColors(coverCell{rune(0x2800 + mask), bright.mean(n), total.minus(bright).mean(8 - n)}, avg, n)
 }

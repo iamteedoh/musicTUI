@@ -133,7 +133,7 @@ func usage() {
 	fmt.Println("(the setup wizard) without touching your real configuration. The")
 	fmt.Println("MUSICTUI_CONFIG_DIR environment variable does the same thing.")
 	fmt.Println("\nArtwork rendering can be forced with the MUSICTUI_ARTWORK")
-	fmt.Println("environment variable: kitty | sixel | iterm2 | mosaic | blocks | braille.")
+	fmt.Println("environment variable: kitty | sixel | iterm2 | braille (dots) | mosaic | blocks.")
 	fmt.Println("Run `musicTUI --caps` inside a terminal to see what it supports.")
 	fmt.Println("\nWhen a specific cover won't render, set MUSICTUI_ARTWORK_DEBUG=1 to")
 	fmt.Println("log every artwork decision (renderer choice, transmit sizes, image")
@@ -180,7 +180,7 @@ func printCaps() {
 	case components.StyleITerm2:
 		style = "iTerm2 inline images (real pixels)"
 	case components.StyleBraille:
-		style = "braille (character art)"
+		style = "braille (2×4 dot grid)"
 	}
 
 	// What theme = "auto" would pick here: the probe's background answer,
@@ -278,7 +278,7 @@ func previewCover(img image.Image, style components.ArtworkStyle, caps termcap.C
 	if err != nil || cols < 4 || rows < 4 {
 		cols, rows = 42, 22
 		if style == components.StyleSixel || style == components.StyleITerm2 {
-			style = components.StyleMosaic
+			style = components.StyleBraille
 		}
 	}
 	art := components.NewArtwork()
@@ -309,8 +309,7 @@ func printProbeReport(label string, r components.KittyProbeReport) {
 
 	if r.EncodeErr != nil {
 		fmt.Printf("\n  PNG ENCODE FAILED: %v\n\n", r.EncodeErr)
-		fmt.Println("  Nothing was sent to the terminal. The app falls back to block art")
-		fmt.Println("  for this cover (the panel shows chunky colored blocks, not pixels).")
+		fmt.Println("  Nothing was sent to the terminal. The player will draw this cover with Braille dots.")
 		return
 	}
 	fmt.Printf("  image id      %d\n", r.ID)
