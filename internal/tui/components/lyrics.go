@@ -160,7 +160,11 @@ func (l Lyrics) SyncToolbar(th theme.Theme, width int, offsetMs, lineOffset int6
 	dim := lipgloss.NewStyle().Foreground(th.FgDim)
 	accent := lipgloss.NewStyle().Foreground(th.Accent).Bold(true)
 	if !l.Synced {
-		return lipgloss.PlaceHorizontal(width, lipgloss.Center, dim.Render("Ctrl+R Reload lyrics"))
+		label := "Ctrl+R Reload lyrics"
+		if width < len(label) {
+			label = "Ctrl+R Reload"
+		}
+		return lipgloss.PlaceHorizontal(width, lipgloss.Center, dim.Render(ansi.Truncate(label, width, "")))
 	}
 	shifted := offsetMs != 0 || lineOffset != 0
 	label := fmt.Sprintf("%+d ms", offsetMs)
@@ -170,18 +174,24 @@ func (l Lyrics) SyncToolbar(th theme.Theme, width int, offsetMs, lineOffset int6
 	if lineOffset != 0 {
 		label += fmt.Sprintf(" · %+d lines", lineOffset)
 	}
-	if shifted {
-		label += " · \\ Reset"
-	}
 	mid := dim.Render(label)
 	if shifted {
 		mid = accent.Render(label)
+		if lipgloss.Width(mid)+14 <= width {
+			mid += accent.Render(" · \\ Reset")
+		}
 	}
 	strip := dim.Render("[ -100ms  ") + mid + dim.Render("  +100ms ]   Ctrl+R Reload")
 	if lipgloss.Width(strip) > width-2 {
-		strip = dim.Render("[ ") + mid + dim.Render(" ]   Ctrl+R Reload")
+		strip = dim.Render("[ ") + mid + dim.Render(" ]")
+		for _, hint := range []string{"  Ctrl+R Reload", "  Ctrl+R"} {
+			if lipgloss.Width(strip)+len(hint) <= width {
+				strip += dim.Render(hint)
+				break
+			}
+		}
 	}
-	return lipgloss.PlaceHorizontal(width, lipgloss.Center, ansi.Truncate(strip, max(4, width-2), "…"))
+	return lipgloss.PlaceHorizontal(width, lipgloss.Center, ansi.Truncate(strip, width, "…"))
 }
 
 // CaptionView renders musicGUI's sleek two-line visualizer overlay: active lyric

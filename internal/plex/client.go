@@ -124,12 +124,19 @@ func (c *Client) get(ctx context.Context, path string) (io.ReadCloser, error) {
 }
 
 func (c *Client) request(ctx context.Context, method, path string) (io.ReadCloser, error) {
-	req, err := http.NewRequestWithContext(ctx, method, c.server+path, nil)
+	return c.requestBody(ctx, method, path, nil, "")
+}
+
+func (c *Client) requestBody(ctx context.Context, method, path string, body io.Reader, contentType string) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.server+path, body)
 	if err != nil {
 		return nil, errors.New("Invalid Plex request")
 	}
 	if path == "/identity" || strings.HasPrefix(path, "/playlists") || strings.HasPrefix(path, "/library/sections") || strings.HasPrefix(path, "/library/metadata/") && !strings.Contains(path, "/thumb") {
 		req.Header.Set("Accept", "application/json")
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	req.Header.Set("X-Plex-Token", c.token)
 	req.Header.Set("X-Plex-Product", "musicTUI")
@@ -527,6 +534,9 @@ func (c *Client) Stream(part string) (string, string, error) {
 }
 
 func (c *Client) Cover(ctx context.Context, path string) (image.Image, error) {
+	if strings.HasPrefix(path, localCoverPrefix) {
+		return readLocalCover(path)
+	}
 	if !validPath(path, "/library/metadata/") {
 		return nil, errors.New("No Plex artwork")
 	}

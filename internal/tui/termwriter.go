@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/iamteedoh/musicTUI/internal/tui/components"
 )
 
 // TermWriter serializes every byte that reaches the terminal, and sequences
@@ -34,11 +35,11 @@ type TermWriter struct {
 	// Startup queries can be written after View has queued a cover but
 	// before the renderer switches to the screen that owns the image.
 	awaitAltScreen bool
-	// pending is the staged payload; atomic records that it must render
-	// together with the frame rather than merely after it (see QueueAtomic).
-	pending  []byte
-	atomic   bool
-	queuedAt time.Time
+	pending        []byte // queued Kitty transfers and placements
+	inline         string // currently visible Sixel or iTerm2 placement
+	slider         string // Sixel playhead for frames that rewrite its cells
+	atomic         bool   // paint inline with the next frame
+	queuedAt       time.Time
 }
 
 // Synchronized output: DEC private mode 2026, "BSU/ESU". Between these the
@@ -88,7 +89,17 @@ func (t *TermWriter) Write(p []byte) (int, error) {
 		}
 		t.awaitAltScreen = false
 	}
-	syncFrame := t.atomic || (len(t.pending) == 0 && bytes.Contains(p, []byte("\r\n")))
+	// Bubble Tea may rewrite just the neighboring playhead, or an entire
+	// line (for example, one with wide characters). Only the latter actually
+	// writes over the image. Repaint it in the same synchronized update.
+	if t.inline != "" && bytes.Contains(p, []byte(components.InlineBlank)) {
+		t.atomic = true
+	}
+	var slider string
+	if t.slider != "" && bytes.Contains(p, []byte(components.SliderBlank)) {
+		slider = t.slider
+	}
+	syncFrame := t.atomic || slider != "" || (len(t.pending) == 0 && bytes.Contains(p, []byte("\r\n")))
 	insert := len(p)
 	if syncFrame {
 		// Bubble Tea v2 already synchronizes frames on terminals that
@@ -100,16 +111,24 @@ func (t *TermWriter) Write(p []byte) (int, error) {
 			insert = end
 		}
 	}
-	if !syncFrame && len(t.pending) == 0 {
+	if !syncFrame && !t.atomic && slider == "" && len(t.pending) == 0 {
 		return t.File.Write(p)
 	}
 
-	buf := make([]byte, 0, len(beginSyncUpdate)+len(p)+len(t.pending)+len(endSyncUpdate))
+	n := len(beginSyncUpdate) + len(p) + len(t.pending) + len(endSyncUpdate)
+	if t.atomic {
+		n += len(t.inline)
+	}
+	buf := make([]byte, 0, n+len(slider))
 	if syncFrame {
 		buf = append(buf, beginSyncUpdate...)
 	}
 	buf = append(buf, p[:insert]...)
 	buf = append(buf, t.pending...)
+	if t.atomic {
+		buf = append(buf, t.inline...)
+	}
+	buf = append(buf, slider...)
 	buf = append(buf, p[insert:]...)
 	if syncFrame {
 		buf = append(buf, endSyncUpdate...)
@@ -122,27 +141,37 @@ func (t *TermWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Queue stages graphics escapes for the moment after the next frame.
-func (t *TermWriter) Queue(seq string) { t.queue(seq, false) }
-
-// QueueAtomic stages graphics escapes that must render TOGETHER with the next
-// frame rather than merely after it: an image painted at the cursor lives on
-// cells that frame is about to blank, so a terminal that refreshes between the
-// two shows the cover blinking. See the synchronized-update constants above.
-func (t *TermWriter) QueueAtomic(seq string) { t.queue(seq, true) }
-
-func (t *TermWriter) queue(seq string, atomic bool) {
+// Queue stages Kitty graphics for the moment after the next frame.
+func (t *TermWriter) Queue(seq string) {
 	if seq == "" {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.pending = append(t.pending, seq...)
-	// Mixed payloads are wrapped as a whole: the atomic one sets the terms,
-	// and a kitty payload inside the wrapper would merely be redundant.
-	t.atomic = t.atomic || atomic
 	if t.queuedAt.IsZero() {
 		t.queuedAt = time.Now()
+	}
+}
+
+// QueueAtomic keeps the latest cursor-positioned cover with its screen
+// cells. A blank sequence hides it and cancels any pending repaint.
+func (t *TermWriter) QueueAtomic(seq string) {
+	t.queueFrame(seq, "")
+}
+
+func (t *TermWriter) queueFrame(seq, slider string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.slider = slider
+	if t.inline == seq {
+		return
+	}
+	t.inline, t.atomic = seq, seq != ""
+	if t.atomic {
+		t.queuedAt = time.Now()
+	} else if len(t.pending) == 0 {
+		t.queuedAt = time.Time{}
 	}
 }
 
@@ -162,7 +191,12 @@ func (t *TermWriter) FlushStale(maxAge time.Duration) {
 	if t.awaitAltScreen || t.queuedAt.IsZero() || time.Since(t.queuedAt) < maxAge {
 		return
 	}
-	_, _ = t.File.Write(t.pending)
+	if len(t.pending) > 0 {
+		_, _ = t.File.Write(t.pending)
+	}
+	if t.atomic {
+		_, _ = t.File.WriteString(t.inline)
+	}
 	t.sentLocked()
 }
 

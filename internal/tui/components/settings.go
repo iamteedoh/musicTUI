@@ -40,7 +40,7 @@ var settingItems = func() []settingItem {
 			}
 			return "Off"
 		}},
-		{"auto_enrich_plex", "Library", "Auto-pull missing Plex album, year & track # on edit", func(c config.Config, _ theme.Theme) string {
+		{"auto_enrich_plex", "Library", "Look up metadata and missing covers for Plex edits", func(c config.Config, _ theme.Theme) string {
 			if c.AutoEnrichPlexEnabled() {
 				return "On"
 			}

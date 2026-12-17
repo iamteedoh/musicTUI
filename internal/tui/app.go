@@ -44,6 +44,8 @@ type App struct {
 	saved                                        bookmark
 	checkpoint                                   *[32]byte
 	resumePending, plexRestored, spotifyRestored bool
+	bookmarked                                   bool
+	revealSong                                   string
 	pendingPlaylist, pendingSong, pendingLiked   string
 	pendingShuffle                               pendingShuffleIntent
 	previewURL, previewTarget                    string
@@ -55,6 +57,7 @@ type App struct {
 	sceneOnly                                    bool
 	sceneChosen                                  bool
 	positionAt                                   time.Time
+	positionCorrection                           time.Duration
 	audioListening                               bool
 	config                                       config.Config
 	theme                                        theme.Theme
@@ -63,6 +66,7 @@ type App struct {
 	// Theme setting back to Auto can re-resolve against the real background
 	// without another probe round-trip.
 	termBg             string
+	cellW, cellH       int
 	width              int
 	height             int
 	focus              model.FocusMode
@@ -217,8 +221,9 @@ func newPlayer(cfg config.Config, bridgePath, version string, caps termcap.Caps)
 	app.syncVizConfig()
 	art := components.NewArtwork()
 	app.artwork = &art
-	app.artwork.SetStyle(components.DetectArtworkStyle(caps.Kitty, caps.Sixel))
-	app.artwork.SetCellSize(caps.CellW, caps.CellH)
+	app.artwork.SetStyle(components.DetectArtworkStyle(caps))
+	app.setCellSize(caps.CellW, caps.CellH)
+	app.artwork.SetBackground(caps.Bg)
 	app.plex.profile = plex.Load()
 	app.plex.server = app.plex.profile.Server
 	app.pls.selected = app.plex.server != "" && cfg.Spotify.ClientID == ""
@@ -335,6 +340,16 @@ func (a *App) SetOutput(w *TermWriter) {
 
 func (a App) UsesKitty() bool { return a.artwork.UsesKitty() }
 
+// A font change can leave the same number of cells available for a cover
+// but require different pixels, scene proportions and playhead steps.
+func (a *App) setCellSize(w, h int) {
+	a.cellW, a.cellH = w, h
+	a.artwork.SetCellSize(w, h)
+	a.viz.CellAspect = components.CellAspect(w, h)
+	a.home.CellAspect, a.onboard.CellAspect = a.viz.CellAspect, a.viz.CellAspect
+	a.cache.welcome, a.cache.home, a.cache.progress = panelMemo{}, panelMemo{}, panelMemo{}
+}
+
 // writeRawCmd writes escape sequences directly to the terminal, bypassing
 // Bubble Tea's renderer. Fallback for when no TermWriter is set (tests);
 // carries the same invisible control data that must not be diffed, cached, or
@@ -351,8 +366,9 @@ func (a App) tickCmd() tea.Cmd {
 	period := time.Second / 60
 	if !playing && time.Since(a.positionAt) > time.Second {
 		period = 125 * time.Millisecond
-	} else if playing && !a.immersive && a.view != model.ViewHome && a.width < 80 {
-		// No live visualizer on screen on narrow browsing views; save CPU while keeping smooth 20fps lyrics/clock.
+	} else if playing && !a.immersive && a.view != model.ViewHome && a.width < 80 &&
+		!a.artwork.UsesSixel() && !a.artwork.UsesKitty() {
+		// A narrow text-only browser has no visualizer or pixel slider to animate.
 		period = 50 * time.Millisecond
 	}
 	return tea.Tick(period, func(t time.Time) tea.Msg {
@@ -500,6 +516,11 @@ func (a *App) createEngine(token string) {
 
 func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m, cmd := a.update(msg)
+	if a.revealSong != "" {
+		next := m.(App)
+		next.finishResume(&a, msg)
+		m = next
+	}
 	// Desktop playback can have a separate foreground stream. Its loop
 	// publishes the combined state after handling the whole message.
 	if _, tick := msg.(TickMsg); !tick && !a.desktop && a.mprisServer != nil {
@@ -605,6 +626,8 @@ func (a App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.handlePlexTrackUpdated(msg)
 	case plexTrackEnriched:
 		return a.handlePlexTrackEnriched(msg)
+	case plexTrackCover:
+		return a.handlePlexTrackCover(msg)
 	case plexSaved:
 		if msg.client != a.plex.client {
 			return a, nil
@@ -649,6 +672,11 @@ func (a App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		a.width = msg.Width
 		a.height = msg.Height
+		if a.out != nil {
+			if w, h := termcap.WindowCellSize(a.out.Fd()); w > 0 && (w != a.cellW || h != a.cellH) {
+				a.setCellSize(w, h)
+			}
+		}
 		if a.artwork.UsesSixel() {
 			// A resize moves the artwork panel, so the cover is repainted at new
 			// coordinates. In some terminals (Konsole), writing text over sixel
@@ -661,22 +689,14 @@ func (a App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// sequenced after the clear rather than done here.
 			return a, tea.Sequence(tea.ClearScreen, sixelRepaintCmd())
 		}
-		// A resize makes Bubble Tea repaint every line unconditionally, which
-		// the row diff can't observe. Force the cover to be painted again;
-		// and re-render the panel itself, because a cursor-positioned draw
-		// (iTerm2) bakes in the panel origin: a resize can move the panel
-		// without changing its size, and a memo hit would republish the old
-		// coordinates. (Sixel takes the branch above, whose repaint message
-		// drops the memo for the same reason.)
+		// A resize can move the cover without changing its size. Recompute
+		// the absolute origin for cursor-positioned artwork.
 		a.cache.art = panelMemo{}
-		a.cache.artRows = ""
 		return a, nil
 
 	case sixelRepaintMsg:
-		// The screen has just been erased. Drop the panel memo and the cached
-		// rows so the next frame re-renders the artwork and paints the cover.
+		// Recompute the placement after the screen erase.
 		a.cache.art = panelMemo{}
-		a.cache.artRows = ""
 		return a, nil
 	case TickMsg:
 		playing := a.activePlaying()
@@ -713,7 +733,7 @@ func (a App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Encoding a cover costs tens of milliseconds, so it happens in a
 		// command rather than in View. One at a time: a resize drag supersedes
 		// the pending geometry faster than we could ever encode it.
-		if !a.sixelEncoding {
+		if a.cache.artVisible && !a.sixelEncoding {
 			if w, ok := a.artwork.PendingSixel(); ok {
 				a.sixelEncoding = true
 				return a, tea.Batch(a.tickCmd(), EncodeSixelCmd(w))
@@ -723,13 +743,10 @@ func (a App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case SixelEncodedMsg:
 		a.sixelEncoding = false
-		if a.artwork.SetSixelPayload(msg.URL, msg.Cols, msg.Rows, msg.Payload) {
-			// The panel renders to the same blank cells either way, so its memo
-			// still hits and renderSixel would never run to publish the draw.
-			// Drop the memo, and the cached rows with it, so the newly encoded
-			// cover is actually painted.
+		if a.artwork.SetSixelPayload(msg.Work, msg.Payload) {
+			// The original image is unchanged. Invalidate the drawn preview
+			// to publish the cursor-positioned cover with the next frame.
 			a.cache.art = panelMemo{}
-			a.cache.artRows = ""
 		}
 		return a, nil
 
@@ -1280,6 +1297,7 @@ func (a App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// Playback
 	case PlayTrackMsg:
+		a.bookmarked = false
 		if a.studio != nil && !a.desktop {
 			a.studio.stopBroadcast(&a)
 		}
@@ -1298,7 +1316,7 @@ func (a App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if a.engine != nil || canSoloist {
 			a.viz.Reset()
 			a.viz.Update(false)
-			a.positionAt = time.Time{}
+			a.positionAt, a.positionCorrection = time.Time{}, 0
 			var start uint32
 			if a.resumePending && a.playback.Track != nil && msg.Track.ID == a.playback.Track.ID {
 				start = uint32(a.playback.Position.Milliseconds())
@@ -1319,7 +1337,7 @@ func (a App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Load album artwork + info
 			albumName, artURL := "", ""
 			if msg.Track.Album != nil {
-				albumName, artURL = msg.Track.Album.Name, msg.Track.Album.ImageURL
+				albumName, artURL = msg.Track.Album.Name, msg.Track.CoverURL()
 			}
 			a.previewURL = artURL
 			fetchArt := !a.desktop && a.artwork.LoadURL(artURL)
@@ -1378,19 +1396,23 @@ func (a App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.viz.Update(true)
 		}
 		if msg.Event.Kind == "playing" || msg.Event.Kind == "position" || msg.Event.Kind == "paused" {
-			a.positionAt = time.Now()
+			now := time.Now()
+			position := time.Duration(msg.Event.PositionMs) * time.Millisecond
+			if msg.Event.Kind == "position" && a.playback.IsPlaying && !a.soloistActive {
+				a.positionCorrection = playbackCorrection(now.Sub(a.positionAt), a.positionCorrection, position-a.playback.Position)
+			} else {
+				a.positionCorrection = 0
+			}
+			a.positionAt, a.playback.Position = now, position
 		}
 		switch msg.Event.Kind {
 		case "playing":
 			a.playback.IsPlaying = true
-			a.playback.Position = time.Duration(msg.Event.PositionMs) * time.Millisecond
 			a.status = "" // clear "Loading track..."
 			a.syncVizVolume()
 		case "paused":
 			a.playback.IsPlaying = false
-			a.playback.Position = time.Duration(msg.Event.PositionMs) * time.Millisecond
 		case "position":
-			a.playback.Position = time.Duration(msg.Event.PositionMs) * time.Millisecond
 			if !a.desktop {
 				if fade := a.transition(); fade > 0 {
 					a.nextFade = fade
@@ -1583,7 +1605,6 @@ func (a App) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if !a.isSearchInputFocused() {
 		switch key {
 		case "ctrl+p", "P":
-			a.cache.artRows = ""
 			a.immersive = false
 			a.openPlex()
 			return a, nil
@@ -1603,7 +1624,6 @@ func (a App) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				a.sceneChosen = true
 			}
 			a.sceneOnly = false
-			a.cache.artRows = ""
 			if a.artwork.UsesSixel() {
 				return a, tea.ClearScreen
 			}
@@ -1621,7 +1641,6 @@ func (a App) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				return a, nil
 			case "f":
 				a.sceneOnly = !a.sceneOnly
-				a.cache.artRows = ""
 				if a.artwork.UsesSixel() {
 					return a, tea.ClearScreen
 				}
@@ -1647,7 +1666,6 @@ func (a App) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				return a, nil
 			case "esc":
 				a.immersive = false
-				a.cache.artRows = ""
 				if a.artwork.UsesSixel() {
 					return a, tea.ClearScreen
 				}
@@ -2247,11 +2265,16 @@ func (a App) handleModalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if keyName(msg) == "enter" && a.modal.Action == components.ActionSavePlex {
 		return a.submitPlexSave()
 	}
-	if keyName(msg) == "enter" && a.modal.Action == components.ActionEditPlexTrack {
-		return a.submitPlexTrackEdit()
-	}
-	if a.modal.Action == components.ActionEditPlexTrack && keyName(msg) == "esc" {
-		a.plex.editOrig = nil
+	if a.modal.Action == components.ActionEditPlexTrack {
+		switch keyName(msg) {
+		case "enter":
+			return a.submitPlexTrackEdit()
+		case "ctrl+r":
+			a.setPlexRematch(!a.plex.editRematch)
+			return a, nil
+		case "esc":
+			a.plex.editOrig = nil
+		}
 	}
 	if a.modal.Action == components.ActionReplaceQueue && (keyName(msg) == "n" || keyName(msg) == "N" || keyName(msg) == "esc") {
 		a.edit.replace = nil
@@ -2691,8 +2714,7 @@ func (a *App) changeSetting(delta int) {
 		a.config.CheckDuplicates = !a.config.CheckDuplicates
 		_ = config.Save(a.config)
 	case "auto_enrich_plex":
-		a.config.NoAutoEnrichPlex = !a.config.NoAutoEnrichPlex
-		if err := config.Save(a.config); err != nil {
+		if err := a.togglePlexEnrichment(); err != nil {
 			a.notice("Auto-enrich changed for this session, but could not save config")
 		}
 	case "visualizer_scene":
@@ -3066,12 +3088,12 @@ type viewCache struct {
 
 	welcome, home, nav, rail        panelMemo
 	progress, equalizer, title, art panelMemo
+	slider                          components.Slider
+	inlineSlider                    string
 
-	// artRows is the last frame's content of the screen rows the sixel cover
-	// occupies. Bubble Tea rewrites a whole line when any column on it changes,
-	// which erases the pixels: so when these rows differ, the image must be
-	// painted again.
-	artRows string
+	// Set during frame layout, including memo hits, so a hidden sleeve
+	// cannot paint over help, an overlay, or a scene-only visualizer.
+	artVisible bool
 }
 
 func (a *App) adjustLyricTiming(key string, synced bool) {
@@ -3112,7 +3134,18 @@ func (a *App) prepareLyrics(t model.Track) tea.Cmd {
 }
 
 func (a App) View() tea.View {
+	a.cache.artVisible = false
+	a.cache.inlineSlider = ""
 	v := tea.NewView(a.frame())
+	if a.out != nil {
+		var cover string
+		if a.cache.artVisible && !a.modal.Active && !a.themePicker.Active {
+			if seq, row, rows := a.artwork.SixelDraw(); row > 0 && row+rows-1 <= a.height {
+				cover = seq
+			}
+		}
+		a.out.queueFrame(cover, a.cache.inlineSlider)
+	}
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
 	v.KeyboardEnhancements.ReportEventTypes = true
@@ -3144,47 +3177,6 @@ func (a App) frame() string {
 		return a.spectrumView()
 	}
 	return a.browserView()
-}
-
-// repaintSixelIfClobbered re-queues the cover whenever Bubble Tea is about to
-// rewrite a line the image sits on.
-//
-// A cursor-positioned image lives outside Bubble Tea's cell buffer. A
-// diff can erase the pixels on a changed row even if the image's blank
-// placeholder cells compare equal. Conservatively protect the whole row
-// so that a partial rewrite cannot slice the cover in half (MUS-29).
-//
-// Queuing here rather than from Update is deliberate: View runs immediately
-// before the renderer writes this frame, so TermWriter paints the image onto
-// cells the terminal has just blanked.
-func (a App) repaintSixelIfClobbered(frame string) {
-	if a.out == nil {
-		return
-	}
-	if a.modal.Active || a.themePicker.Active {
-		// A modal covers the artwork; painting over it would be wrong. Forget
-		// the rows so that dismissing it (which restores their previous
-		// content byte for byte) still counts as a change and repaints.
-		a.cache.artRows = ""
-		return
-	}
-	seq, row, rows := a.artwork.SixelDraw()
-	if seq == "" || rows <= 0 {
-		return
-	}
-	lines := strings.Split(frame, "\n")
-	lo, hi := row-1, row-1+rows
-	if lo < 0 || hi > len(lines) {
-		return // layout disagrees with the placement; don't paint blind
-	}
-	covered := strings.Join(lines[lo:hi], "\n")
-	if covered == a.cache.artRows {
-		return // those rows are unchanged, so the pixels are still intact
-	}
-	a.cache.artRows = covered
-	// Atomic: this frame blanks the very cells the payload paints, so the two
-	// must render as one or the cover blinks on every lyric (MUS-30).
-	a.out.QueueAtomic(seq)
 }
 
 func (a *App) applyEQ() {

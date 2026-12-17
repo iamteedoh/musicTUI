@@ -93,7 +93,8 @@ Both **musicTUI** (cross-platform terminal) and **musicGUI** (Linux desktop) sha
 - **Audio Telemetry & Interactive 10-Band Equalizer:** toggle live stereo `L`/`R` dBFS peak meters, Low/Mid/High bands, Energy sparkline, BPM, queue time left, and session timer (`T`), plus an interactive 10-band graphic EQ (`31 Hz to 16 kHz`, `±12 dB`, presets, bypass, Flat reset) with **`E`**.
 - **Accurate Synced Lyrics:** live clock interpolation + `240 ms` display lead matching across TUI and GUI, centered word-timed highlighting, manual scroll + **`Enter`-to-seek**, `100 ms` / line timing offsets, two-line caption overlay in fullscreen visualizer mode, and automatic LRCLIB lookup for YouTube Music & SoundCloud streams.
 - **17 Themes & Live Theme Picker (`Ctrl+T`):** `Auto` plus 16 built-in themes (including **Midnight Neon**, **Synthwave**, and **Kanagawa**) with live swatch preview and synchronized visualizer palettes.
-- **Pixel-Perfect Album Artwork:** crisp album, podcast, and station covers via Kitty Unicode placeholders ([kitty](https://sw.kovidgoyal.net/kitty/), [Ghostty](https://ghostty.org)), Sixel (Windows Terminal, Konsole, WezTerm, foot), iTerm2 inline images, or truecolor half-block fallback everywhere else.
+- **Album artwork** follows the current track into fullscreen. musicTUI uses native images where available and draws covers with Unicode blocks or Braille on text-only terminals.
+- **Playback progress** moves in fractions of a character cell. Click the bar in the browser or fullscreen to seek, even while paused.
 - **Resume listening, Media Keys & Single Binary:** restores your queue, song, and position paused across restarts and between TUI/GUI; Linux MPRIS media-key support; embedded Rust audio bridge with zero external audio-engine installs.
 
 ---
@@ -293,7 +294,19 @@ Press **m** on the Plex sign-in screen. Enter your server's HTTPS base URL witho
 
 The app saves the connection and selection in `plex.json` beside `config.toml` after loading a playable library. The selected server token is stored in plaintext with owner-only permissions on Unix. Browser sign-in uses the Plex account token only for server discovery. To keep a manual token out of a new profile, set `MUSICTUI_PLEX_TOKEN` through your environment or secret manager and leave the field blank. A saved token takes priority. To forget the connection, quit the app and remove that profile's `plex.json`. Keep the file private.
 
-Plex playback streams original files through the embedded decoder. FLAC, MP3, AAC/ALAC in M4A, Ogg Vorbis and PCM WAV are supported. There is no server-side transcoding. Plex browsing is read-only. Playlist editing and imports apply to Spotify.
+Plex playback streams original files through the embedded decoder. FLAC, MP3, AAC/ALAC in M4A, Ogg Vorbis and PCM WAV are supported. There is no server-side transcoding.
+
+### Edit Plex tracks and find album covers
+
+Select a Plex song and press **e** or choose **Edit info** in musicGUI. Enter the main artist and the optional **Featured artist** separately. For example, `Texas` and `Method Man` save as `Texas feat. Method Man` in the Plex track artist field. This leaves the album artist alone. The editor recognizes existing `feat.`, `ft.` and `featuring` credits. Clear the guest field to remove the credit.
+
+Use **Tab** to move between fields, **Ctrl+U** to clear a field, **Enter** to save or **Esc** to cancel. Saving requires Plex editing permission. With automatic lookup enabled, the player checks iTunes and MusicBrainz for missing album, year and track number. A named guest must appear in the recording credits or title. To correct an earlier match, toggle **Ctrl+R** in the editor or check **Rematch** on desktop before saving. Rematch keeps fields you just changed and leaves previous values in place if it finds no match.
+
+When a cover is missing or the album changes, the player looks for front artwork in the [Cover Art Archive](https://musicbrainz.org/doc/Cover_Art_Archive/API). It uploads a poster only after confirming that the Plex album has one track and no existing artwork. For shared albums, folder-filtered libraries or unavailable uploads, the cover stays local to that track. Automatic album and year corrections also stay local on shared or filtered albums. The private profile stores these associations in `plex_overrides.json` and downloaded images in `plex_covers/`.
+
+If an earlier edit gave a song its own album but left it with a shared Plex poster, musicTUI hides the unrelated poster. Leave the song visible for a second to look up the saved album's front cover. The player caches the result for that track only. It tries once per connection and shows the record illustration if no cover is available. Saving the edit again retries the lookup.
+
+Turn off automatic Plex lookup under **Settings → Library** or set `no_auto_enrich_plex = true` in `config.toml` to skip external metadata and cover lookups, including those for older edits. Manual edits still save to Plex.
 
 ## Setting Up Spotify
 
@@ -407,9 +420,11 @@ Navigation is strictly spatial across the three columns:
 
 ### Resume listening
 
-Quit with **q** outside a text field or **Ctrl+C**. Open the same profile and press **Space** to continue from the saved time. The player waits for you to start playback. **Enter** plays the selected song, which can be different from the one you were listening to.
+Quit with **q** outside a text field or **Ctrl+C**. When you reopen the same profile, the player starts paused with your last browsing selection. Press **Space** to continue from the saved time and jump to the playing song. The highlight returns to its page in the library, playlist or queue. Press **Enter** instead to play the song you were browsing.
 
-musicTUI remembers your Plex filter and selected track, your open Plex or Spotify playlist, your Liked Songs selection, and the playback queue. It matches songs by ID so a reordered library can still open on the right song. A missing Plex song is skipped when rebuilding the queue. If the playing song is gone, choose another.
+musicTUI remembers the Plex filter and its search field, open Plex or Spotify playlists, Liked Songs, the queue and whether inline lyrics were hidden. It finds the playing song by ID even after a shuffle or library refresh. A filter that hides the song clears on resume. If you resume while a list is loading, the player highlights the song when it arrives unless you've moved on to another row or view.
+
+If a playlist entry disappears, musicTUI looks for the song in the available library or queue. Unavailable Plex songs are skipped when rebuilding the queue. If the saved song is gone, choose another.
 
 The local `session.json` file in the configuration directory contains listening history, including the filter text and Spotify queue metadata. It excludes service tokens and Plex media paths. To forget the saved position, close musicTUI and remove that file. Each `--config-dir` has its own history.
 
@@ -423,7 +438,7 @@ The local `session.json` file in the configuration directory contains listening 
 |-----|-------------|
 | **Space** | Play, pause, or resume the current track or stream |
 | **n** / **p** | Skip to the next or previous track. With the EQ visible, use the keyboard's Previous button or hide the EQ with **E** before pressing **p**. |
-| **<** / **>** | Seek backward or forward 10 seconds (or click the progress bar) |
+| **<** / **>** | Seek backward or forward 10 seconds, or click the progress bar in the browser or fullscreen |
 | **m** | Mute or unmute audio (outside playlist move & fullscreen visualizer) |
 | **Enter** | Play the selected track (in Plex, Liked Songs, Search, Playlist, Queue, or Streaming views) |
 | **x** | End active stream (Radio, Podcast, YouTube Music, SoundCloud, iHeart) and return to your paused Plex/Spotify queue |
@@ -607,47 +622,52 @@ When Plex has timed lyrics, musicTUI uses them first. For missing or untimed Ple
 
 ## Album Artwork
 
-The listening view uses native album artwork on supported Kitty, Sixel and iTerm2 terminals when there is room. Kitty and Ghostty use the measured character size to fit the cover and preserve fine detail. The player sends the image once and replaces its placement as you resize the window or switch to fullscreen. Run `musicTUI --artwork-probe FILE` to compare the original and transmitted pixel dimensions. When a cover is missing, the right panel can show an illustrated vinyl record. Text-only terminals use a clean song header. The library can still show a larger character rendering of the cover.
+The library previews the selection while idle. Once you play a song, the cover follows it into Now Playing and the fullscreen visualizer (`v`). Small windows show a thumbnail beside the song details. Press `f` in fullscreen to hide or restore the header. A missing cover gets an illustrated record.
 
-The library previews the selected cover while playback is idle. Once a song is loaded, the cover follows the playing song.
+The playback slider follows the song clock in both views. With truecolor, measured cells and a compatible theme, Sixel and Kitty graphics draw a solid round marker that moves between columns. Text-only rendering uses a filled bar with fractional blocks, or a line and dot in monochrome.
 
-- **Pixel-perfect (the real cover image):** in terminals that support the kitty graphics protocol's Unicode placeholders: [kitty](https://sw.kovidgoyal.net/kitty/) and [Ghostty](https://ghostty.org). Detected automatically. Here's what to expect in Ghostty:
+**Try it without signing in.** Run these commands in the terminal you want to check. The sample sunset makes it easy to spot stretched circles, lost detail and color banding.
 
-  ![musicTUI: Fullscreen Mariposa visualizer with Vocal Contour and synced lyrics (demo data)](docs/artwork_ghostty.png)
+```bash
+musicTUI --caps
+musicTUI --artwork-probe
+MUSICTUI_ARTWORK=mosaic musicTUI --artwork-probe
+```
 
-- **Pixel-perfect via sixel:** in terminals that speak sixel graphics: **Windows Terminal 1.22+**, WezTerm, xterm (`-ti vt340`), mintty, foot and **Konsole**. Also detected automatically, so Windows gets the real cover rather than character art.
+The first command reports detected graphics, color depth, cell dimensions and the selected renderer. To preview a specific cover, pass a local image path or HTTP(S) URL after `--artwork-probe`. In a source checkout, use `./dist/musicTUI` after [building the app](#building-from-source-detailed).
 
-- **Pixel-perfect in iTerm2:** via iTerm2's own [inline images protocol](https://iterm2.com/documentation-images.html) (`OSC 1337 File=`). iTerm2 answers the kitty graphics query without rendering the placeholders musicTUI uses, and reports no usable cell size for sixel, so it gets its native protocol instead, which sizes images in character cells and needs neither.
+**Drawn covers in Alacritty.** The automatic `mosaic` renderer matches shapes to the measured cell size to keep fine edges and lettering distinct. It can narrow a wide, plain frame around a square cover. The source image stays intact.
 
-- **Character art:** everywhere else (Terminal.app, Warp, tmux, and any terminal that answers neither probe): the cover is drawn with colored block elements, each cell chosen by error minimization for the closest possible match. Character art is inherently limited by the terminal's cell grid.
+Run `musicTUI --caps` to see the available shapes. Alacritty supplies 2×3 blocks. In a local Linux session, musicTUI also uses 2×4 blocks when Fontconfig finds a monospaced font with those characters. If `fc-list` or the font is missing, the player continues with the built-in blocks and Braille. Drawn covers work in truecolor, 256 colors, 16 colors and monochrome.
 
-Detection asks the terminal directly (a kitty graphics query plus the Primary Device Attributes reply, where sixel is attribute `4`) rather than guessing from `$TERM`. Sixel additionally needs the terminal to report its cell size in pixels; if it won't, musicTUI falls back to character art rather than misplacing the image. iTerm2 is the exception: it names itself (`TERM_PROGRAM`, or `LC_TERMINAL` over ssh) and is routed to its native protocol.
+![Now Playing in Alacritty with a drawn sunset cover, Eclipse visualizer, lyrics and playback bar, using demo data](docs/artwork_alacritty.png)
 
-Run `musicTUI --caps` inside a terminal to see exactly what it reports and which renderer that selects.
+**Native images in Ghostty.** The player uploads the cover once and updates its placement as the layout changes.
 
-> **Note on Konsole.** Konsole answers the kitty graphics query affirmatively because it implements image *transmission*, but it has no support for the protocol's Unicode placeholders (the part that binds an image to a rectangle of cells). It therefore uses the sixel path, which it does implement fully. iTerm2 answers the same query the same way with the same gap, so it uses its native inline-image protocol instead.
+![Fullscreen Mariposa visualizer in Ghostty with a native cover and synced lyrics, using demo data](docs/artwork_ghostty.png)
 
-Override auto-detection with `MUSICTUI_ARTWORK` when launching:
+### Choosing a renderer
+
+Automatic selection uses the terminal's replies. In foot, a Sixel reply and a measured cell size enable native images. A drawing stays visible while a Sixel or iTerm2 image is being prepared, and remains if encoding fails. Inside tmux or GNU screen, automatic mode uses drawn covers.
+
+To try the drawing in a graphics terminal such as foot, run `MUSICTUI_ARTWORK=mosaic musicTUI`. If your font shows missing characters, try `MUSICTUI_ARTWORK=blocks musicTUI`. Omit the variable to return to automatic selection.
 
 | Value | Renderer |
 | --- | --- |
-| `kitty` | Force pixel graphics via kitty Unicode placeholders |
-| `sixel` | Force pixel graphics via sixel |
-| `iterm2` | Force pixel graphics via iTerm2 inline images |
-| `blocks` | Force block-element character art (the universal fallback) |
-| `braille` | Braille-over-background character art (finer dots, more texture; some prefer it) |
+| `mosaic` | Automatic fallback. Fits blocks or Braille dots to the cover with a painted background. |
+| `blocks` | Colored quadrants, fractional blocks and shades only. Keeps the full image border. |
+| `braille` | A finer dot pattern with a painted background. |
+| `kitty` | Unicode image placeholders in [kitty](https://sw.kovidgoyal.net/kitty/) and [Ghostty](https://ghostty.org). |
+| `sixel` | Native images in terminals such as foot and Konsole. Requires measured cell dimensions. |
+| `iterm2` | [iTerm2 inline images](https://iterm2.com/documentation-images.html) sized in cells. |
 
-Inside `tmux`, both pixel paths are disabled (the escapes would need passthrough wrapping) and character art is used.
+Only force a native protocol when the terminal supports it. Some terminals accept Kitty image uploads without displaying Unicode placeholders. musicTUI recognizes Konsole and iTerm2 and chooses a compatible renderer.
 
 ### Debugging artwork
 
-Two tools exist for the "one specific cover never renders" class of problem (seen in Ghostty's kitty tier, where most covers work but the odd one stays blank):
+If a particular album stays blank, run `musicTUI --artwork-probe FILE` with its cover. In a Kitty graphics terminal the probe also reports the original and transmitted pixel dimensions, the upload result, and the placement response. Compare it with `MUSICTUI_ARTWORK=blocks musicTUI --artwork-probe FILE`.
 
-- **`MUSICTUI_ARTWORK_DEBUG=1 musicTUI`:** logs every artwork decision to `<cache>/musicTUI/artwork-debug.log` (set the variable to a file path to log elsewhere; `musicTUI --caps` prints the active destination). The log records which renderer was chosen and why, and for every kitty transmit: the cover's URL, image id, PNG/base64 size, chunk count and placement grid, plus any encode failure that fell back to block art. The app can't show any of this on screen: it *is* the screen.
-
-- **`musicTUI --artwork-probe [FILE|URL]`:** the terminal's side of the story. The app must send kitty graphics escapes with responses suppressed (`q=2`, since a reply would land in the input stream as keystrokes), so a terminal that rejects a cover rejects it *silently*. The probe replays the exact same pipeline (same PNG encode, chunking, image id and virtual placement) outside the TUI with responses enabled, and prints the terminal's verdict (`OK`, or the rejection reason like `EFBIG`/`ENODATA`). On success it also prints a real placeholder grid, so you can tell "transmit rejected" apart from "transmit fine but placeholders don't render". With no argument it sends a generated cover-sized test image, which separates "this terminal's kitty pipeline is broken" from "this particular cover is rejected".
-
-The two compose: run the app with `MUSICTUI_ARTWORK_DEBUG=1`, play the track whose cover is missing, copy its URL out of the log, then `musicTUI --artwork-probe <that URL>` in the same terminal.
+For more detail, run `MUSICTUI_ARTWORK_DEBUG=1 musicTUI`. The artwork log includes renderer decisions and Kitty image sizes, IDs and placements. `MUSICTUI_ARTWORK_DEBUG=1 musicTUI --caps` shows the log path. Keep the log private and remove artwork URLs and credentials before sharing excerpts.
 
 ---
 

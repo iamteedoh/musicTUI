@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/iamteedoh/musicTUI/internal/theme"
 	"github.com/mattn/go-sixel"
@@ -21,11 +22,22 @@ func solidImage(w, h int, c color.RGBA) image.Image {
 	return img
 }
 
+func TestInlineMatteAndInvalidGeometry(t *testing.T) {
+	bg := color.RGBA{R: 32, G: 60, B: 120, A: 255}
+	img := image.NewNRGBA(image.Rect(5, 7, 13, 15))
+	if got := scaleToRGBA(img, 40, 20, bg).RGBAAt(19, 10); got != bg {
+		t.Fatalf("transparent logo became %v, want %v", got, bg)
+	}
+	if _, err := sixelEncode(img, 1920*40, 1080*18, bg); err == nil {
+		t.Fatal("accepted invalid window-sized cells")
+	}
+}
+
 // The encoder is the one piece we cannot eyeball from a non-sixel terminal, so
 // decode our own payload back and check the pixels actually survived.
 func TestSixelEncodeRoundTrip(t *testing.T) {
 	want := color.RGBA{R: 220, G: 30, B: 90, A: 255}
-	payload, err := sixelEncode(solidImage(64, 64, want), 40, 20)
+	payload, err := sixelEncode(solidImage(64, 64, want), 40, 20, color.RGBA{A: 255})
 	if err != nil {
 		t.Fatalf("sixelEncode: %v", err)
 	}
@@ -64,16 +76,16 @@ func TestSixelEncodeRoundTrip(t *testing.T) {
 // so the renderer can publish a draw.
 func primeSixel(t *testing.T, a *Artwork, w, h int) {
 	t.Helper()
-	a.renderSixel(w, h) // records the geometry it needs
+	a.renderInline(w, h) // records the geometry it needs
 	work, ok := a.PendingSixel()
 	if !ok {
-		t.Fatal("renderSixel did not request an encode")
+		t.Fatal("renderInline did not request an encode")
 	}
 	payload, err := EncodeSixel(work)
 	if err != nil {
 		t.Fatalf("EncodeSixel: %v", err)
 	}
-	if !a.SetSixelPayload(work.URL, work.Cols, work.Rows, payload) {
+	if !a.SetSixelPayload(work, payload) {
 		t.Fatal("SetSixelPayload rejected a payload for the geometry it asked for")
 	}
 }
@@ -103,7 +115,7 @@ func TestRenderSixelFallsBackWhenGeometryUnknown(t *testing.T) {
 	}
 	for _, c := range cases {
 		a := newSixelArtwork(c.cellW, c.cellH, c.originCol, c.originRow)
-		got := a.renderSixel(30, 15)
+		got := a.renderInline(30, 15)
 
 		blocks := newSixelArtwork(c.cellW, c.cellH, c.originCol, c.originRow)
 		want := blocks.renderBlocks(30, 15)
@@ -149,7 +161,7 @@ func TestRenderSixelEmitsPositionedPayload(t *testing.T) {
 	a := newSixelArtwork(cellW, cellH, originCol, originRow)
 	primeSixel(t, a, 30, 15)
 
-	view := a.renderSixel(30, 15)
+	view := a.renderInline(30, 15)
 	oob, drawRow, drawRows := a.SixelDraw()
 	if oob == "" {
 		t.Fatal("no draw published")
@@ -197,7 +209,7 @@ func TestRenderSixelEmitsPositionedPayload(t *testing.T) {
 	if len(imgLines) != cellsH {
 		t.Fatalf("view has %d image rows, want %d", len(imgLines), cellsH)
 	}
-	if got := len(imgLines[0]); got != leftPad+cellsW {
+	if got := utf8.RuneCountInString(imgLines[0]); got != leftPad+cellsW {
 		t.Fatalf("blank row is %d cells wide, want %d", got, leftPad+cellsW)
 	}
 	if strings.TrimSpace(imgLines[0]) != "" {
@@ -211,20 +223,20 @@ func TestRenderSixelPublishesStableDraw(t *testing.T) {
 	a := newSixelArtwork(10, 20, 61, 8)
 	primeSixel(t, a, 30, 15)
 
-	a.renderSixel(30, 15)
+	a.renderInline(30, 15)
 	first, row1, rows1 := a.SixelDraw()
 	if first == "" {
 		t.Fatal("first render published nothing")
 	}
 
-	a.renderSixel(30, 15)
+	a.renderInline(30, 15)
 	second, row2, rows2 := a.SixelDraw()
 	if second != first || row1 != row2 || rows1 != rows2 {
 		t.Fatal("draw changed across identical renders")
 	}
 
 	// The rows must match the blank cells the view reserves for the image.
-	view := a.renderSixel(30, 15)
+	view := a.renderInline(30, 15)
 	lines := strings.Split(view, "\n")
 	topPad := 0
 	for topPad < len(lines) && lines[topPad] == "" {
@@ -243,11 +255,11 @@ func TestRenderSixelPublishesStableDraw(t *testing.T) {
 func TestSetOriginMovesTheNextPayload(t *testing.T) {
 	a := newSixelArtwork(10, 20, 61, 8)
 	primeSixel(t, a, 30, 15)
-	a.renderSixel(30, 15)
+	a.renderInline(30, 15)
 	before, _, _ := a.SixelDraw()
 
 	a.SetOrigin(71, 9)
-	a.renderSixel(30, 15)
+	a.renderInline(30, 15)
 	after, afterRow, _ := a.SixelDraw()
 
 	if before == after {

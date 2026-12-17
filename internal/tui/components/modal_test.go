@@ -8,6 +8,35 @@ import (
 	"github.com/iamteedoh/musicTUI/internal/theme"
 )
 
+func TestTrackFormFitsAndScrollsWithLongCredits(t *testing.T) {
+	var m Modal
+	m.ShowMultiInput("Edit Plex Track Info", []ModalField{
+		{Label: "Title", Value: "Say What You Want"},
+		{Label: "Artist", Value: "Texas"},
+		{Label: "Featured artist", Value: strings.Repeat("歌手, ", 25) + "Method Man"},
+		{Label: "Album", Value: "The Greatest Hits"},
+		{Label: "Year", Value: "2000"},
+		{Label: "Track #", Value: "16"},
+	}, ActionEditPlexTrack, "plex:1")
+	m.Message = "Ctrl+R  [ ] Rematch on save"
+	for _, size := range [][2]int{{80, 24}, {120, 36}, {50, 14}, {40, 12}} {
+		for i, f := range m.Fields {
+			m.FocusField = i
+			out := m.View(theme.FromName(""), size[0], size[1])
+			plain := stripAnsi(out)
+			if lipgloss.Height(out) > size[1] || lipgloss.Width(out) > size[0] || !strings.Contains(plain, f.Label) || !strings.Contains(plain, "Enter Save") {
+				t.Fatalf("form clipped at %v with focus %d\n%s", size, i, plain)
+			}
+			if i == 2 && !strings.Contains(plain, "Method Man▏") {
+				t.Fatalf("end of featured artist scrolled out of view\n%s", plain)
+			}
+			if size[1] >= 24 && (!strings.Contains(plain, "Title") || !strings.Contains(plain, "Track #") || strings.Contains(plain, "More fields")) {
+				t.Fatalf("expected all fields at %v\n%s", size, plain)
+			}
+		}
+	}
+}
+
 // The confirm modal must word-wrap its message to the box width (no line
 // overflowing the frame) and center the key legend underneath.
 func TestConfirmModalWrapsAndCentersLegend(t *testing.T) {

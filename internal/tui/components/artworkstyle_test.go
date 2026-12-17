@@ -1,6 +1,11 @@
 package components
 
-import "testing"
+import (
+	"runtime"
+	"testing"
+
+	"github.com/iamteedoh/musicTUI/internal/termcap"
+)
 
 // clearArtworkEnv neutralizes every environment variable DetectArtworkStyle
 // consults, so tests behave the same under CI and under `go test` run inside
@@ -9,7 +14,8 @@ import "testing"
 func clearArtworkEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{
-		"MUSICTUI_ARTWORK", "TMUX",
+		"MUSICTUI_ARTWORK", "TMUX", "ALACRITTY_WINDOW_ID",
+		"SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION",
 		"KONSOLE_VERSION", "KONSOLE_DBUS_SESSION",
 		"TERM_PROGRAM", "LC_TERMINAL",
 		"KITTY_WINDOW_ID", "GHOSTTY_RESOURCES_DIR",
@@ -17,6 +23,98 @@ func clearArtworkEnv(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	t.Setenv("TERM", "xterm-256color") // deliberately uninformative
+}
+
+func TestMosaicFontCheckIsLocal(t *testing.T) {
+	clearArtworkEnv(t)
+	unexpected := func() bool {
+		t.Fatal("queried local fonts for a different display")
+		return false
+	}
+	if got := mosaicDetail(unexpected); got != portableMosaic {
+		t.Fatalf("unidentified terminal got detail %d", got)
+	}
+	t.Setenv("TERM", "alacritty")
+	if got := mosaicDetail(unexpected); got != sextantMosaic {
+		t.Fatal("a terminal name alone does not identify the local font")
+	}
+	t.Setenv("ALACRITTY_WINDOW_ID", "123")
+	if got := mosaicDetail(func() bool { return false }); got != sextantMosaic {
+		t.Fatal("missing font should leave Alacritty's built-in blocks available")
+	}
+	want := sextantMosaic
+	if runtime.GOOS == "linux" {
+		want = octantMosaic
+	}
+	if got := mosaicDetail(func() bool { return true }); got != want {
+		t.Fatalf("font present: got detail %d, want %d", got, want)
+	}
+	for _, key := range []string{"SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION"} {
+		t.Setenv(key, "remote")
+		if got := mosaicDetail(unexpected); got != sextantMosaic {
+			t.Fatalf("queried remote fonts with %s", key)
+		}
+		t.Setenv(key, "")
+	}
+	t.Setenv("TMUX", "/tmp/test")
+	if got := mosaicDetail(unexpected); got != portableMosaic {
+		t.Fatal("used a multiplexer host's fonts")
+	}
+}
+
+func TestMosaicOnTextTerminals(t *testing.T) {
+	clearArtworkEnv(t)
+	if got := DetectArtworkStyle(termcap.Caps{}); got != StyleMosaic || got.String() != "mosaic" || hasSextants() {
+		t.Fatalf("generic terminal chose %s, sextants %t", got, hasSextants())
+	}
+	// A user can override TERM in Alacritty. Its window ID survives that.
+	t.Setenv("ALACRITTY_WINDOW_ID", "123")
+	if !hasSextants() {
+		t.Fatal("Alacritty with TERM=xterm-256color lost its built-in shapes")
+	}
+	t.Setenv("TMUX", "/tmp/example")
+	if hasSextants() {
+		t.Fatal("a multiplexer trusted the starting terminal's font")
+	}
+	t.Setenv("TMUX", "")
+	for _, style := range []ArtworkStyle{StyleBlocks, StyleBraille, StyleMosaic} {
+		t.Setenv("MUSICTUI_ARTWORK", style.String())
+		if got := DetectArtworkStyle(termcap.Caps{Kitty: true}); got != style {
+			t.Errorf("override %s selected %s", style, got)
+		}
+	}
+}
+
+func TestDrawingSurvivesInheritedTerminalHints(t *testing.T) {
+	clearArtworkEnv(t)
+	t.Setenv("TERM_PROGRAM", "ghostty")
+	t.Setenv("GHOSTTY_RESOURCES_DIR", "/inherited")
+	t.Setenv("KITTY_WINDOW_ID", "2")
+	for _, term := range []string{"foot", "xterm-256color", "screen-256color", "tmux-256color"} {
+		t.Setenv("TERM", term)
+		if style := DetectArtworkStyle(termcap.Caps{}); style != StyleMosaic {
+			t.Errorf("%s selected %s on stale hints", term, style)
+		}
+	}
+	t.Setenv("TERM", "xterm-ghostty")
+	if style := DetectArtworkStyle(termcap.Caps{Raw: "\x1b[?62;22c"}); style != StyleMosaic {
+		t.Fatalf("negative reply selected %s", style)
+	}
+	if style := DetectArtworkStyle(termcap.Caps{}); style != StyleKitty {
+		t.Fatalf("lost dedicated TERM fallback, got %s", style)
+	}
+	t.Setenv("TERM", "foot")
+	if style := DetectArtworkStyle(termcap.Caps{Sixel: true, CellW: 7, CellH: 17}); style != StyleSixel {
+		t.Fatalf("foot with measured cells selected %s", style)
+	}
+	t.Setenv("TERM_PROGRAM", "iTerm.app")
+	if style := DetectArtworkStyle(termcap.Caps{Sixel: true, CellW: 7, CellH: 17}); style != StyleSixel {
+		t.Fatalf("foot inherited the parent terminal's renderer %s", style)
+	}
+	t.Setenv("MUSICTUI_ARTWORK", "sixel")
+	if style := DetectArtworkStyle(termcap.Caps{}); style != StyleMosaic {
+		t.Fatalf("sixel without geometry selected %s", style)
+	}
 }
 
 // Konsole answers the kitty a=q support query with ";OK" because it implements
@@ -32,12 +130,12 @@ func TestKonsolePrefersSixelOverKittyPlaceholders(t *testing.T) {
 	clearArtworkEnv(t)
 	t.Setenv("KONSOLE_VERSION", "260402")
 
-	if got := DetectArtworkStyle(true, true); got != StyleSixel {
+	if got := DetectArtworkStyle(termcap.Caps{Kitty: true, Sixel: true, CellW: 8, CellH: 16}); got != StyleSixel {
 		t.Fatalf("Konsole (kitty=true, sixel=true) chose %v, want StyleSixel", got)
 	}
 	// A Konsole build without sixel must not fall back to kitty placeholders.
-	if got := DetectArtworkStyle(true, false); got != StyleBlocks {
-		t.Fatalf("Konsole (kitty=true, sixel=false) chose %v, want StyleBlocks", got)
+	if got := DetectArtworkStyle(termcap.Caps{Kitty: true}); got != StyleMosaic {
+		t.Fatalf("Konsole (kitty=true, sixel=false) chose %v, want StyleMosaic", got)
 	}
 }
 
@@ -57,11 +155,11 @@ func TestITerm2PrefersNativeInlineImages(t *testing.T) {
 
 	// kitty=true is what iTerm2 ≥ 3.6 actually answers; sixel=false is what
 	// termcap derives once the unusable cell size disables DA1's attribute 4.
-	if got := DetectArtworkStyle(true, false); got != StyleITerm2 {
+	if got := DetectArtworkStyle(termcap.Caps{Kitty: true}); got != StyleITerm2 {
 		t.Fatalf("iTerm2 (kitty=true, sixel=false) chose %v, want StyleITerm2", got)
 	}
 	// Older iTerm2 answers no probe at all; the native protocol still works.
-	if got := DetectArtworkStyle(false, false); got != StyleITerm2 {
+	if got := DetectArtworkStyle(termcap.Caps{}); got != StyleITerm2 {
 		t.Fatalf("iTerm2 (kitty=false, sixel=false) chose %v, want StyleITerm2", got)
 	}
 }
@@ -72,7 +170,7 @@ func TestITerm2DetectedOverSSH(t *testing.T) {
 	clearArtworkEnv(t)
 	t.Setenv("LC_TERMINAL", "iTerm2")
 
-	if got := DetectArtworkStyle(true, false); got != StyleITerm2 {
+	if got := DetectArtworkStyle(termcap.Caps{Kitty: true}); got != StyleITerm2 {
 		t.Fatalf("ssh-from-iTerm2 (LC_TERMINAL only) chose %v, want StyleITerm2", got)
 	}
 }
@@ -87,7 +185,7 @@ func TestGhosttyLaunchedFromITerm2StillPicksKitty(t *testing.T) {
 	t.Setenv("TERM_PROGRAM", "ghostty")
 	t.Setenv("LC_TERMINAL", "iTerm2") // stale, inherited from the parent shell
 
-	if got := DetectArtworkStyle(true, false); got != StyleKitty {
+	if got := DetectArtworkStyle(termcap.Caps{Kitty: true}); got != StyleKitty {
 		t.Fatalf("Ghostty with an inherited LC_TERMINAL chose %v, want StyleKitty", got)
 	}
 	// The same inheritance must not cost a kitty terminal its placeholders.
@@ -103,8 +201,8 @@ func TestITerm2InsideTmuxStillCharacterArt(t *testing.T) {
 	t.Setenv("TERM_PROGRAM", "iTerm.app")
 	t.Setenv("TMUX", "/tmp/tmux-1000/default,123,0")
 
-	if got := DetectArtworkStyle(true, true); got != StyleBlocks {
-		t.Fatalf("iTerm2 inside tmux chose %v, want StyleBlocks", got)
+	if got := DetectArtworkStyle(termcap.Caps{Kitty: true, Sixel: true, CellW: 8, CellH: 16}); got != StyleMosaic {
+		t.Fatalf("iTerm2 inside tmux chose %v, want StyleMosaic", got)
 	}
 }
 
@@ -114,11 +212,11 @@ func TestITerm2InsideTmuxStillCharacterArt(t *testing.T) {
 func TestKittyPlaceholderTerminalsStillPickKitty(t *testing.T) {
 	clearArtworkEnv(t)
 
-	if got := DetectArtworkStyle(true, false); got != StyleKitty {
+	if got := DetectArtworkStyle(termcap.Caps{Kitty: true}); got != StyleKitty {
 		t.Fatalf("kitty-capable terminal chose %v, want StyleKitty", got)
 	}
 	// Kitty graphics beats sixel when both are on offer.
-	if got := DetectArtworkStyle(true, true); got != StyleKitty {
+	if got := DetectArtworkStyle(termcap.Caps{Kitty: true, Sixel: true, CellW: 8, CellH: 16}); got != StyleKitty {
 		t.Fatalf("kitty+sixel terminal chose %v, want StyleKitty", got)
 	}
 }
@@ -128,22 +226,22 @@ func TestArtworkEnvOverrideWins(t *testing.T) {
 	clearArtworkEnv(t)
 	t.Setenv("KONSOLE_VERSION", "260402")
 	t.Setenv("MUSICTUI_ARTWORK", "kitty")
-	if got := DetectArtworkStyle(false, false); got != StyleKitty {
+	if got := DetectArtworkStyle(termcap.Caps{}); got != StyleKitty {
 		t.Fatalf("MUSICTUI_ARTWORK=kitty chose %v", got)
 	}
 	t.Setenv("MUSICTUI_ARTWORK", "blocks")
-	if got := DetectArtworkStyle(true, true); got != StyleBlocks {
+	if got := DetectArtworkStyle(termcap.Caps{Kitty: true, Sixel: true, CellW: 8, CellH: 16}); got != StyleBlocks {
 		t.Fatalf("MUSICTUI_ARTWORK=blocks chose %v", got)
 	}
 	// iterm2 can be forced anywhere, and kitty can be forced back on inside
 	// iTerm2 (the escape hatch if a future iTerm2 gains placeholder support).
 	t.Setenv("MUSICTUI_ARTWORK", "iterm2")
-	if got := DetectArtworkStyle(false, false); got != StyleITerm2 {
+	if got := DetectArtworkStyle(termcap.Caps{}); got != StyleITerm2 {
 		t.Fatalf("MUSICTUI_ARTWORK=iterm2 chose %v", got)
 	}
 	t.Setenv("TERM_PROGRAM", "iTerm.app")
 	t.Setenv("MUSICTUI_ARTWORK", "kitty")
-	if got := DetectArtworkStyle(true, false); got != StyleKitty {
+	if got := DetectArtworkStyle(termcap.Caps{Kitty: true}); got != StyleKitty {
 		t.Fatalf("MUSICTUI_ARTWORK=kitty inside iTerm2 chose %v", got)
 	}
 }
@@ -152,7 +250,7 @@ func TestArtworkEnvOverrideWins(t *testing.T) {
 func TestTmuxAlwaysCharacterArt(t *testing.T) {
 	clearArtworkEnv(t)
 	t.Setenv("TMUX", "/tmp/tmux-1000/default,123,0")
-	if got := DetectArtworkStyle(true, true); got != StyleBlocks {
-		t.Fatalf("inside tmux chose %v, want StyleBlocks", got)
+	if got := DetectArtworkStyle(termcap.Caps{Kitty: true, Sixel: true, CellW: 8, CellH: 16}); got != StyleMosaic {
+		t.Fatalf("inside tmux chose %v, want StyleMosaic", got)
 	}
 }

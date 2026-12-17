@@ -2,6 +2,7 @@ package components
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"hash/crc32"
@@ -10,9 +11,13 @@ import (
 	"image/png"
 	"math"
 	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/iamteedoh/musicTUI/internal/termcap"
 	"golang.org/x/image/draw"
 )
 
@@ -25,9 +30,8 @@ import (
 // the cell's row/column. Because the image rides on ordinary text cells, the
 // Bubble Tea renderer can repaint, scroll, and diff freely; no cursor games.
 //
-// Supported by kitty and Ghostty (the only terminals implementing the
-// Unicode-placeholder part of the spec); everything else falls back to the
-// quadrant-block renderer. See https://sw.kovidgoyal.net/kitty/graphics-protocol/
+// Used by kitty and Ghostty. Other terminals can use a cursor-positioned
+// image or a drawing. See https://sw.kovidgoyal.net/kitty/graphics-protocol/
 
 // placeholderRune is U+10EEEE, the dedicated image-placeholder codepoint.
 const placeholderRune = '\U0010EEEE'
@@ -73,9 +77,16 @@ func kittyCover(img image.Image, cellW, cellH int) image.Image {
 	}
 	b := img.Bounds()
 	scale := 1.5 * min(float64(maxKittyGridDim()*cellW)/float64(b.Dx()), float64(MaxSleeveRows*cellH)/float64(b.Dy()))
+	return reduceCover(img, scale)
+}
+
+// Filter large source images once in the loader. A resize should only need
+// to sample a small preview when drawing a cover in terminal cells.
+func reduceCover(img image.Image, scale float64) image.Image {
 	if scale >= 1 {
 		return img
 	}
+	b := img.Bounds()
 	w := max(1, int(math.Round(float64(b.Dx())*scale)))
 	h := max(1, int(math.Round(float64(b.Dy())*scale)))
 	// Halve large originals in stages so the bilinear samples cover
@@ -105,8 +116,8 @@ func encodeKittyCover(img image.Image, url string, cellW, cellH int) string {
 }
 
 // kittyGridSize fits a srcW×srcH image into a charW×charH box of character
-// cells using the 1-wide × 2-tall cell aspect every character renderer here
-// assumes, capped by the diacritic table so each cell stays addressable.
+// cells when pixel dimensions are unknown, assuming a 1:2 cell aspect and
+// capping the grid at the size of the diacritic table.
 // Shared by renderPlaceholders and the artwork probe, so the probe asks the
 // terminal for exactly the grid the app would.
 func kittyGridSize(srcW, srcH, charW, charH int) (cols, rows int) {
@@ -135,8 +146,7 @@ func kittyGridSize(srcW, srcH, charW, charH int) (cols, rows int) {
 type ArtworkStyle int
 
 const (
-	// StyleBlocks: quadrant block elements chosen by error minimization.
-	// The universal default: photographs read smoothest.
+	// StyleBlocks draws with quadrants, fractional blocks and shades.
 	StyleBlocks ArtworkStyle = iota
 	// StyleBraille: colored braille over painted backgrounds; higher
 	// spatial detail, visible dot texture. Opt-in for those who prefer it.
@@ -151,11 +161,16 @@ const (
 	// protocol, sized in cells. iTerm2 answers the kitty probe but renders
 	// no placeholders, and reports no usable cell size for sixel (MUS-30).
 	StyleITerm2
+	// StyleMosaic fits a mix of solid shapes and fine dot patterns to the
+	// cover. This is the default on terminals without an image protocol.
+	StyleMosaic
 )
 
 // String names the style the way MUSICTUI_ARTWORK spells it.
 func (s ArtworkStyle) String() string {
 	switch s {
+	case StyleMosaic:
+		return "mosaic"
 	case StyleBraille:
 		return "braille"
 	case StyleKitty:
@@ -170,25 +185,24 @@ func (s ArtworkStyle) String() string {
 
 // DetectArtworkStyle picks the artwork renderer. MUSICTUI_ARTWORK overrides
 // detection: "kitty", "sixel" and "iterm2" force the respective pixel
-// protocols, "blocks" and "braille" force the character-art styles.
+// protocols, "mosaic", "blocks" and "braille" force character art.
 //
-// kittyProbe is the result of querying the terminal directly for kitty
-// graphics support (see internal/termcap). It is the authoritative signal;
-// env-var sniffing misidentifies Ghostty on Linux, which made pixel artwork
-// silently fall back to block art (MUS-20). The env heuristic below is kept
-// only as a fallback for when the probe couldn't run (e.g. not a TTY).
-func DetectArtworkStyle(kittyProbe, sixelProbe bool) ArtworkStyle {
-	style, reason := detectArtworkStyle(kittyProbe, sixelProbe)
+// A negative graphics reply and a probe that never ran are different.
+// Only the latter should consult a fallback terminal name.
+func DetectArtworkStyle(caps termcap.Caps) ArtworkStyle {
+	style, reason := detectArtworkStyle(caps)
 	artworkDebugf("style: %s (%s; probe kitty=%t sixel=%t; lipgloss profile=%s)",
-		style, reason, kittyProbe, sixelProbe, ColorProfileName())
+		style, reason, caps.Kitty, caps.Sixel, ColorProfileName())
 	return style
 }
 
 // detectArtworkStyle is DetectArtworkStyle's decision tree, with the reason
 // each branch was taken: that reason is exactly what an artwork bug report
 // needs first, so the debug log records it.
-func detectArtworkStyle(kittyProbe, sixelProbe bool) (ArtworkStyle, string) {
+func detectArtworkStyle(caps termcap.Caps) (ArtworkStyle, string) {
 	switch strings.ToLower(os.Getenv("MUSICTUI_ARTWORK")) {
+	case "mosaic":
+		return StyleMosaic, "MUSICTUI_ARTWORK override"
 	case "blocks":
 		return StyleBlocks, "MUSICTUI_ARTWORK override"
 	case "braille":
@@ -196,13 +210,15 @@ func detectArtworkStyle(kittyProbe, sixelProbe bool) (ArtworkStyle, string) {
 	case "kitty", "hires":
 		return StyleKitty, "MUSICTUI_ARTWORK override"
 	case "sixel":
+		if caps.CellW <= 0 || caps.CellH <= 0 {
+			return StyleMosaic, "sixel requested without a measured cell size"
+		}
 		return StyleSixel, "MUSICTUI_ARTWORK override"
 	case "iterm2", "iterm":
 		return StyleITerm2, "MUSICTUI_ARTWORK override"
 	}
-	// Inside tmux the APC/DCS escapes would need passthrough wrapping; use blocks.
-	if os.Getenv("TMUX") != "" {
-		return StyleBlocks, "tmux (no APC/DCS passthrough)"
+	if termcap.Multiplexed() {
+		return StyleMosaic, "tmux/screen (no graphics passthrough)"
 	}
 	// iTerm2 must be identified before the kitty probe is consulted: it
 	// answers a=q with ";OK" (≥ 3.6) but renders no Unicode placeholders, so
@@ -211,33 +227,69 @@ func detectArtworkStyle(kittyProbe, sixelProbe bool) (ArtworkStyle, string) {
 	// iTerm2 always sets TERM_PROGRAM; over ssh it forwards LC_TERMINAL when
 	// the server accepts LC_* (a stripped environment falls through to the
 	// probe and, like Konsole over ssh, cannot be told apart from kitty).
-	if isITerm2() {
+	// A measured sixel-only reply (e.g. foot) is stronger evidence than
+	// LC_TERMINAL or TERM_PROGRAM inherited from a parent shell.
+	canSixel := caps.Sixel && caps.CellW > 0 && caps.CellH > 0
+	if isITerm2() && (caps.Kitty || !canSixel) {
 		return StyleITerm2, "iTerm2 named itself"
 	}
 	// Authoritative: the terminal told us it supports kitty graphics; but only
 	// our renderer's dialect of it counts (see kittyPlaceholders).
-	if kittyProbe && kittyPlaceholders() {
+	if caps.Kitty && kittyPlaceholders() {
 		return StyleKitty, "terminal answered the kitty graphics query"
 	}
 	// Next best real-pixel path. Preferred over kitty's env heuristic below
 	// because it, too, came from the terminal itself rather than a guess.
-	if sixelProbe {
+	if canSixel {
 		return StyleSixel, "terminal advertised sixel (DA1 attribute 4)"
 	}
-	// Fallback heuristic when the probe couldn't run (redirected output, etc.).
-	term := os.Getenv("TERM")
-	prog := os.Getenv("TERM_PROGRAM")
-	if !kittyPlaceholders() {
-		return StyleBlocks, "no probe answer; terminal denylisted for placeholders"
+	// A terminal launched from Ghostty or kitty can inherit its parent's
+	// TERM_PROGRAM, GHOSTTY_RESOURCES_DIR or KITTY_WINDOW_ID.
+	if caps.Raw == "" && kittyPlaceholders() {
+		switch os.Getenv("TERM") {
+		case "xterm-kitty", "xterm-ghostty":
+			return StyleKitty, "no probe reply; dedicated TERM"
+		}
 	}
-	if strings.Contains(term, "kitty") || os.Getenv("KITTY_WINDOW_ID") != "" {
-		return StyleKitty, "no probe answer; kitty env heuristic"
+	return StyleMosaic, "no usable native graphics"
+}
+
+// Alacritty draws the 2×3 block characters itself. Elsewhere a missing
+// font glyph would punch a rectangle into the cover. A multiplexer can
+// keep the environment of a different terminal long after it detaches.
+func hasSextants() bool {
+	return !termcap.Multiplexed() && (os.Getenv("ALACRITTY_WINDOW_ID") != "" ||
+		os.Getenv("TERM") == "alacritty" || strings.EqualFold(os.Getenv("TERM_PROGRAM"), "alacritty"))
+}
+
+// Alacritty provides sextants itself, but 2×4 blocks (octants) need a
+// font. Check local fallback fonts only when they belong to the display.
+// A missing or slow Fontconfig must never prevent the player from opening.
+var hasOctantFont = sync.OnceValue(func() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	return exec.CommandContext(ctx, "fc-list", "--quiet", ":charset=1cd00-1cde5:spacing=100").Run() == nil
+})
+
+type coverDetail uint8
+
+const (
+	basicBlocks coverDetail = iota
+	portableMosaic
+	sextantMosaic
+	octantMosaic
+)
+
+func mosaicDetail(checkFont func() bool) coverDetail {
+	if !hasSextants() {
+		return portableMosaic
 	}
-	if strings.Contains(term, "ghostty") || strings.EqualFold(prog, "ghostty") ||
-		os.Getenv("GHOSTTY_RESOURCES_DIR") != "" {
-		return StyleKitty, "no probe answer; ghostty env heuristic"
+	if runtime.GOOS == "linux" && os.Getenv("ALACRITTY_WINDOW_ID") != "" &&
+		os.Getenv("SSH_TTY") == "" && os.Getenv("SSH_CONNECTION") == "" &&
+		os.Getenv("SSH_CLIENT") == "" && checkFont() {
+		return octantMosaic
 	}
-	return StyleBlocks, "no probe answer, no env match; universal fallback"
+	return sextantMosaic
 }
 
 // kittyPlaceholders reports whether the terminal can be expected to implement
@@ -380,12 +432,16 @@ func kittyDelete(id uint32) string {
 // 24 of 256 byte values round-trip to b-1, corrupting the id emitted to the
 // terminal and causing it to look up an image it never received (MUS-34).
 func kittyPlaceholderRow(id uint32, row, cols int) string {
+	return kittyPlaceholderSpan(id, row, 0, cols)
+}
+
+func kittyPlaceholderSpan(id uint32, row, first, cols int) string {
 	r := (id >> 16) & 0xff
 	g := (id >> 8) & 0xff
 	b := id & 0xff
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "\x1b[38;2;%d;%d;%dm", r, g, b)
-	for col := 0; col < cols; col++ {
+	for col := first; col < first+cols; col++ {
 		sb.WriteRune(placeholderRune)
 		sb.WriteRune(rowColDiacritics[row])
 		sb.WriteRune(rowColDiacritics[col])
@@ -396,7 +452,7 @@ func kittyPlaceholderRow(id uint32, row, cols int) string {
 
 // A translucent vinyl pressing for empty sleeves. Concentric grooves catch
 // two opposing reflections. The paper label has a sunset over dark ridges.
-// Construct it lazily, only on terminals with virtual image placements.
+// Both virtual placements and character art use the same illustration.
 var vinyl = sync.OnceValue(func() image.Image {
 	const size = 320
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))

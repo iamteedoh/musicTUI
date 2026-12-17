@@ -11,8 +11,88 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
+
+func TestPlexArtistCredits(t *testing.T) {
+	for _, credit := range []string{"Texas feat. Method Man", "Texas Featuring Method Man", "Texas (ft. Method Man)", "Texas [FEAT Method Man]"} {
+		main, guest := SplitArtistCredit(credit)
+		if main != "Texas" || guest != "Method Man" || ArtistCredit(main, guest) != "Texas feat. Method Man" {
+			t.Errorf("split %q into %q, %q", credit, main, guest)
+		}
+	}
+	for _, name := range []string{"Earth, Wind & Fire", "Texas", "Simon & Garfunkel", "Daft Punk", "Little Feat"} {
+		if main, guest := SplitArtistCredit(name); main != name || guest != "" {
+			t.Errorf("group %q split into %q, %q", name, main, guest)
+		}
+	}
+	if got := ArtistCredit("Texas feat. Method Man", "feat. Method Man"); got != "Texas feat. Method Man" {
+		t.Fatalf("duplicate credit %q", got)
+	}
+}
+
+func TestGuestRequiredOnMatchingTrack(t *testing.T) {
+	q := TrackLookup{Title: "Say What You Want", Artist: "Texas", FeaturedArtist: "Method Man"}
+	for _, tc := range []struct {
+		title, artist string
+		want          bool
+	}{
+		{"Say What You Want", "Texas", false},
+		{"Say What You Want", "Texas feat. Someone Else", false},
+		{"Say What You Want", "Texas feat. Method Mannequin", false},
+		{"Say What You Want", "Texas Lightning feat. Method Man", false},
+		{"Say What You Want (live at the Brits)", "Texas, Method Man", false},
+		{"Say What You Want (All Day Every Day)", "Texas, Method Man, The RZA", true},
+		{"Say What You Want (feat. Method Man)", "Texas", true},
+		{"Say What You Want (feat. Method Man) [2011 Remaster]", "Texas", true},
+		{"Say What You Want (All Day Every Day) [ft. Method Man & The RZA]", "Texas", true},
+		{"Say What You Want", "Texas & Method Man", true},
+	} {
+		if got := scoreCandidate(q, tc.title, tc.artist, "The Greatest Hits", 2000, 280000) >= 0; got != tc.want {
+			t.Errorf("%q by %q matched = %v, want %v", tc.title, tc.artist, got, tc.want)
+		}
+	}
+	q.FeaturedArtist = "Method Man & The RZA"
+	if guestMatch(q, q.Title, "Texas feat. Method Man") || !guestMatch(q, q.Title, "Texas, Method Man, RZA") {
+		t.Error("all named guests should be required")
+	}
+}
+
+func TestGuestLookupPrefersCreditedRecordingOverSoloAndLive(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/itunes":
+			if term := r.URL.Query().Get("term"); term != "Texas Say What You Want Method Man" {
+				t.Errorf("iTunes search %q", term)
+			}
+			fmt.Fprint(w, `{"results":[{"trackName":"Say What You Want","artistName":"Texas","collectionName":"White on Blonde","releaseDate":"1997-01-01","trackNumber":1}]}`)
+		case "/mb":
+			query := r.URL.Query().Get("query")
+			for _, term := range []string{`artist:"Texas"`, `artist:"Method Man"`, `recording:"Say What You Want"`} {
+				if !strings.Contains(query, term) {
+					t.Errorf("missing %q in MusicBrainz search %q", term, query)
+				}
+			}
+			fmt.Fprint(w, `{"recordings":[
+				{"title":"Say What You Want (All Day Every Day) (live at the Brits)","artist-credit":[{"name":"Texas"},{"name":"Method Man"}],"length":279000,"releases":[{"title":"When We Are Together","status":"Official","date":"1999-11-01"}]},
+				{"title":"Say What You Want (All Day Every Day)","artist-credit":[{"name":"Texas"},{"name":"Method Man"},{"name":"The RZA"}],"length":280000,"releases":[
+					{"title":"Now Yearbook 1998","status":"Official","date":"2025","release-group":{"primary-type":"Album","secondary-types":["Compilation"]}},
+					{"title":"The Greatest Hits","id":"97864e54-ea8d-4c41-bad9-cb6f0ac955d5","status":"Official","date":"2000-10-23","release-group":{"id":"c72b8b75-62a6-3790-995a-23a89a9cffe1","primary-type":"Album","secondary-types":["Compilation"]},"media":[{"track":[{"number":"16"}]}]}
+				]}
+			]}`)
+		}
+	}))
+	defer srv.Close()
+	oldIT, oldMB := itunesSearchBase, musicBrainzBase
+	itunesSearchBase, musicBrainzBase = srv.URL+"/itunes", srv.URL+"/mb"
+	defer func() { itunesSearchBase, musicBrainzBase = oldIT, oldMB }()
+	got, ok := EnrichTrack(t.Context(), TrackLookup{Title: "Say What You Want", Artist: "Texas feat. Method Man", DurationMS: 280000})
+	if !ok || got.Album != "The Greatest Hits" || got.Year != 2000 || got.TrackNumber != 16 ||
+		got.ReleaseID != "97864e54-ea8d-4c41-bad9-cb6f0ac955d5" || got.ReleaseGroupID != "c72b8b75-62a6-3790-995a-23a89a9cffe1" {
+		t.Fatalf("wrong release for Method Man collaboration: %+v", got)
+	}
+}
 
 func TestEnrichTrackUsesITunesAndMatchesDuration(t *testing.T) {
 	itunes := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

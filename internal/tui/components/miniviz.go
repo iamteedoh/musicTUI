@@ -107,6 +107,7 @@ type MiniVisualizer struct {
 	motion                                 sceneMotion
 	trackSeed, coverHue                    float64
 	Background                             string
+	CellAspect                             float64
 	themeKey                               string
 	themeColors                            *[5]string
 	noiseReduction, dynRangeCoef, peakGain float64
@@ -578,21 +579,20 @@ func SpectrumMark(th theme.Theme) string {
 
 // Overture is a still illustration. It has its own canvas so opening a
 // source or returning home cannot advance a song's animation or meters.
-func Overture(th theme.Theme, width, height int) string {
+func Overture(th theme.Theme, width, height int, cellAspect float64) string {
 	if height < 6 || width < 25 {
 		return SpectrumMark(th)
 	}
 	cols := min(120, width) - 4
-	v := &MiniVisualizer{intensity: 1, signalGain: 1, peakGain: 1, pulse: .35}
+	v := &MiniVisualizer{intensity: 1, signalGain: 1, peakGain: 1, pulse: .35, CellAspect: cellAspect}
 	v.palette = newGlowPalette(th.Tier == theme.TierLight, "", eclipse, -1, "", nil)
 	v.pixels = make([]pixel, cols*height)
 	v.heights = make([]float64, 2*cols)
 	for i := range v.heights {
 		v.heights[i] = .3 + .55*seed(i)
 	}
-	c := canvas{MiniVisualizer: v, w: cols * 2, h: height * 4, cx: float64(cols) - .5, cy: float64(height*2) - .5,
-		fade: 1, dim: 1, bass: .65, mids: .5, highs: .6, travel: 1.7}
-	c.radius = min(c.cx, c.cy)
+	c := v.newCanvas(cols, height)
+	c.fade, c.bass, c.mids, c.highs, c.travel = 1, .65, .5, .6, 1.7
 	c.eclipse()
 	return v.paint(cols, height)
 }

@@ -267,7 +267,7 @@ func (a *App) seekTo(targetMs int64) tea.Cmd {
 	clamped := max(int64(0), min(targetMs, t.Duration.Milliseconds()-1, int64(^uint32(0))))
 	ms := uint32(clamped)
 	a.playback.Position = time.Duration(ms) * time.Millisecond
-	a.positionAt = time.Now()
+	a.positionAt, a.positionCorrection = time.Now(), 0
 	a.edit.changed = true
 	a.lyrics.ResetManualScroll()
 	var err error
@@ -482,7 +482,7 @@ func (a App) handleEQKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 // Keep the three title rows and the controls stationary as the song changes.
-func (a App) nowPlayingRows(w, h int) []string {
+func (a App) nowPlayingRows(w, h, originRow int) []string {
 	th := a.theme
 	pb := a.activePlayback()
 	if pb.Track == nil && !a.isStreaming() {
@@ -546,8 +546,21 @@ func (a App) nowPlayingRows(w, h int) []string {
 		chips = append(chips, muted.Render(src))
 	}
 
+	// In a single column, put the sleeve beside the three metadata lines.
+	// Borrow extra rows only from a tall scene. Keep the EQ, meters and
+	// their mouse targets in exactly the same positions.
+	eqH, telH := a.inlineEQHeight(h), 0
+	if a.config.TelemetryEnabled() && h-3-eqH >= 10 {
+		telH = 2
+	}
+	textW := w
+	var cover []string
+	if a.width < 80 && !a.config.HideSidePanel && pb.Track != nil {
+		rows := min(6, max(3, (h-eqH-telH)/4))
+		cover, textW = a.compactSleeve(2, originRow, w, rows)
+	}
 	center := func(line string) string {
-		return lipgloss.PlaceHorizontal(w, lipgloss.Center, ansi.Truncate(line, w-2, "…"))
+		return lipgloss.PlaceHorizontal(textW, lipgloss.Center, ansi.Truncate(line, textW-2, "…"))
 	}
 	status := accent.Render(eyebrow)
 	if len(chips) > 0 {
@@ -555,7 +568,7 @@ func (a App) nowPlayingRows(w, h int) []string {
 	}
 	metaLines := []string{center(status)}
 	if pb.Track != nil {
-		name := bright.Render(marqueeText(pb.Track.Name, w-2, a.marqueeTick))
+		name := bright.Render(marqueeText(pb.Track.Name, textW-2, a.marqueeTick))
 		sub := dim.Render(pb.Track.ArtistNames())
 		if pb.Track.Album != nil && pb.Track.Album.Name != "" {
 			if sub != "" {
@@ -566,10 +579,8 @@ func (a App) nowPlayingRows(w, h int) []string {
 		metaLines = append(metaLines, center(name), center(sub))
 	}
 
-	eqH := a.inlineEQHeight(h)
-	telH := 0
-	if a.config.TelemetryEnabled() && h-len(metaLines)-eqH >= 10 {
-		telH = 2
+	if cover != nil {
+		metaLines = besideCover(cover, metaLines, textW)
 	}
 	toolsH := 1
 	used := len(metaLines) + toolsH
@@ -591,7 +602,7 @@ func (a App) nowPlayingRows(w, h int) []string {
 	if vizH >= 8 && !a.isStreaming() && (a.resumePending || (!pb.IsPlaying && a.viz.Style() == "Eclipse")) {
 		key := fmt.Sprintf("standby/%s/%d/%d", th.Name, w, vizH)
 		still := a.cache.home.get(key, func() string {
-			return lipgloss.Place(w, vizH, lipgloss.Center, lipgloss.Center, components.Overture(th, w, min(vizH, 24)))
+			return lipgloss.Place(w, vizH, lipgloss.Center, lipgloss.Center, components.Overture(th, w, min(vizH, 24), a.viz.CellAspect))
 		})
 		out = append(out, strings.Split(still, "\n")...)
 	} else {
@@ -704,6 +715,15 @@ func eqShortcutAt(line string, x int) string {
 	return ""
 }
 
+func (a *App) seekOnBar(column, width int) tea.Cmd {
+	pb := a.activePlayback()
+	if column < 0 || column >= width || pb.Track == nil || pb.Track.Duration <= 0 || (a.isStreaming() && a.studio.live.item.Live) {
+		return nil
+	}
+	fraction := float64(column) / float64(max(1, width-1))
+	return a.seekTo(int64(fraction * float64(pb.Track.Duration.Milliseconds())))
+}
+
 func (a App) handleMouse(msg tea.Mouse) (tea.Model, tea.Cmd) {
 	if a.onboard.Active || a.importsetup.Active {
 		return a, nil
@@ -794,24 +814,26 @@ func (a App) handleMouse(msg tea.Mouse) (tea.Model, tea.Cmd) {
 	if msg.Button != tea.MouseLeft {
 		return a, nil
 	}
-	if a.immersive || a.modal.Active {
+	if a.modal.Active || a.width < 42 || a.height < 14 {
+		return a, nil
+	}
+	if a.immersive {
+		l := a.sceneLayout()
+		x, y := l.barOrigin()
+		if !a.sceneOnly && msg.Y == y {
+			cmd := a.seekOnBar(msg.X-x, l.bar)
+			return a, cmd
+		}
 		return a, nil
 	}
 
 	// Click on the progress/seek bar row (near bottom of browserView)
 	pad, _, sidebarW, centerW, _ := a.browserColumns()
 	inner := a.width - 2*pad
-	seekRow := a.height - 3
-	if a.height >= 28 {
-		seekRow = a.height - 4
-	}
+	seekRow := a.browserSeekRow()
 	if msg.Y == seekRow && msg.X >= pad && msg.X < pad+inner {
-		pb := a.activePlayback()
-		if pb.Track != nil && pb.Track.Duration > 0 {
-			frac := float64(msg.X-pad) / float64(max(1, inner))
-			target := int64(frac * float64(pb.Track.Duration.Milliseconds()))
-			return a, a.seekTo(target)
-		}
+		cmd := a.seekOnBar(msg.X-pad, inner)
+		return a, cmd
 	}
 
 	// Click on the transport row directly below the seek bar toggles play/pause
@@ -880,7 +902,7 @@ func (a App) handleMouse(msg tea.Mouse) (tea.Model, tea.Cmd) {
 		}
 		// Measure the displayed labels, including any that fit in a narrow footer.
 		key := ""
-		if msg.Y == a.height-1 {
+		if msg.Y == a.height-1 && (a.height >= 22 || a.feedback(inner) == "") {
 			key = eqShortcutAt(a.footer(inner, a.activePlayback(), false), msg.X-pad)
 		} else if msg.X >= centerX && msg.X < centerX+centerW && msg.Y >= eqY && msg.Y < eqY+eqH {
 			a.focus = model.FocusContent
@@ -1009,6 +1031,12 @@ func (a App) rightPanelTabRow(rightW int) int {
 	}
 	h := a.bodyHeight()
 	rows := a.sleeveHeight(rightW, h)
+	if rows == 0 {
+		if h < 9 {
+			return -1
+		}
+		return top + 3 + 1 // three-row thumbnail beside the song credit
+	}
 	if rows > 0 && h > 16 {
 		rows++
 	}
@@ -1043,7 +1071,6 @@ func (a App) activateView(v model.View) (tea.Model, tea.Cmd) {
 			a.sceneChosen = true
 		}
 		a.sceneOnly = false
-		a.cache.artRows = ""
 		if a.artwork.UsesSixel() {
 			return a, tea.ClearScreen
 		}

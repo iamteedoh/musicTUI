@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -50,27 +51,31 @@ func foldAccent(r rune) rune {
 // TrackLookup describes the user-supplied track identity used to find missing
 // album, release year, and track number metadata.
 type TrackLookup struct {
-	Title      string
-	Artist     string
-	Album      string // optional non-generic album hint
-	DurationMS int64  // optional duration in milliseconds for disambiguation
+	Title          string
+	Artist         string
+	FeaturedArtist string
+	Album          string // optional non-generic album hint
+	DurationMS     int64  // optional duration in milliseconds for disambiguation
 }
 
 // EnrichedMetadata holds additional fields discovered from public music catalogs.
 type EnrichedMetadata struct {
-	Album       string
-	Year        int
-	ReleaseDate string // YYYY-MM-DD when available
-	TrackNumber int
-	Genre       string
-	Source      string
+	Album          string
+	Year           int
+	ReleaseDate    string // YYYY-MM-DD when available
+	TrackNumber    int
+	Genre          string
+	Source         string
+	ReleaseID      string // MusicBrainz identifiers for this particular match
+	ReleaseGroupID string
 }
 
 var (
-	enrichHTTP       = &http.Client{Timeout: 8 * time.Second}
-	itunesSearchBase = "https://itunes.apple.com/search"
-	musicBrainzBase  = "https://musicbrainz.org/ws/2/recording/"
-	enrichUserAgent  = "musicTUI/1.0 (https://github.com/iamteedoh/musicTUI)"
+	enrichHTTP        = &http.Client{Timeout: 8 * time.Second}
+	itunesSearchBase  = "https://itunes.apple.com/search"
+	musicBrainzBase   = "https://musicbrainz.org/ws/2/recording/"
+	musicBrainzGroups = "https://musicbrainz.org/ws/2/release-group/"
+	enrichUserAgent   = "musicTUI/1.0 (https://github.com/iamteedoh/musicTUI)"
 )
 
 // IsGenericAlbum reports whether an album label is empty or a common placeholder
@@ -105,9 +110,15 @@ func IsGenericArtist(name string) bool {
 // match. Never returns an error for missing matches; returns (zero, false).
 func EnrichTrack(ctx context.Context, q TrackLookup) (EnrichedMetadata, bool) {
 	q.Title = strings.TrimSpace(clean(q.Title))
-	q.Artist = strings.TrimSpace(clean(q.Artist))
+	q.Artist, q.FeaturedArtist = SplitArtistCredit(ArtistCredit(clean(q.Artist), clean(q.FeaturedArtist)))
+	if title, guest := SplitArtistCredit(q.Title); title != "" && guest != "" {
+		q.Title = title
+		if q.FeaturedArtist == "" {
+			q.FeaturedArtist = guest
+		}
+	}
 	q.Album = strings.TrimSpace(clean(q.Album))
-	if q.Title == "" || IsGenericArtist(q.Artist) {
+	if ctx.Err() != nil || q.Title == "" || IsGenericArtist(q.Artist) {
 		return EnrichedMetadata{}, false
 	}
 	if meta, ok := lookupITunes(ctx, q); ok {
@@ -233,6 +244,21 @@ func matchTextScore(want, got string, minSubLen int) int {
 }
 
 func scoreCandidate(q TrackLookup, candTitle, candArtist, candAlbum string, candYear int, candDurationMS int64) int {
+	if q.FeaturedArtist != "" {
+		if !guestMatch(q, candTitle, candArtist) {
+			return -1
+		}
+		candTitle, _ = SplitArtistCredit(candTitle)
+		candArtist = q.Artist // primary and guest have both been verified
+		// Parenthetical text is normally ignored for title matching. A live
+		// performance can have the very same guests and length as the studio cut.
+		want, got := " "+normMeta(q.Title)+" ", " "+normMeta(candTitle)+" "
+		for _, kind := range []string{" live ", " instrumental ", " karaoke ", " acoustic "} {
+			if strings.Contains(got, kind) != strings.Contains(want, kind) {
+				return -1
+			}
+		}
+	}
 	tScore := matchTitleScore(q.Title, candTitle)
 	if tScore < 0 {
 		return -1
@@ -330,7 +356,7 @@ func parseYearPrefix(raw string) int {
 
 func lookupITunes(ctx context.Context, q TrackLookup) (EnrichedMetadata, bool) {
 	params := url.Values{
-		"term":   {q.Artist + " " + q.Title},
+		"term":   {strings.TrimSpace(q.Artist + " " + q.Title + " " + q.FeaturedArtist)},
 		"media":  {"music"},
 		"entity": {"song"},
 		"limit":  {"10"},
@@ -401,43 +427,103 @@ func lookupITunes(ctx context.Context, q TrackLookup) (EnrichedMetadata, bool) {
 	return best, bestScore >= 70
 }
 
-func lookupMusicBrainz(ctx context.Context, q TrackLookup) (EnrichedMetadata, bool) {
-	escapeMB := func(s string) string {
-		s = strings.ReplaceAll(s, `\`, `\\`)
-		return strings.ReplaceAll(s, `"`, `\"`)
+func escapeMB(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	return strings.ReplaceAll(s, `"`, `\"`)
+}
+
+// Recording and cover searches share the MusicBrainz one-request-per-second
+// limit. A superseded edit must be able to stop while waiting its turn.
+var mbRequests struct {
+	sync.Mutex
+	next time.Time
+}
+
+func waitForMusicBrainz(ctx context.Context) bool {
+	for {
+		if ctx.Err() != nil {
+			return false
+		}
+		mbRequests.Lock()
+		wait := time.Until(mbRequests.next)
+		if wait <= 0 {
+			mbRequests.next = time.Now().Add(time.Second)
+		}
+		mbRequests.Unlock()
+		if wait <= 0 {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(wait):
+		}
 	}
-	query := fmt.Sprintf(`recording:"%s" AND artist:"%s"`, escapeMB(q.Title), escapeMB(q.Artist))
+}
+
+func searchMusicBrainz(ctx context.Context, endpoint, query string, result any) bool {
 	params := url.Values{
 		"query": {query},
 		"fmt":   {"json"},
-		"limit": {"5"},
+		"limit": {"10"},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, musicBrainzBase+"?"+params.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+params.Encode(), nil)
 	if err != nil {
-		return EnrichedMetadata{}, false
+		return false
 	}
 	req.Header.Set("User-Agent", enrichUserAgent)
 	req.Header.Set("Accept", "application/json")
-	resp, err := enrichHTTP.Do(req)
-	if err != nil {
-		return EnrichedMetadata{}, false
+	for attempt := 0; attempt < 3 && waitForMusicBrainz(ctx); attempt++ {
+		resp, err := enrichHTTP.Do(req)
+		if err != nil {
+			return false
+		}
+		if resp.StatusCode == http.StatusOK {
+			defer resp.Body.Close()
+			return json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(result) == nil
+		}
+		resp.Body.Close()
+		// Busy search servers issue brief Retry-After responses. Only retry
+		// these read-only requests, within this edit's original deadline.
+		if resp.StatusCode != http.StatusServiceUnavailable && resp.StatusCode != http.StatusTooManyRequests {
+			return false
+		}
+		delay, err := strconv.Atoi(resp.Header.Get("Retry-After"))
+		if err != nil || delay < 1 || delay > 5 {
+			return false
+		}
+		until := time.Now().Add(time.Duration(delay) * time.Second)
+		mbRequests.Lock()
+		if until.After(mbRequests.next) {
+			mbRequests.next = until
+		}
+		mbRequests.Unlock()
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return EnrichedMetadata{}, false
+	return false
+}
+
+type artistCredit struct {
+	Name string `json:"name"`
+}
+
+func lookupMusicBrainz(ctx context.Context, q TrackLookup) (EnrichedMetadata, bool) {
+	query := fmt.Sprintf(`recording:"%s" AND artist:"%s"`, escapeMB(q.Title), escapeMB(q.Artist))
+	if q.FeaturedArtist != "" {
+		guest := escapeMB(creditJoiner.Split(q.FeaturedArtist, 2)[0])
+		query += fmt.Sprintf(` AND (artist:"%s" OR recording:"%s")`, guest, guest)
 	}
 	var payload struct {
 		Recordings []struct {
-			Title        string `json:"title"`
-			Length       int64  `json:"length"`
-			ArtistCredit []struct {
-				Name string `json:"name"`
-			} `json:"artist-credit"`
-			Releases []struct {
+			Title        string         `json:"title"`
+			Length       int64          `json:"length"`
+			ArtistCredit []artistCredit `json:"artist-credit"`
+			Releases     []struct {
+				ID           string `json:"id"`
 				Title        string `json:"title"`
 				Date         string `json:"date"`
 				Status       string `json:"status"`
 				ReleaseGroup struct {
+					ID             string   `json:"id"`
 					PrimaryType    string   `json:"primary-type"`
 					SecondaryTypes []string `json:"secondary-types"`
 				} `json:"release-group"`
@@ -450,7 +536,7 @@ func lookupMusicBrainz(ctx context.Context, q TrackLookup) (EnrichedMetadata, bo
 			} `json:"releases"`
 		} `json:"recordings"`
 	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload) != nil {
+	if !searchMusicBrainz(ctx, musicBrainzBase, query, &payload) {
 		return EnrichedMetadata{}, false
 	}
 
@@ -460,8 +546,14 @@ func lookupMusicBrainz(ctx context.Context, q TrackLookup) (EnrichedMetadata, bo
 		artist := ""
 		if len(rec.ArtistCredit) > 0 {
 			artist = rec.ArtistCredit[0].Name
+			for _, credit := range rec.ArtistCredit[1:] {
+				artist += ", " + credit.Name
+			}
 		}
 		for _, rel := range rec.Releases {
+			if strings.EqualFold(rel.Status, "Bootleg") {
+				continue
+			}
 			album := strings.TrimSpace(clean(rel.Title))
 			relDate, year := parseReleaseDate(rel.Date)
 			trackNum := 0
@@ -498,14 +590,19 @@ func lookupMusicBrainz(ctx context.Context, q TrackLookup) (EnrichedMetadata, bo
 					score -= 18
 				}
 			}
-			if score > bestScore && (album != "" || year > 0 || trackNum > 0) {
+			// A release can appear on much later compilations or reissues.
+			// Break equal scores with the earlier dated release.
+			earlier := score == bestScore && best.Year > 0 && year > 0 && year < best.Year
+			if (score > bestScore || earlier) && (album != "" || year > 0 || trackNum > 0) {
 				bestScore = score
 				best = EnrichedMetadata{
-					Album:       album,
-					Year:        year,
-					ReleaseDate: relDate,
-					TrackNumber: trackNum,
-					Source:      "MusicBrainz",
+					Album:          album,
+					Year:           year,
+					ReleaseDate:    relDate,
+					TrackNumber:    trackNum,
+					Source:         "MusicBrainz",
+					ReleaseID:      rel.ID,
+					ReleaseGroupID: rel.ReleaseGroup.ID,
 				}
 			}
 		}

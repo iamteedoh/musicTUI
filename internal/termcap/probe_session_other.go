@@ -7,6 +7,10 @@ import (
 	"time"
 )
 
+// WindowCellSize is unavailable without a POSIX terminal. Keep the size
+// measured by the startup probe.
+func WindowCellSize(fd uintptr) (w, h int) { return 0, 0 }
+
 // ProbeSession is unavailable off POSIX: the artwork probe targets the kitty
 // graphics tier, whose terminals (kitty, Ghostty) are POSIX-only. The Windows
 // console transport in probe_windows.go could carry it if a Windows terminal

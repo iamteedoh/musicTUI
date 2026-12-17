@@ -7,6 +7,7 @@ import (
 	"image/color"
 
 	"github.com/mattn/go-sixel"
+	"golang.org/x/image/draw"
 )
 
 // Sixel graphics: real pixels for terminals that don't speak kitty.
@@ -20,10 +21,8 @@ import (
 //  2. write the DCS payload out of band, cursor-positioned at the panel's
 //     absolute origin, then restore the cursor.
 //
-// The escapes are queued in Artwork.oob and flushed by the app layer, exactly
-// as the kitty payloads are. Because the artwork panel is memoized on its
-// signature + geometry, the encode only runs when the cover or the panel size
-// actually changes.
+// TermWriter keeps the encoded image for any frame that rewrites the
+// reserved cells. Moving the panel only changes the cursor position.
 //
 // Supported by Windows Terminal ≥ 1.22, WezTerm, xterm (-ti vt340), mintty,
 // foot and Konsole. Detected via DA1 attribute 4 (see internal/termcap).
@@ -36,10 +35,13 @@ func sixelAt(row, col int, payload string) string {
 	return "\x1b7" + fmt.Sprintf("\x1b[%d;%dH", row, col) + payload + "\x1b8"
 }
 
-// sixelEncode box-filters img down to exactly pxW×pxH and encodes it as a
+// sixelEncode scales img to exactly pxW×pxH and encodes it as a
 // self-contained DCS sixel sequence.
-func sixelEncode(img image.Image, pxW, pxH int) (string, error) {
-	if pxW <= 0 || pxH <= 0 {
+func sixelEncode(img image.Image, pxW, pxH int, bg color.RGBA) (string, error) {
+	// Dimensions come from the terminal. If a terminal reports its whole
+	// window as a cell, keep the drawing instead of allocating a huge image.
+	const maxPixels = 4096 * 4096
+	if pxW <= 0 || pxH <= 0 || pxW > maxPixels/pxH {
 		return "", fmt.Errorf("sixel: bad target size %dx%d", pxW, pxH)
 	}
 	var buf bytes.Buffer
@@ -54,22 +56,17 @@ func sixelEncode(img image.Image, pxW, pxH int) (string, error) {
 	// the bottom edge of every cover (MUS-29). P2=1 leaves untouched pixels
 	// alone instead. Every pixel of an opaque cover is still painted.
 	enc.Transparent = true
-	if err := enc.Encode(scaleToRGBA(img, pxW, pxH)); err != nil {
+	if err := enc.Encode(scaleToRGBA(img, pxW, pxH, bg)); err != nil {
 		return "", err
 	}
 	return buf.String(), nil
 }
 
-// scaleToRGBA resizes img to w×h using the same box filter the character-art
-// renderers use, so all three styles sample the cover identically.
-func scaleToRGBA(img image.Image, w, h int) *image.RGBA {
-	px := boxScale(img, w, h)
+// Composite over the same terminal color as the drawn preview. Drawing over
+// the matte in one pass keeps fine translucent edges free of black fringes.
+func scaleToRGBA(img image.Image, w, h int, bg color.RGBA) *image.RGBA {
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			c := px[y][x]
-			out.SetRGBA(x, y, color.RGBA{R: c.R, G: c.G, B: c.B, A: 255})
-		}
-	}
+	draw.Draw(out, out.Bounds(), image.NewUniform(bg), image.Point{}, draw.Src)
+	draw.BiLinear.Scale(out, out.Bounds(), img, img.Bounds(), draw.Over, nil)
 	return out
 }

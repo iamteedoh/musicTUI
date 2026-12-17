@@ -3,6 +3,7 @@ package components
 import (
 	"fmt"
 	"image"
+	"image/color"
 	_ "image/jpeg"
 	_ "image/png"
 	"math"
@@ -13,24 +14,30 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/iamteedoh/musicTUI/internal/theme"
+	"github.com/lucasb-eyer/go-colorful"
+	"github.com/muesli/termenv"
+	"golang.org/x/image/draw"
 )
 
 type Artwork struct {
-	mu        sync.RWMutex
-	imageURL  string
-	img       image.Image
-	loading   bool
-	err       string
-	albumName string
-	artist    string
+	mu         sync.RWMutex
+	revision   uint64
+	imageURL   string
+	img        image.Image
+	preview    image.Image
+	background color.RGBA
+	light      bool
+	loading    bool
+	err        string
+	albumName  string
+	artist     string
 
-	// style selects the renderer (blocks / braille / kitty pixels).
-	//
 	// Kitty-graphics state: in StyleKitty the panel renders a Unicode-
 	// placeholder grid and queues the protocol escapes (transmit /
 	// placement / delete) in oob; the app layer flushes that queue straight
 	// to the terminal between frames (it must bypass Bubble Tea's diffing).
 	style          ArtworkStyle
+	detail         coverDetail
 	kittyID        uint32
 	kittyReady     string // encoded off the UI loop, consumed on first placement
 	transmittedURL string // image URL already transmitted under kittyID
@@ -46,24 +53,12 @@ type Artwork struct {
 	// values mean "we weren't told", and the renderer falls back to blocks
 	// rather than guess. The field names say "sixel" because that tier came
 	// first; the plumbing is protocol-agnostic.
-	cellW, cellH int
-	originCol    int // 1-based column of the artwork content area
-	originRow    int // 1-based row of the artwork content area
-	sixelURL     string
-	sixelCols    int
-	sixelRows    int
-	sixelPayload string // encoded DCS for (sixelURL, sixelCols, sixelRows)
+	cellW, cellH         int
+	originCol, originRow int // 1-based origin of the artwork content area
+	wanted, encoded      inlineKey
+	sixelPayload         string
 
-	// What the panel currently needs encoded. Set by renderSixel, consumed by
-	// the app layer, which encodes off the event loop.
-	wantURL            string
-	wantCols, wantRows int
-	wantPxW, wantPxH   int
-
-	// The cursor-positioned payload and the screen rows it covers. The app
-	// redraws it whenever Bubble Tea rewrites any of those rows; which it does
-	// whole-line, so a change in the left or center column erases the pixels
-	// sharing that line.
+	// The cursor-positioned payload and the screen rows it covers.
 	drawSeq  string
 	drawRow  int
 	drawRows int
@@ -72,15 +67,22 @@ type Artwork struct {
 type rgbColor struct{ R, G, B uint8 }
 type ArtworkResult struct {
 	Img        image.Image
+	preview    image.Image
 	kittyReady string
-	Pixels     [][]rgbColor
-	Gray       [][]uint8
-	W, H       int
 	URL        string
 	Err        string
 }
 
 func NewArtwork() Artwork { return Artwork{} }
+
+// Invalidate both the cached drawing and any work for the previous
+// source or pixel geometry. An old request may finish after a round trip
+// to the same URL, so the URL alone cannot identify the current cover.
+func (a *Artwork) invalidate() {
+	a.revision++
+	a.clearSixelDraw()
+	a.wanted, a.encoded, a.sixelPayload = inlineKey{}, inlineKey{}, ""
+}
 
 // LoadURL returns whether a download is needed for this cover.
 func (a *Artwork) LoadURL(url string) bool {
@@ -91,50 +93,46 @@ func (a *Artwork) LoadURL(url string) bool {
 	}
 	a.imageURL = url
 	a.loading = url != ""
-	a.wantURL = ""
 	a.err = ""
 	a.img = nil
+	a.preview = nil
 	a.kittyReady = ""
+	a.invalidate()
 	return a.loading
 }
 
-// Sleeve uses the terminal's graphics protocol at both presentation sizes.
-// A tiny character approximation of a photograph is illegible. Keep the
-// listening header typographic when native graphics aren't available.
+// Sleeve keeps the same footprint during loading, playback and track changes.
+// A cover can always be drawn in cells, even in the small listening header.
 func (a *Artwork) Sleeve(th theme.Theme, width, height int, compact bool) string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.sleeve(th, width, height, compact)
+}
+
+func (a *Artwork) sleeve(th theme.Theme, width, height int, compact bool) string {
 	a.clearSixelDraw()
-	a.wantURL = ""
-	if a.img != nil {
+	a.wanted = inlineKey{}
+	if width <= 0 || height <= 0 {
+		return ""
+	}
+	a.light = th.Tier == theme.TierLight
+	if a.img != nil && !a.img.Bounds().Empty() {
 		switch a.style {
 		case StyleKitty:
 			return a.renderPlaceholders(width, height)
-		case StyleSixel:
-			if a.cellW > 0 && a.cellH > 0 {
-				return a.renderSixel(width, height)
-			}
-		case StyleITerm2:
-			return a.renderITerm2(width, height)
+		case StyleSixel, StyleITerm2:
+			return a.renderInline(width, height)
 		}
-		if !compact && height >= 9 {
-			if a.style == StyleBraille {
-				return a.renderBraille(width, height)
-			}
-			return a.renderBlocks(width, height)
-		}
+		return a.renderBlocks(width, height)
 	}
-	if compact {
-		return ""
-	}
-	if a.style == StyleKitty && !a.loading && height >= 6 {
+	if a.style == StyleKitty && !compact && !a.loading && height >= 6 {
 		// One stable ID across resizes and track changes. Never assign
 		// the illustration to a.img, which belongs to the cover loader.
 		if grid := a.placeKitty(vinyl(), "musictui:vinyl", width, height); grid != "" {
 			return grid
 		}
 	}
-	return record(th, width, height)
+	return a.drawCover(vinyl(), width, height)
 }
 
 func (a *Artwork) SetError(url, err string) {
@@ -145,6 +143,7 @@ func (a *Artwork) SetError(url, err string) {
 	}
 	a.err = err
 	a.loading = false
+	a.invalidate()
 }
 
 func (a *Artwork) SetFullImage(img image.Image, url string) {
@@ -158,11 +157,24 @@ func (a *Artwork) Prepare(r ArtworkResult) ArtworkResult {
 		return r
 	}
 	a.mu.RLock()
-	prepare := a.style == StyleKitty && a.imageURL == r.URL && a.transmittedURL != r.URL
+	style, current := a.style, a.imageURL == r.URL
+	prepare := style == StyleKitty && current && a.transmittedURL != r.URL
 	w, h := a.cellW, a.cellH
 	a.mu.RUnlock()
 	if prepare {
 		r.kittyReady = encodeKittyCover(r.Img, r.URL, w, h)
+	} else if current && style != StyleKitty && !r.Img.Bounds().Empty() {
+		b := r.Img.Bounds()
+		limit := 288.
+		if style == StyleMosaic {
+			// Leave room for the frame trim and a full cell's worth of
+			// samples. Avoid blurring a typical 500px cover twice.
+			limit = 512
+		}
+		r.preview = reduceCover(r.Img, limit/float64(max(b.Dx(), b.Dy())))
+		if style == StyleMosaic {
+			r.preview = trimCoverFrame(r.preview)
+		}
 	}
 	return r
 }
@@ -176,8 +188,11 @@ func (a *Artwork) SetResult(r ArtworkResult) bool {
 		return false
 	}
 	a.img = r.Img
+	a.preview = r.preview
 	a.kittyReady = r.kittyReady
 	a.loading = false
+	a.err = ""
+	a.invalidate()
 	return true
 }
 
@@ -188,16 +203,26 @@ func (a *Artwork) SetAlbumInfo(album, artist string) {
 	a.artist = artist
 }
 
-func (a *Artwork) SetImage(_ [][]rgbColor, _, _ int, _ string) {}
-func (a *Artwork) SetGray(_ [][]uint8, _, _ int, _ string)     {}
-func (a *Artwork) SetTrackInfo(_, _, _ string)                 {}
+func currentMosaicDetail() coverDetail {
+	return mosaicDetail(func() bool {
+		// Monochrome needs a complementary pattern for dark strokes.
+		// Not every octant has one in the font range we check.
+		return lipgloss.ColorProfile() != termenv.Ascii && hasOctantFont()
+	})
+}
 
 // SetStyle selects the artwork renderer. Call once at startup after
 // terminal detection (see DetectArtworkStyle).
 func (a *Artwork) SetStyle(s ArtworkStyle) {
+	detail := basicBlocks
+	if s == StyleMosaic {
+		detail = currentMosaicDetail()
+		artworkDebugf("mosaic: sextants=%t octants=%t", detail >= sextantMosaic, detail >= octantMosaic)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.style = s
+	a.style, a.detail = s, detail
+	a.invalidate()
 }
 
 // SetCellSize records the terminal's pixel-per-cell size, as reported by the
@@ -205,7 +230,31 @@ func (a *Artwork) SetStyle(s ArtworkStyle) {
 func (a *Artwork) SetCellSize(w, h int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.cellW, a.cellH = w, h
+	if w != a.cellW || h != a.cellH {
+		a.cellW, a.cellH = w, h
+		a.invalidate()
+	}
+}
+
+// SetBackground supplies the matte for translucent artwork. Fully transparent
+// cells stay unpainted so the terminal can show its own background through.
+func (a *Artwork) SetBackground(hex string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if c, err := colorful.Hex(hex); err == nil {
+		a.background = color.RGBAModel.Convert(c).(color.RGBA)
+		a.invalidate()
+	}
+}
+
+func (a *Artwork) matte() color.RGBA {
+	if a.background.A != 0 {
+		return a.background
+	}
+	if a.light {
+		return color.RGBA{255, 255, 255, 255}
+	}
+	return color.RGBA{A: 255}
 }
 
 // SetOrigin records where the artwork content area starts on screen, as a
@@ -228,36 +277,39 @@ func (a *Artwork) Origin() (col, row int) {
 	return a.originCol, a.originRow
 }
 
-// NativeGraphics is independent of whether the cover has finished
-// loading so a late image never shifts the spectrum.
-func (a *Artwork) NativeGraphics() bool {
+// SleeveWidth reserves a square cover and a one-column margin on each side.
+func (a *Artwork) SleeveWidth(rows int) int {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return a.style == StyleKitty || a.style == StyleITerm2 || (a.style == StyleSixel && a.cellW > 0 && a.cellH > 0)
+	return int(math.Ceil(float64(rows)*CellAspect(a.cellW, a.cellH))) + 2
 }
 
-func (a *Artwork) UsesKitty() bool {
+func (a *Artwork) Style() ArtworkStyle {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return a.style == StyleKitty
+	return a.style
 }
+
+func (a *Artwork) UsesKitty() bool { return a.Style() == StyleKitty }
 
 // UsesSixel reports whether the cover is painted as a sixel image, whose pixels
 // live outside the character grid and so need special care when the layout moves
 // (a full screen erase: some terminals never erase sixel pixels under text).
 // Deliberately false for StyleITerm2: iTerm2 binds image slices to the cells
 // they cover, so overwriting the cells erases them and no erase is needed.
-func (a *Artwork) UsesSixel() bool {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	return a.style == StyleSixel
-}
+func (a *Artwork) UsesSixel() bool { return a.Style() == StyleSixel }
 
 // SixelWork is a cover that needs encoding for the panel's current geometry.
 // Style selects the wire format: a sixel DCS sized in pixels (PxW/PxH), or an
 // iTerm2 OSC 1337 File= sized in cells (Cols/Rows, PxW/PxH unused).
 type SixelWork struct {
-	Img        image.Image
+	Img image.Image
+	inlineKey
+}
+
+type inlineKey struct {
+	revision   uint64
+	background color.RGBA
 	URL        string
 	Style      ArtworkStyle
 	PxW, PxH   int
@@ -268,37 +320,31 @@ type SixelWork struct {
 //
 // Encoding costs tens of milliseconds; far too long for View, which runs on
 // the event loop. The app performs it in a command and returns the payload via
-// SetSixelPayload. Until then the panel shows blank cells rather than freezing
-// the app, and a resize that supersedes the request simply changes what's
-// pending (MUS-29).
+// SetSixelPayload. Until then the panel shows a drawn preview. A resize that
+// supersedes the request simply changes what's pending (MUS-29).
 func (a *Artwork) PendingSixel() (SixelWork, bool) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	if (a.style != StyleSixel && a.style != StyleITerm2) || a.img == nil ||
-		a.wantURL == "" || a.wantCols <= 0 || a.wantRows <= 0 {
+	if a.wanted.URL == "" || a.wanted == a.encoded {
 		return SixelWork{}, false
 	}
-	if a.sixelPayload != "" && a.sixelURL == a.wantURL &&
-		a.sixelCols == a.wantCols && a.sixelRows == a.wantRows {
-		return SixelWork{}, false // already have it
-	}
-	return SixelWork{
-		Img: a.img, URL: a.wantURL, Style: a.style,
-		PxW: a.wantPxW, PxH: a.wantPxH,
-		Cols: a.wantCols, Rows: a.wantRows,
-	}, true
+	return SixelWork{Img: a.img, inlineKey: a.wanted}, true
 }
 
 // SetSixelPayload installs an encoded cover. A payload whose geometry no longer
 // matches what the panel wants (the window was resized while it encoded) is
-// dropped, and the next frame asks again. Reports whether it was accepted.
-func (a *Artwork) SetSixelPayload(url string, cols, rows int, payload string) bool {
+// dropped, and the next frame asks again. An empty payload records a failed
+// encode for this geometry. Keep the drawing instead of retrying on each tick.
+func (a *Artwork) SetSixelPayload(w SixelWork, payload string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if payload == "" || url != a.wantURL || cols != a.wantCols || rows != a.wantRows {
+	if w.URL == "" || w.inlineKey != a.wanted {
 		return false
 	}
-	a.sixelURL, a.sixelCols, a.sixelRows, a.sixelPayload = url, cols, rows, payload
+	if payload == "" {
+		artworkDebugf("%s: encoding failed at %dx%d, keeping the drawn cover", a.style, w.Cols, w.Rows)
+	}
+	a.encoded, a.sixelPayload = w.inlineKey, payload
 	return true
 }
 
@@ -307,17 +353,18 @@ func (a *Artwork) SetSixelPayload(url string, cols, rows int, payload string) bo
 // touches nothing on the Artwork.
 func EncodeSixel(w SixelWork) (string, error) {
 	if w.Style == StyleITerm2 {
+		// JPEG cannot carry the transparent parts of a station logo.
+		if img, ok := w.Img.(interface{ Opaque() bool }); !ok || !img.Opaque() {
+			b := w.Img.Bounds()
+			w.Img = scaleToRGBA(w.Img, b.Dx(), b.Dy(), w.background)
+		}
 		return iterm2Encode(w.Img, w.Cols, w.Rows)
 	}
-	return sixelEncode(w.Img, w.PxW, w.PxH)
+	return sixelEncode(w.Img, w.PxW, w.PxH, w.background)
 }
 
 // SixelDraw returns the cursor-positioned payload for the current cover and the
-// 1-based screen rows it covers. Empty when nothing is drawn with sixel.
-//
-// Bubble Tea's line diff rewrites a whole line whenever any column on it
-// changes, which erases pixels sharing that line; so the app repaints the
-// image whenever one of these rows is rewritten.
+// 1-based screen rows it covers. Empty when no inline image is visible.
 func (a *Artwork) SixelDraw() (seq string, row, rows int) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
@@ -329,8 +376,7 @@ func (a *Artwork) clearSixelDraw() {
 	a.drawSeq, a.drawRow, a.drawRows = "", 0, 0
 }
 
-// TakeOOB drains the queued graphics escapes; kitty protocol payloads or a
-// cursor-positioned sixel image. The app layer writes them directly to the
+// TakeOOB drains the queued Kitty commands. The app writes them directly to the
 // terminal (out of band of Bubble Tea's renderer): they carry image data, not
 // visible text, so they must not be diffed, cached, or truncated like view
 // content.
@@ -362,21 +408,12 @@ func FetchArtwork(url string) ArtworkResult {
 	return ArtworkResult{Img: img, URL: url}
 }
 
-// Signature returns a string that changes whenever View's output would change,
-// for cache keying. It captures the async load transition (loading → img), so a
-// cached render is replaced the moment the album art finishes downloading.
-func (a *Artwork) Signature() string {
+// Revision identifies the current sleeve without copying URLs or metadata
+// into a cache key every animation frame.
+func (a *Artwork) Revision() uint64 {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	loaded := '0'
-	if a.img != nil {
-		loaded = '1'
-	}
-	ld := '0'
-	if a.loading {
-		ld = '1'
-	}
-	return string(ld) + string(loaded) + "|" + a.imageURL + "|" + a.err + "|" + a.albumName + "|" + a.artist
+	return a.revision
 }
 
 func (a *Artwork) View(th theme.Theme, width, height int) string {
@@ -395,33 +432,12 @@ func (a *Artwork) View(th theme.Theme, width, height int) string {
 	if a.err != "" {
 		return cText(lipgloss.NewStyle().Foreground(th.Error).Render(a.err), width, height)
 	}
-	if a.img == nil {
-		return record(th, width, height)
+	if a.img == nil || height < 6 {
+		return a.sleeve(th, width, height, false)
 	}
 
 	// Reserve bottom 3 lines for album info
-	infoLines := 3
-	imgHeight := height - infoLines
-	if imgHeight < 3 {
-		imgHeight = 3
-	}
-
-	var imgStr string
-	switch a.style {
-	case StyleKitty:
-		a.clearSixelDraw()
-		imgStr = a.renderPlaceholders(width, imgHeight)
-	case StyleSixel:
-		imgStr = a.renderSixel(width, imgHeight)
-	case StyleITerm2:
-		imgStr = a.renderITerm2(width, imgHeight)
-	case StyleBraille:
-		a.clearSixelDraw()
-		imgStr = a.renderBraille(width, imgHeight)
-	default:
-		a.clearSixelDraw()
-		imgStr = a.renderBlocks(width, imgHeight)
-	}
+	imgStr := a.sleeve(th, width, height-3, false)
 
 	// Album info text
 	maxW := width - 2
@@ -509,554 +525,405 @@ func (a *Artwork) placeKitty(img image.Image, url string, width, height int) str
 	return strings.Join(rows, "\n")
 }
 
-// renderSixel paints the cover as real pixels via a sixel DCS payload, and
-// returns the blank cells the image sits on. Caller must hold a.mu.
-//
-// The payload is memoized on (image, grid size) because encoding a cover costs
-// milliseconds, but it is re-queued on EVERY call. A call means the artwork
-// panel is being re-rendered, which means Bubble Tea is about to repaint those
-// cells and wipe the pixels; so the image has to be drawn again behind it. On
-// a view-cache hit this function never runs and the pixels simply persist.
-//
-// Falls back to blocks whenever we lack something we'd otherwise have to guess:
-// the terminal's cell size, or the panel's screen position.
-func (a *Artwork) renderSixel(width, height int) string {
-	a.clearSixelDraw() // republished below; every early return leaves it cleared
-	if a.cellW <= 0 || a.cellH <= 0 || a.originCol <= 0 || a.originRow <= 0 {
-		return a.renderBlocks(width, height)
+// CellAspect is the number of columns that occupy the height of one row.
+// Assume the usual 1:2 cell when the terminal doesn't report pixel sizes.
+func CellAspect(w, h int) float64 {
+	if w <= 0 || h <= 0 {
+		return 2
 	}
-	bounds := a.img.Bounds()
-	srcW := bounds.Dx()
-	srcH := bounds.Dy()
-	if srcW == 0 || srcH == 0 {
-		return ""
-	}
-	charW := width - 2
-	charH := height
-	if charW < 1 || charH < 1 {
-		return a.renderBlocks(width, height)
-	}
-
-	// Fit the cover inside the panel's true pixel box, then snap down to whole
-	// cells so the image can never bleed into a neighbouring cell.
-	boxW := charW * a.cellW
-	boxH := charH * a.cellH
-	scale := float64(srcW) / float64(boxW)
-	if s := float64(srcH) / float64(boxH); s > scale {
-		scale = s
-	}
-	cellsW := int(float64(srcW)/scale) / a.cellW
-	cellsH := int(float64(srcH)/scale) / a.cellH
-	if cellsW < 1 {
-		cellsW = 1
-	}
-	if cellsH < 1 {
-		cellsH = 1
-	}
-	pxW := cellsW * a.cellW
-	pxH := cellsH * a.cellH
-
-	leftPad := (width - cellsW) / 2
-	if leftPad < 0 {
-		leftPad = 0
-	}
-	topPad := (height - cellsH) / 2
-	if topPad < 0 {
-		topPad = 0
-	}
-
-	// Record what the panel needs. Encoding a cover costs ~40ms, and View runs
-	// on Bubble Tea's event loop; doing it here froze the whole app for a
-	// frame, and a resize drag (one geometry per pixel of travel) jammed the
-	// loop solid. The app layer encodes asynchronously and hands the payload
-	// back via SetSixelPayload (MUS-29).
-	a.wantURL, a.wantCols, a.wantRows = a.imageURL, cellsW, cellsH
-	a.wantPxW, a.wantPxH = pxW, pxH
-
-	if a.sixelPayload == "" || a.sixelURL != a.imageURL ||
-		a.sixelCols != cellsW || a.sixelRows != cellsH {
-		return blankRows(topPad, leftPad, cellsW, cellsH) // not encoded yet
-	}
-
-	// Publish the draw for the app layer, which decides when the pixels need
-	// repainting. Writing it here would be one frame too early anyway.
-	a.drawSeq = sixelAt(a.originRow+topPad, a.originCol+leftPad, a.sixelPayload)
-	a.drawRow = a.originRow + topPad
-	a.drawRows = cellsH
-
-	return blankRows(topPad, leftPad, cellsW, cellsH)
+	return float64(h) / float64(w)
 }
 
-// renderITerm2 paints the cover as real pixels via iTerm2's OSC 1337 File=
-// protocol, and returns the blank cells the image sits on. Caller must hold
-// a.mu.
-//
-// Same contract as renderSixel: the payload is encoded off the event loop
-// (PendingSixel/SetSixelPayload) and the draw republished on every call, but
-// the geometry differs: the protocol is sized in character cells, so the cover
-// is fitted with the 1-wide × 2-tall cell assumption every character renderer
-// uses, and the terminal's pixel cell size is not needed at all. That is the
-// point of this tier: iTerm2 reports no usable cell size (MUS-30).
-//
-// Falls back to blocks only when the panel's screen position is unknown.
-func (a *Artwork) renderITerm2(width, height int) string {
-	a.clearSixelDraw() // republished below; every early return leaves it cleared
-	if a.originCol <= 0 || a.originRow <= 0 {
-		return a.renderBlocks(width, height)
-	}
-	bounds := a.img.Bounds()
-	srcW := bounds.Dx()
-	srcH := bounds.Dy()
-	if srcW == 0 || srcH == 0 {
-		return ""
-	}
-	charW := width - 2
-	charH := height
-	if charW < 1 || charH < 1 {
+// Fit to the terminal's physical rectangle. Round the shorter side to the
+// nearest cell so a small square doesn't lose a full row to a fraction.
+func (a *Artwork) grid(img image.Image, width, height int) (cols, rows, left, top int) {
+	b := img.Bounds()
+	ratio := CellAspect(a.cellW, a.cellH) * float64(b.Dx()) / float64(b.Dy())
+	limit := max(1, width-2)
+	cols = max(1, min(limit, int(math.Round(float64(height)*ratio))))
+	rows = max(1, min(height, int(math.Round(float64(limit)/ratio))))
+	return cols, rows, (width - cols) / 2, (height - rows) / 2
+}
+
+// InlineBlank is a one-column, non-breaking space. A distinct blank keeps
+// the diff from erasing through a cover with a clear-to-end-of-line. When
+// these cells are rewritten TermWriter can recognize them in the frame.
+const InlineBlank = "\u00a0"
+
+// Sixel and iTerm2 are painted at the cursor. Draw the same cover in cells
+// until the asynchronous encoder has an image for this exact size. Only then
+// reserve blank cells to receive the pixels from TermWriter.
+func (a *Artwork) renderInline(width, height int) string {
+	if a.originCol <= 0 || a.originRow <= 0 ||
+		(a.style == StyleSixel && (a.cellW <= 0 || a.cellH <= 0)) {
 		return a.renderBlocks(width, height)
 	}
 
-	// Fit the cover into the panel treating cells as 1×2 units, exactly like
-	// renderPlaceholders: iTerm2 then scales the image to that cell box.
-	scale := float64(srcW) / float64(charW)
-	if s := float64(srcH) / float64(charH*2); s > scale {
-		scale = s
+	cols, rows, left, top := a.grid(a.img, width, height)
+	a.wanted = inlineKey{revision: a.revision, background: a.matte(), URL: a.imageURL, Style: a.style, Cols: cols, Rows: rows}
+	if a.style == StyleSixel {
+		a.wanted.PxW, a.wanted.PxH = cols*a.cellW, rows*a.cellH
 	}
-	cellsW := int(float64(srcW) / scale)
-	cellsH := int(float64(srcH) / scale / 2)
-	if cellsW < 1 {
-		cellsW = 1
+	if a.sixelPayload == "" || a.wanted != a.encoded {
+		return a.renderBlocks(width, height)
 	}
-	if cellsH < 1 {
-		cellsH = 1
-	}
-
-	leftPad := (width - cellsW) / 2
-	if leftPad < 0 {
-		leftPad = 0
-	}
-	topPad := (height - cellsH) / 2
-	if topPad < 0 {
-		topPad = 0
-	}
-
-	// Record what the panel needs; the app layer encodes it asynchronously
-	// (PNG + base64 of a full cover is the same "tens of milliseconds" class
-	// as a sixel encode: too slow for View, which runs on the event loop).
-	a.wantURL, a.wantCols, a.wantRows = a.imageURL, cellsW, cellsH
-	a.wantPxW, a.wantPxH = 0, 0 // cell-sized protocol; pixels unused
-
-	if a.sixelPayload == "" || a.sixelURL != a.imageURL ||
-		a.sixelCols != cellsW || a.sixelRows != cellsH {
-		return blankRows(topPad, leftPad, cellsW, cellsH) // not encoded yet
-	}
-
-	// Publish the draw for the app layer, which decides when the pixels need
-	// repainting: the same clobber-repaint dance as sixel.
-	a.drawSeq = sixelAt(a.originRow+topPad, a.originCol+leftPad, a.sixelPayload)
-	a.drawRow = a.originRow + topPad
-	a.drawRows = cellsH
-
-	return blankRows(topPad, leftPad, cellsW, cellsH)
+	a.drawRow, a.drawRows = a.originRow+top, rows
+	a.drawSeq = sixelAt(a.drawRow, a.originCol+left, a.sixelPayload)
+	blank := strings.Repeat(" ", left) + strings.Repeat(InlineBlank, cols)
+	return strings.Repeat("\n", top) + strings.Repeat(blank+"\n", rows-1) + blank
 }
 
-// blankRows are the cells beneath the pixels. Identical every frame, so once
-// painted Bubble Tea's line diff leaves them (and the image) alone.
-func blankRows(topPad, leftPad, cellsW, cellsH int) string {
-	rows := make([]string, 0, topPad+cellsH)
-	for i := 0; i < topPad; i++ {
-		rows = append(rows, "")
-	}
-	blank := strings.Repeat(" ", leftPad+cellsW)
-	for r := 0; r < cellsH; r++ {
-		rows = append(rows, blank)
-	}
-	return strings.Join(rows, "\n")
-}
-
-// renderBraille draws the artwork as colored braille over a painted
-// background: each character cell carries a 2×4 grid of image pixels (the
-// same spatial detail as the original dot-matrix renderer). The eight
-// subpixels are split into bright/dark clusters by luminance; the braille
-// glyph paints the bright cluster in the foreground color while the
-// BACKGROUND color carries the dark cluster; so, unlike the original
-// braille renderer, dark regions are solid color rather than holes, and
-// each cell shows two true colors instead of one. Near-uniform cells render
-// as a full block (█) to avoid dot texture in flat areas. Downscaling
-// box-filters the source to avoid sampling noise.
-func (a *Artwork) renderBraille(width, height int) string {
-	bounds := a.img.Bounds()
-	srcW := bounds.Dx()
-	srcH := bounds.Dy()
-	if srcW == 0 || srcH == 0 {
-		return ""
-	}
-
-	// Terminal cells are ~1:2 (w:h). In "units" where a cell is 1 wide ×
-	// 2 tall, braille subpixels (2×4 per cell) are 0.5 × 0.5 units; square,
-	// so the cover keeps its aspect ratio.
-	charW := width - 2
-	charH := height
-	unitW := float64(charW)
-	unitH := float64(charH * 2)
-
-	scale := float64(srcW) / unitW
-	if s := float64(srcH) / unitH; s > scale {
-		scale = s
-	}
-	cellsW := int(float64(srcW) / scale)
-	cellsH := int(float64(srcH) / scale / 2)
-	if cellsW < 1 {
-		cellsW = 1
-	}
-	if cellsH < 1 {
-		cellsH = 1
-	}
-
-	// 2×4 subpixels per cell.
-	px := boxScale(a.img, cellsW*2, cellsH*4)
-
-	leftPad := (width - cellsW) / 2
-	if leftPad < 0 {
-		leftPad = 0
-	}
-	topPad := (height - cellsH) / 2
-	if topPad < 0 {
-		topPad = 0
-	}
-	padStr := strings.Repeat(" ", leftPad)
-
-	// Styles repeat heavily across cells (flat color areas); cache them.
-	styles := make(map[uint64]lipgloss.Style)
-	styleFor := func(fg, bg rgbColor) lipgloss.Style {
-		key := uint64(fg.R)<<40 | uint64(fg.G)<<32 | uint64(fg.B)<<24 |
-			uint64(bg.R)<<16 | uint64(bg.G)<<8 | uint64(bg.B)
-		st, ok := styles[key]
-		if !ok {
-			st = lipgloss.NewStyle().
-				Foreground(lipgloss.Color(fmt.Sprintf("#%02x%02x%02x", fg.R, fg.G, fg.B))).
-				Background(lipgloss.Color(fmt.Sprintf("#%02x%02x%02x", bg.R, bg.G, bg.B)))
-			styles[key] = st
-		}
-		return st
-	}
-
-	lum := func(c rgbColor) float64 {
-		return 0.299*float64(c.R) + 0.587*float64(c.G) + 0.114*float64(c.B)
-	}
-
-	// Braille dot bit layout: dots 1-3 = left column rows 0-2 (bits 0-2),
-	// dots 4-6 = right column rows 0-2 (bits 3-5), dot 7 = left row 3
-	// (bit 6), dot 8 = right row 3 (bit 7).
-	brailleBit := func(dx, dy int) int {
-		switch {
-		case dx == 0 && dy < 3:
-			return dy
-		case dx == 1 && dy < 3:
-			return dy + 3
-		case dx == 0:
-			return 6
-		default:
-			return 7
-		}
-	}
-
-	var rows []string
-	for i := 0; i < topPad; i++ {
-		rows = append(rows, "")
-	}
-	for cy := 0; cy < cellsH; cy++ {
-		var line strings.Builder
-		line.WriteString(padStr)
-		for cx := 0; cx < cellsW; cx++ {
-			// Cell stats first: mean/min/max luminance and the overall average
-			// color, so the flat-cell path never touches cluster division.
-			var mean float64
-			var minL, maxL float64 = 256, -1
-			var allSum [3]uint64
-			for dy := 0; dy < 4; dy++ {
-				for dx := 0; dx < 2; dx++ {
-					c := px[cy*4+dy][cx*2+dx]
-					l := lum(c)
-					mean += l
-					if l < minL {
-						minL = l
-					}
-					if l > maxL {
-						maxL = l
-					}
-					allSum[0] += uint64(c.R)
-					allSum[1] += uint64(c.G)
-					allSum[2] += uint64(c.B)
-				}
-			}
-			mean /= 8
-			avg := rgbColor{uint8(allSum[0] / 8), uint8(allSum[1] / 8), uint8(allSum[2] / 8)}
-
-			// Near-uniform cell: a solid block in the average color reads
-			// cleaner than dots: and skips clustering entirely.
-			if maxL-minL < 10 {
-				line.WriteString(styleFor(avg, avg).Render("█"))
-				continue
-			}
-
-			var mask int
-			var fgSum, bgSum [3]uint64
-			var fgN, bgN uint64
-			for dy := 0; dy < 4; dy++ {
-				for dx := 0; dx < 2; dx++ {
-					c := px[cy*4+dy][cx*2+dx]
-					if lum(c) >= mean {
-						mask |= 1 << brailleBit(dx, dy)
-						fgSum[0] += uint64(c.R)
-						fgSum[1] += uint64(c.G)
-						fgSum[2] += uint64(c.B)
-						fgN++
-					} else {
-						bgSum[0] += uint64(c.R)
-						bgSum[1] += uint64(c.G)
-						bgSum[2] += uint64(c.B)
-						bgN++
-					}
-				}
-			}
-			// Floating-point guard: with near-equal values the mean can land
-			// a hair above every sample (1 ULP), leaving a cluster empty;
-			// this was an integer divide-by-zero panic on resize. Render the
-			// cell solid instead.
-			if fgN == 0 || bgN == 0 {
-				line.WriteString(styleFor(avg, avg).Render("█"))
-				continue
-			}
-
-			fg := rgbColor{uint8(fgSum[0] / fgN), uint8(fgSum[1] / fgN), uint8(fgSum[2] / fgN)}
-			bg := rgbColor{uint8(bgSum[0] / bgN), uint8(bgSum[1] / bgN), uint8(bgSum[2] / bgN)}
-			line.WriteString(styleFor(fg, bg).Render(string(rune(0x2800 + mask))))
-		}
-		rows = append(rows, line.String())
-	}
-	return strings.Join(rows, "\n")
-}
-
-// quadrantChars maps a 4-bit subpixel mask (TL=8, TR=4, BL=2, BR=1) to the
-// block element whose painted quadrants match the set bits.
-var quadrantChars = [16]string{
-	" ", "▗", "▖", "▄", "▝", "▐", "▞", "▟",
-	"▘", "▚", "▌", "▙", "▀", "▜", "▛", "█",
-}
-
-// renderBlocks draws the artwork with quadrant block elements, choosing each
-// cell's glyph by error minimization (chafa-style): every fg/bg partition of
-// the cell's 2×2 subpixels is scored by squared color error against the two
-// cluster averages, and the best-fitting partition wins. Flat cells render
-// as a solid block. This is the default fallback for terminals without
-// kitty-graphics support: photographs read smoother than dot-based braille.
 func (a *Artwork) renderBlocks(width, height int) string {
-	bounds := a.img.Bounds()
-	srcW := bounds.Dx()
-	srcH := bounds.Dy()
-	if srcW == 0 || srcH == 0 {
+	img := a.preview
+	if img == nil {
+		img = a.img
+	}
+	return a.drawCover(img, width, height)
+}
+
+// A wide, plain frame can consume several rows of a small drawing. Give
+// some of that space back to the subject, retaining at least a quarter of
+// the frame. Inspect every pixel in each ring, including near the corners.
+// The original cover, transparent edges and wide logos stay intact.
+func trimCoverFrame(img image.Image) image.Image {
+	src, ok := img.(interface {
+		image.RGBA64Image
+		SubImage(image.Rectangle) image.Image
+	})
+	b := img.Bounds()
+	side := min(b.Dx(), b.Dy())
+	if !ok || side < 48 || max(b.Dx(), b.Dy())-side > side/20 {
+		return img
+	}
+	base := src.RGBA64At(b.Min.X, b.Min.Y)
+	if base.A != 0xffff {
+		return img
+	}
+	// RGBA64At avoids allocating a color interface for each sample.
+	plain := func(x, y int) bool {
+		p := src.RGBA64At(x, y)
+		// Allow for small variations in JPEG backgrounds.
+		const tolerance = 8 * 257
+		return p.A == base.A && max(base.R, p.R)-min(base.R, p.R) <= tolerance &&
+			max(base.G, p.G)-min(base.G, p.G) <= tolerance && max(base.B, p.B)-min(base.B, p.B) <= tolerance
+	}
+	margin := 0
+edges:
+	for ; margin < side/8; margin++ {
+		edge := b.Inset(margin)
+		for x := edge.Min.X; x < edge.Max.X; x++ {
+			if !plain(x, edge.Min.Y) || !plain(x, edge.Max.Y-1) {
+				break edges
+			}
+		}
+		for y := edge.Min.Y + 1; y < edge.Max.Y-1; y++ {
+			if !plain(edge.Min.X, y) || !plain(edge.Max.X-1, y) {
+				break edges
+			}
+		}
+	}
+	if margin < side/18 || margin == side/8 {
+		return img
+	}
+	return src.SubImage(b.Inset(min(side/14, margin*3/4)))
+}
+
+// Resample the entire image together so edges cross cells cleanly.
+func (a *Artwork) drawCover(img image.Image, width, height int) string {
+	if width <= 0 || height <= 0 || img == nil || img.Bounds().Empty() {
 		return ""
 	}
-
-	// Cells are 1×2 units; quadrant subpixels are 0.5×1 units (1:2 regions
-	// of the source, which the box filter absorbs).
-	charW := width - 2
-	charH := height
-	scale := float64(srcW) / float64(charW)
-	if s := float64(srcH) / float64(charH*2); s > scale {
-		scale = s
+	cols, rows, left, top := a.grid(img, width, height)
+	sx, sy := a.sampleSize()
+	samples := image.NewRGBA(image.Rect(0, 0, cols*sx, rows*sy))
+	filter := draw.BiLinear
+	if a.style == StyleMosaic {
+		filter = draw.CatmullRom
 	}
-	cellsW := int(float64(srcW) / scale)
-	cellsH := int(float64(srcH) / scale / 2)
-	if cellsW < 1 {
-		cellsW = 1
+	filter.Scale(samples, samples.Bounds(), img, img.Bounds(), draw.Src, nil)
+	if a.style == StyleMosaic {
+		samples = sharpenCover(samples, max(1, sy/5))
 	}
-	if cellsH < 1 {
-		cellsH = 1
-	}
-
-	px := boxScale(a.img, cellsW*2, cellsH*2)
-
-	leftPad := (width - cellsW) / 2
-	if leftPad < 0 {
-		leftPad = 0
-	}
-	topPad := (height - cellsH) / 2
-	if topPad < 0 {
-		topPad = 0
-	}
-	padStr := strings.Repeat(" ", leftPad)
-
-	styles := make(map[uint64]lipgloss.Style)
-	styleFor := func(fg, bg rgbColor) lipgloss.Style {
-		key := uint64(fg.R)<<40 | uint64(fg.G)<<32 | uint64(fg.B)<<24 |
-			uint64(bg.R)<<16 | uint64(bg.G)<<8 | uint64(bg.B)
-		st, ok := styles[key]
-		if !ok {
-			st = lipgloss.NewStyle().
-				Foreground(lipgloss.Color(fmt.Sprintf("#%02x%02x%02x", fg.R, fg.G, fg.B))).
-				Background(lipgloss.Color(fmt.Sprintf("#%02x%02x%02x", bg.R, bg.G, bg.B)))
-			styles[key] = st
-		}
-		return st
-	}
-
-	dist2 := func(a, b rgbColor) float64 {
-		dr := float64(a.R) - float64(b.R)
-		dg := float64(a.G) - float64(b.G)
-		db := float64(a.B) - float64(b.B)
-		return dr*dr + dg*dg + db*db
-	}
-
-	var rows []string
-	for i := 0; i < topPad; i++ {
-		rows = append(rows, "")
-	}
-	for cy := 0; cy < cellsH; cy++ {
-		var line strings.Builder
-		line.WriteString(padStr)
-		for cx := 0; cx < cellsW; cx++ {
-			// Subpixels in mask-bit order: TL(8), TR(4), BL(2), BR(1).
-			quad := [4]rgbColor{
-				px[cy*2][cx*2], px[cy*2][cx*2+1],
-				px[cy*2+1][cx*2], px[cy*2+1][cx*2+1],
-			}
-
-			bestMask, bestErr := 15, -1.0
-			var bestFg, bestBg rgbColor
-			// Masks 8..15 cover every partition once (lower masks are the
-			// same split with fg/bg swapped, i.e. the complementary glyph).
-			// Iterate from 15 down so error ties (flat cells tie at zero
-			// across all partitions) resolve to the solid block.
-			for mask := 15; mask >= 8; mask-- {
-				var fgSum, bgSum [3]float64
-				var fgN, bgN float64
-				for i, c := range quad {
-					if mask&(8>>i) != 0 {
-						fgSum[0] += float64(c.R)
-						fgSum[1] += float64(c.G)
-						fgSum[2] += float64(c.B)
-						fgN++
-					} else {
-						bgSum[0] += float64(c.R)
-						bgSum[1] += float64(c.G)
-						bgSum[2] += float64(c.B)
-						bgN++
-					}
-				}
-				fg := rgbColor{uint8(fgSum[0] / fgN), uint8(fgSum[1] / fgN), uint8(fgSum[2] / fgN)}
-				bg := fg
-				if bgN > 0 {
-					bg = rgbColor{uint8(bgSum[0] / bgN), uint8(bgSum[1] / bgN), uint8(bgSum[2] / bgN)}
-				}
-				var err float64
-				for i, c := range quad {
-					if mask&(8>>i) != 0 {
-						err += dist2(c, fg)
-					} else {
-						err += dist2(c, bg)
-					}
-				}
-				if bestErr < 0 || err < bestErr {
-					bestErr = err
-					bestMask = mask
-					bestFg, bestBg = fg, bg
-				}
-			}
-			line.WriteString(styleFor(bestFg, bestBg).Render(quadrantChars[bestMask]))
-		}
-		rows = append(rows, line.String())
-	}
-	return strings.Join(rows, "\n")
-}
-
-// boxScale downscales img to dstW×dstH by averaging every source pixel that
-// falls in each target cell (box filter); smooth and free of the aliasing a
-// single-sample (nearest-neighbor) scale produces.
-func boxScale(img image.Image, dstW, dstH int) [][]rgbColor {
-	bounds := img.Bounds()
-	srcW := bounds.Dx()
-	srcH := bounds.Dy()
-
-	out := make([][]rgbColor, dstH)
-	for y := 0; y < dstH; y++ {
-		out[y] = make([]rgbColor, dstW)
-		sy0 := y * srcH / dstH
-		sy1 := (y + 1) * srcH / dstH
-		if sy1 <= sy0 {
-			sy1 = sy0 + 1
-		}
-		for x := 0; x < dstW; x++ {
-			sx0 := x * srcW / dstW
-			sx1 := (x + 1) * srcW / dstW
-			if sx1 <= sx0 {
-				sx1 = sx0 + 1
-			}
-			var rSum, gSum, bSum, n uint64
-			for sy := sy0; sy < sy1; sy++ {
-				for sx := sx0; sx < sx1; sx++ {
-					r, g, b, _ := img.At(bounds.Min.X+sx, bounds.Min.Y+sy).RGBA()
-					rSum += uint64(r >> 8)
-					gSum += uint64(g >> 8)
-					bSum += uint64(b >> 8)
-					n++
-				}
-			}
-			out[y][x] = rgbColor{uint8(rSum / n), uint8(gSum / n), uint8(bSum / n)}
-		}
-	}
-	return out
-}
-
-// A small pressed record fills a missing sleeve. The rings compensate
-// for the roughly 2:1 aspect ratio of terminal cells.
-// Sample a pair of points per character. Opposed reflections brighten
-// the spiral grooves and a separate dye gradient colors the paper label.
-func record(th theme.Theme, width, height int) string {
-	n := min(height, (width-2)/2)
-	if n < 3 {
-		return cText("♫", width, height)
-	}
-	sample := func(x, y float64) lipgloss.Color {
-		r := math.Hypot(x, y)
-		if r > 1 {
-			return ""
-		}
-		if r < .078 {
-			return th.BaseBg
-		}
-		if r < .34 {
-			return blendTint(th.AccentDim, th.Success, .52+1.2*y-.45*x)
-		}
-		if r > .96 || (r > .36 && r < .385) {
-			return th.FgMuted
-		}
-		angle := math.Atan2(y, x)
-		light := math.Pow(math.Cos(angle+.86), 12)
-		t := .19 + .53*light + .082*math.Cos(3.2*r*float64(n)+angle)
-		return blendTint(th.BaseBg, th.Accent, t)
-	}
-	rows := make([]string, n)
+	profile := lipgloss.ColorProfile()
+	bg := a.matte()
+	tile := make([]rgbColor, sx*sy)
+	var out strings.Builder
+	pad := strings.Repeat(" ", left)
+	out.WriteString(strings.Repeat("\n", top))
 	for y := range rows {
-		var line strings.Builder
-		line.WriteString(strings.Repeat(" ", (width-n*2)/2))
-		for x := range 2 * n {
-			dx, dy := (float64(x-n)+.5)/float64(n), (float64(2*y-n)+.5)/float64(n)
-			top, bottom := sample(dx, dy), sample(dx, dy+1/float64(n))
-			pen := lipgloss.NewStyle()
-			switch {
-			case top == "" && bottom == "":
-				line.WriteByte(' ')
-			case top == "":
-				line.WriteString(pen.Foreground(bottom).Render("▄"))
-			case bottom == "":
-				line.WriteString(pen.Foreground(top).Render("▀"))
+		if y > 0 {
+			out.WriteByte('\n')
+		}
+		out.WriteString(pad)
+		var prev coverCell
+		for x := range cols {
+			visible := false
+			for j := range sy {
+				for i := range sx {
+					p := samples.RGBAAt(x*sx+i, y*sy+j)
+					visible = visible || p.A != 0
+					// RGBA is premultiplied. Flatten translucent edges over
+					// the terminal color, not a black box around a station logo.
+					alpha := int(255 - p.A)
+					tile[j*sx+i] = rgbColor{
+						p.R + uint8(int(bg.R)*alpha/255),
+						p.G + uint8(int(bg.G)*alpha/255),
+						p.B + uint8(int(bg.B)*alpha/255),
+					}
+				}
+			}
+			if !visible {
+				if prev.glyph != 0 {
+					out.WriteString("\x1b[0m")
+					prev = coverCell{}
+				}
+				out.WriteByte(' ')
+				continue
+			}
+			var cell coverCell
+			if a.style == StyleBraille {
+				cell = brailleCell(tile)
+			} else {
+				cell = fitCell(tile, sx, sy, a.detail)
+			}
+			switch profile {
+			case termenv.Ascii:
+				out.WriteRune(cell.mono(a.light, tile))
+			case termenv.TrueColor:
+				// Change both colors in a single SGR. Reset at the boundary
+				// of a run, never let a painted cell tint the rest of a row.
+				if prev.glyph == 0 || cell.fg != prev.fg || cell.bg != prev.bg {
+					fmt.Fprintf(&out, "\x1b[38;2;%d;%d;%d;48;2;%d;%d;%dm",
+						cell.fg.R, cell.fg.G, cell.fg.B, cell.bg.R, cell.bg.G, cell.bg.B)
+				}
+				out.WriteRune(cell.glyph)
+				prev = cell
 			default:
-				line.WriteString(pen.Foreground(top).Background(bottom).Render("▀"))
+				glyph, fg, bg := cell.indexed(profile, tile)
+				out.WriteString(lipgloss.NewStyle().Foreground(fg).Background(bg).Render(string(glyph)))
 			}
 		}
-		rows[y] = line.String()
+		if prev.glyph != 0 {
+			out.WriteString("\x1b[0m")
+		}
 	}
-	return lipgloss.PlaceVertical(height, lipgloss.Center, strings.Join(rows, "\n"))
+	return out.String()
+}
+
+type coverCell struct {
+	glyph  rune
+	fg, bg rgbColor
+}
+
+func (c rgbColor) luma() int {
+	return (54*int(c.R) + 183*int(c.G) + 19*int(c.B)) >> 8
+}
+
+// Without color, two equally bright regions collapse into the same ink.
+// Use density for tone and keep the actual contours at high-contrast edges.
+func (c coverCell) mono(light bool, pixels []rgbColor) rune {
+	f, b := c.fg.luma(), c.bg.luma()
+	if light {
+		f, b = 255-f, 255-b
+	}
+	if f-b > 112 {
+		return c.glyph
+	}
+	if b-f > 112 {
+		if c.glyph >= 0x2800 && c.glyph <= 0x28ff {
+			return c.glyph ^ 0xff
+		}
+		if c.glyph >= 0x1fb00 && c.glyph <= 0x1fb3b {
+			return 0x1fb00 + (0x1fb3b - c.glyph)
+		}
+		switch c.glyph {
+		case '▀':
+			return '▄'
+		case '▌':
+			return '▐'
+		case '▐':
+			return '▌'
+		case '▘':
+			return '▟'
+		case '▚':
+			return '▞'
+		case '▛':
+			return '▗'
+		case '▙':
+			return '▝'
+		case '▜':
+			return '▖'
+		}
+	}
+	l := meanColor(pixels).luma()
+	if light {
+		l = 255 - l
+	}
+	return [...]rune{'⠂', '░', '▒', '▓', '█'}[min(4, (l+36)/58)]
+}
+
+func meanColor(pixels []rgbColor) rgbColor {
+	var total colorSum
+	for _, p := range pixels {
+		total = total.plus(colorSum{int(p.R), int(p.G), int(p.B)})
+	}
+	return total.mean(len(pixels))
+}
+
+// A 16-color terminal can remap every hue in its palette. Use the regular
+// colors for midtones and shade toward black and white for recognizable
+// shadows and highlights even on terminals with a single-hue theme.
+func (c rgbColor) ansiHue() int {
+	lo, hi := min(c.R, c.G, c.B), max(c.R, c.G, c.B)
+	if hi-lo < 18 {
+		return 8
+	}
+	mid := lo + (hi-lo)/2
+	index := 0
+	for i, v := range [...]uint8{c.R, c.G, c.B} {
+		if v > mid {
+			index |= 1 << i
+		}
+	}
+	return index
+}
+
+func (c coverCell) indexed(profile termenv.Profile, pixels []rgbColor) (rune, lipgloss.Color, lipgloss.Color) {
+	color := func(index int) lipgloss.Color { return lipgloss.Color(fmt.Sprint(index)) }
+	if profile == termenv.ANSI {
+		avg := meanColor(pixels)
+		ink := color(avg.ansiHue())
+		s := min(8, (avg.luma()+16)/32)
+		if d := c.fg.luma() - c.bg.luma(); d > 100 {
+			return c.glyph, "15", "0"
+		} else if d < -100 {
+			return c.glyph, "0", "15"
+		}
+		switch {
+		case s == 0:
+			return '█', "0", "0"
+		case s <= 4:
+			return [...]rune{'░', '▒', '▓', '█'}[s-1], ink, "0"
+		default:
+			return [...]rune{'░', '▒', '▓', '█'}[s-5], "15", ink
+		}
+	}
+	f, _ := c.fg.index256()
+	b, _ := c.bg.index256()
+	if f != b && c.fg.distance(c.bg) > 3*24*24 {
+		return c.glyph, color(f), color(b)
+	}
+	// Where a region is nearly flat, use a shade to interpolate between
+	// palette entries. This keeps dark gradients from breaking into bands.
+	avg := meanColor(pixels)
+	bg, base := avg.index256()
+	best := avg.distance(base)
+	fg, glyph := bg, '█'
+	for _, n := range []int{2, 4} {
+		target := func(want, have uint8) uint8 {
+			return uint8(min(255, max(0, int(have)+n*(int(want)-int(have)))))
+		}
+		other := rgbColor{target(avg.R, base.R), target(avg.G, base.G), target(avg.B, base.B)}
+		index, alt := other.index256()
+		blend := func(a, b uint8) uint8 { return uint8((int(a)*(n-1) + int(b) + n/2) / n) }
+		mixed := rgbColor{blend(base.R, alt.R), blend(base.G, alt.G), blend(base.B, alt.B)}
+		if err := avg.distance(mixed); err < best {
+			best, fg, glyph = err, index, '▒'
+			if n == 4 {
+				glyph = '░'
+			}
+		}
+	}
+	return glyph, color(fg), color(bg)
+}
+
+func (c rgbColor) distance(o rgbColor) int {
+	r, g, b := int(c.R)-int(o.R), int(c.G)-int(o.G), int(c.B)-int(o.B)
+	return r*r + g*g + b*b
+}
+
+// Compare the closest point on the fixed xterm color cube with the gray
+// ramp. Dark photographs in particular need the shades between 0 and 95.
+func (c rgbColor) index256() (int, rgbColor) {
+	cube := [...]int{0, 95, 135, 175, 215, 255}
+	level := func(v uint8) int {
+		if v < 48 {
+			return 0
+		}
+		return max(1, (int(v)-35)/40)
+	}
+	r, g, b := level(c.R), level(c.G), level(c.B)
+	closest := rgbColor{uint8(cube[r]), uint8(cube[g]), uint8(cube[b])}
+	gray := min(23, max(0, ((int(c.R)+int(c.G)+int(c.B))/3-3)/10))
+	v := uint8(8 + 10*gray)
+	grayRGB := rgbColor{v, v, v}
+	if c.distance(grayRGB) < c.distance(closest) {
+		return 232 + gray, grayRGB
+	}
+	return 16 + 36*r + 6*g + b, closest
+}
+
+type colorSum struct{ r, g, b int }
+
+func (s colorSum) plus(t colorSum) colorSum {
+	return colorSum{s.r + t.r, s.g + t.g, s.b + t.b}
+}
+
+func (s colorSum) minus(t colorSum) colorSum {
+	return colorSum{s.r - t.r, s.g - t.g, s.b - t.b}
+}
+
+func (s colorSum) mean(n int) rgbColor {
+	return rgbColor{uint8((s.r + n/2) / n), uint8((s.g + n/2) / n), uint8((s.b + n/2) / n)}
+}
+
+func solidCell(c rgbColor) coverCell { return coverCell{'█', c, c} }
+
+// Only part of a Braille dot's pixel box receives ink. Increase contrast
+// and solve for the background that preserves the local average color,
+// even when the ink hits pure black or white.
+func dotColors(c coverCell, avg rgbColor, dots int) coverCell {
+	// Put the smaller region in the foreground, including dark lines on
+	// light paper. The rest of the cell stays painted between the dots.
+	if dots > 4 {
+		c.glyph ^= 0xff
+		c.fg, c.bg = c.bg, c.fg
+		dots = 8 - dots
+	}
+	pair := func(f, b, m uint8) (uint8, uint8) {
+		fg := min(255, max(0, int(f)+(int(f)-int(b))/2))
+		bg := (int(m)*24 - fg*dots) / (24 - dots)
+		return uint8(fg), uint8(min(255, max(0, bg)))
+	}
+	c.fg.R, c.bg.R = pair(c.fg.R, c.bg.R, avg.R)
+	c.fg.G, c.bg.G = pair(c.fg.G, c.bg.G, avg.G)
+	c.fg.B, c.bg.B = pair(c.fg.B, c.bg.B, avg.B)
+	return c
+}
+
+// In dot-only mode, keep fine dark strokes on light backgrounds as well
+// as highlights on darker backgrounds.
+func brailleCell(tile []rgbColor) coverCell {
+	var total, bright colorSum
+	lo, hi := 255, 0
+	for _, p := range tile {
+		total = total.plus(colorSum{int(p.R), int(p.G), int(p.B)})
+		lo, hi = min(lo, p.luma()), max(hi, p.luma())
+	}
+	avg := total.mean(8)
+	if hi-lo < 10 {
+		return solidCell(avg)
+	}
+	mask, n := 0, 0
+	for i, p := range tile {
+		if p.luma() > avg.luma() {
+			mask |= int(dotBit[i%2][i/2])
+			bright = bright.plus(colorSum{int(p.R), int(p.G), int(p.B)})
+			n++
+		}
+	}
+	if n == 0 || n == 8 {
+		return solidCell(avg)
+	}
+	return dotColors(coverCell{rune(0x2800 + mask), bright.mean(n), total.minus(bright).mean(8 - n)}, avg, n)
 }

@@ -11,7 +11,60 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/iamteedoh/musicTUI/internal/theme"
+	"github.com/muesli/termenv"
 )
+
+// PlayheadSteps is the number of distinct positions within one column.
+const PlayheadSteps = 256
+
+// Monochrome controls use shape and text to show selection without color.
+func Monochrome() bool { return lipgloss.ColorProfile() == termenv.Ascii }
+
+// PlaybackBar is the text-only slider. A fractional block at each end of
+// the thumb meets a solid rail of the same color on that side. No reverse
+// video, background gaps or changing shades as the track advances.
+func PlaybackBar(th theme.Theme, width, position, cellWidth int) string {
+	if width <= 0 {
+		return ""
+	}
+	position = min(max(0, position), (width-1)*PlayheadSteps)
+	steps := 8
+	if cellWidth > 0 {
+		steps = min(steps, cellWidth)
+	}
+	tick := (position*steps + PlayheadSteps/2) / PlayheadSteps
+	col, part := tick/steps, tick%steps
+	if Monochrome() {
+		col = (position + PlayheadSteps/2) / PlayheadSteps
+		return strings.Repeat("━", col) + "●" + strings.Repeat("─", width-col-1)
+	}
+	thumb := th.Fg
+	if thumb == "" {
+		thumb = "7" // terminal-native default foreground has no background code
+	}
+	played := lipgloss.NewStyle().Foreground(th.ProgressBar)
+	// Some themes use the same accent for borders and played audio.
+	rest := lipgloss.NewStyle().Foreground(th.FgMuted)
+	head := lipgloss.NewStyle().Foreground(thumb)
+	var bar strings.Builder
+	if col > 0 {
+		bar.WriteString(played.Render(strings.Repeat("█", col)))
+	}
+	next := col + 1
+	if part == 0 {
+		bar.WriteString(head.Render("█"))
+	} else {
+		blocks := [...]string{"", "▏", "▎", "▍", "▌", "▋", "▊", "▉"}
+		glyph := blocks[(part*8+steps/2)/steps]
+		bar.WriteString(played.Background(thumb).Render(glyph))
+		bar.WriteString(head.Background(th.FgMuted).Render(glyph))
+		next++
+	}
+	if next < width {
+		bar.WriteString(rest.Render(strings.Repeat("█", width-next)))
+	}
+	return bar.String()
+}
 
 // ShortcutStrip drops whole key/label pairs on small terminals. A clipped
 // shortcut can suggest the wrong operation, especially for shifted keys.

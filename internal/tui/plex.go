@@ -14,6 +14,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -99,8 +100,11 @@ type plexBrowser struct {
 	cancel               context.CancelFunc
 	generation           int
 	editOrig             *model.Track
+	editRematch          bool
 	editSeq              map[string]uint64
-	editCancel           map[string]context.CancelFunc
+	editJobs             map[string]plexEditJob
+	coverCandidate       string
+	coverSince           time.Time
 }
 
 type connectSavedPlex struct{}
@@ -202,6 +206,11 @@ func (a App) plexLoaded(r plexResult) (tea.Model, tea.Cmd) {
 		b.selected = 0
 	} else {
 		changed := b.profile != r.profile
+		for id, job := range b.editJobs {
+			job.cancel()
+			delete(b.editJobs, id)
+		}
+		b.editSeq, b.coverCandidate = nil, ""
 		b.profile, b.client = r.profile, r.client
 		b.server = r.profile.Server
 		b.pending = plex.Profile{}
@@ -894,7 +903,7 @@ func (a App) playPlex(t model.Track, fetchArt bool, start uint32) (tea.Cmd, erro
 	}
 	var art tea.Cmd
 	if fetchArt {
-		art = plexCoverCmd(a.artwork, c, t.Album.ImageURL)
+		art = plexCoverCmd(a.artwork, c, t.CoverURL())
 	}
 	return art, a.engine.MixPlexAt(url, token, start, a.nextFade)
 }

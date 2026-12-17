@@ -114,7 +114,7 @@ var helpGroups = []helpGroup{
 		{"Z", "Shuffle play source / playlist in random order"},
 		{"a / N", "Add to end of queue / Play next"},
 		{"A / L", "Queue all loaded songs / Play list from here"},
-		{"e", "Edit Plex track info (Title, Artist, Album, Year, Track #)"},
+		{"e", "Edit Plex title, artist, featured artist, album, year and track #"},
 		{"J / K", "Move track down / up in Queue"},
 		{"d / u / c", "Remove track / Undo removal / Clear queue"},
 	}},

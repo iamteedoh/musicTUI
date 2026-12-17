@@ -9,6 +9,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/iamteedoh/musicTUI/internal/theme"
 )
@@ -147,10 +148,10 @@ func newITerm2Artwork(originCol, originRow int) *Artwork {
 // loop, so the renderer can publish a draw.
 func primeITerm2(t *testing.T, a *Artwork, w, h int) {
 	t.Helper()
-	a.renderITerm2(w, h) // records the geometry it needs
+	a.renderInline(w, h) // records the geometry it needs
 	work, ok := a.PendingSixel()
 	if !ok {
-		t.Fatal("renderITerm2 did not request an encode")
+		t.Fatal("renderInline did not request an encode")
 	}
 	if work.Style != StyleITerm2 {
 		t.Fatalf("pending work carries style %v, want StyleITerm2", work.Style)
@@ -162,7 +163,7 @@ func primeITerm2(t *testing.T, a *Artwork, w, h int) {
 	if !strings.HasPrefix(payload, "\x1b]1337;File=") {
 		t.Fatalf("EncodeSixel routed a StyleITerm2 work to the wrong encoder: %.20q", payload)
 	}
-	if !a.SetSixelPayload(work.URL, work.Cols, work.Rows, payload) {
+	if !a.SetSixelPayload(work, payload) {
 		t.Fatal("SetSixelPayload rejected a payload for the geometry it asked for")
 	}
 }
@@ -172,7 +173,7 @@ func primeITerm2(t *testing.T, a *Artwork, w, h int) {
 // one is the reason this tier exists (MUS-30).
 func TestRenderITerm2FallsBackOnlyWithoutOrigin(t *testing.T) {
 	a := newITerm2Artwork(0, 0)
-	got := a.renderITerm2(30, 15)
+	got := a.renderInline(30, 15)
 	want := newITerm2Artwork(0, 0).renderBlocks(30, 15)
 	if got != want {
 		t.Error("renderITerm2 did not fall back to blocks without an origin")
@@ -184,8 +185,8 @@ func TestRenderITerm2FallsBackOnlyWithoutOrigin(t *testing.T) {
 	// With an origin but no cell size (iTerm2 reports none), it must render.
 	a = newITerm2Artwork(61, 8)
 	a.cellW, a.cellH = 0, 0
-	if out := a.renderITerm2(30, 15); out == want {
-		t.Fatal("renderITerm2 fell back to blocks despite a known origin")
+	if out := a.renderInline(30, 15); out != want {
+		t.Fatal("missing drawn preview while iTerm2 encodes")
 	}
 	if _, ok := a.PendingSixel(); !ok {
 		t.Fatal("no encode requested despite a known origin")
@@ -200,7 +201,7 @@ func TestRenderITerm2EmitsPositionedPayload(t *testing.T) {
 	a := newITerm2Artwork(originCol, originRow)
 	primeITerm2(t, a, 30, 15)
 
-	view := a.renderITerm2(30, 15)
+	view := a.renderInline(30, 15)
 	oob, drawRow, drawRows := a.SixelDraw()
 	if oob == "" {
 		t.Fatal("no draw published")
@@ -245,7 +246,7 @@ func TestRenderITerm2EmitsPositionedPayload(t *testing.T) {
 		t.Fatalf("view blanks %d rows after %d pad rows, want %d after %d",
 			len(imgLines), gotTop, cellsH, topPad)
 	}
-	if got := len(imgLines[0]); got != leftPad+cellsW {
+	if got := utf8.RuneCountInString(imgLines[0]); got != leftPad+cellsW {
 		t.Fatalf("blank row is %d cells wide, want %d", got, leftPad+cellsW)
 	}
 	if strings.TrimSpace(imgLines[0]) != "" {

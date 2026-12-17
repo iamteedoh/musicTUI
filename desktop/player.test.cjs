@@ -9,6 +9,61 @@ const { readFileSync } = require('node:fs')
 const { test } = require('node:test')
 const { runInNewContext } = require('node:vm')
 
+test('Plex editor shows separate credits and submits the guest and optional rematch', async () => {
+  const calls = []
+  const values = {
+    title: 'Say What You Want', artist: 'Texas', featuredArtist: 'Method Man & The RZA',
+    album: 'White on Blonde', year: '1997', trackNum: '1',
+  }
+  const dialog = {
+    showModal() { this.open = true },
+    close() { this.open = false },
+    querySelector(selector) {
+      const field = selector.match(/data-field="([^"]+)"/)?.[1]
+      if (field === 'rematch') return { checked: true }
+      if (field) return { value: values[field] }
+    },
+  }
+  const element = () => ({
+    style: { setProperty() {} }, firstChild: {}, querySelector() {},
+    setAttribute() {}, append() {}, addEventListener() {},
+  })
+  const source = readFileSync(require.resolve('./ui/player.js'), 'utf8')
+  await runInNewContext(source + `
+    state = { Plex: true, AutoEnrichPlex: true }
+    openPlexEdit({
+      Editable: true, ID: 'plex:1', Name: 'Say What You Want',
+      Artist: 'Texas feat. Method Man & The RZA', MainArtist: 'Texas', FeaturedArtist: 'Method Man & The RZA'
+    }, 'song')
+    run('savePlexEdit')
+  `, {
+    document: {
+      body: { classList: { toggle() {} } },
+      addEventListener() {},
+      querySelector: (selector) => selector === '#dialog' ? dialog : element(),
+      querySelectorAll: () => [],
+      createElement: element,
+    },
+    window: {
+      addEventListener() {},
+      go: { main: { Player: { Act(action) { calls.push(action) } } } },
+      runtime: { EventsOn() {}, WindowIsFullscreen: async () => true },
+    },
+    localStorage: {},
+    Scenes: { change() {} },
+    Services: { init() {} },
+    Studio: { init() {} },
+  })
+  assert.match(dialog.innerHTML, /data-field="artist"[^>]*value="Texas"/)
+  assert.match(dialog.innerHTML, /data-field="featuredArtist"[^>]*value="Method Man &amp; The RZA"/)
+  assert.equal(dialog.open, false)
+  const edit = calls.find((call) => call.Op === 'plexEdit')
+  assert.deepEqual(JSON.parse(edit.Text), {
+    ID: 'plex:1', Source: 'song', Title: values.title, Artist: values.artist, FeaturedArtist: values.featuredArtist,
+    Album: values.album, Year: values.year, TrackNum: values.trackNum, Rematch: true,
+  })
+})
+
 test('WebKit media keys reach the player once while editing a search or dialog', async () => {
   const calls = []
   const handlers = {}

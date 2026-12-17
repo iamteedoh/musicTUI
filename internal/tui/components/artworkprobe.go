@@ -3,6 +3,7 @@ package components
 import (
 	"image"
 	"image/color"
+	"math"
 	"strings"
 	"time"
 )
@@ -162,26 +163,51 @@ func ProbeKittyArtwork(src string, img image.Image, tty ProbeTTY, cellW, cellH i
 	return r
 }
 
-// ProbeTestImage is the cover the probe uses when no file or URL is given: a
-// deterministic 640×640 gradient with per-pixel noise in the low bits, so its
-// PNG lands in the same hundreds-of-kilobytes class as a real album cover
-// rather than compressing away to nothing.
+// ProbeTestImage uses a round sun, curved ridgelines, fine reflections and
+// a gradient to make sizing, color and detail easy to check. A little grain
+// keeps the PNG comparable in size to a real cover for transmission tests.
 func ProbeTestImage() image.Image {
 	const size = 640
 	img := image.NewRGBA(image.Rect(0, 0, size, size))
 	rnd := uint32(1)
+	grain := func(v uint8, noise uint32) uint8 {
+		return uint8(min(255, max(0, int(v)+int(noise&7)-3)))
+	}
 	for y := 0; y < size; y++ {
+		v := float64(y) / size
 		for x := 0; x < size; x++ {
+			u := float64(x) / size
+			p := color.RGBA{uint8(34 + 210*v), uint8(18 + 83*v), uint8(85 + 100*v), 255}
+			if math.Hypot(u-.56, v-.377) < .256 {
+				p = color.RGBA{255, uint8(255 - 204*v), uint8(164 - 185*v), 255}
+			}
+			if v > .54-.12*math.Cos(u*6+.2)-.022*math.Sin(u*28) {
+				p = color.RGBA{150, 41, 116, 255}
+			}
+			if v > .62-.11*math.Sin(u*10+.2)+.016*math.Sin(u*31) {
+				p = color.RGBA{64, 27, 97, 255}
+			}
+			if v > .67 {
+				depth := (v - .67) * 340
+				p = color.RGBA{uint8(170 - depth), uint8(64 - depth/3), 131, 255}
+				if math.Abs(u-.56-.025*math.Cos(v*218)) < .15-.31*(v-.67) && math.Sin(v*155) > -.6 {
+					p = color.RGBA{255, uint8(205 - depth), 107, 255}
+				}
+			}
+			if v > .65+u*.69+.018*math.Sin(u*31) || v > 1.49-.86*u+.01*math.Sin(25*u) {
+				p = color.RGBA{18, 14, 48, 255}
+			}
 			// xorshift32: deterministic noise, no seeding concerns.
 			rnd ^= rnd << 13
 			rnd ^= rnd >> 17
 			rnd ^= rnd << 5
-			img.SetRGBA(x, y, color.RGBA{
-				R: uint8(x*255/(size-1)) ^ uint8(rnd&0x1f),
-				G: uint8(y*255/(size-1)) ^ uint8((rnd>>5)&0x1f),
-				B: uint8((x+y)*255/(2*size-2)) ^ uint8((rnd>>10)&0x1f),
-				A: 255,
-			})
+			p.R = grain(p.R, rnd)
+			p.G = grain(p.G, rnd>>3)
+			p.B = grain(p.B, rnd>>6)
+			if v < .27 && rnd%3601 == 0 {
+				p = color.RGBA{255, 226, 211, 255}
+			}
+			img.SetRGBA(x, y, p)
 		}
 	}
 	return img

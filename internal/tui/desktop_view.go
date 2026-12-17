@@ -126,6 +126,7 @@ func (idx artIndex) register(c *plex.Client, path string) string {
 type row struct {
 	Index                              int
 	ID, Kind, Name, Artist, Album, Art string
+	MainArtist, FeaturedArtist         string `json:",omitempty"`
 	MS                                 int64
 	Year                               int
 	TrackNum                           uint32
@@ -149,12 +150,17 @@ func (idx artIndex) track(t model.Track, c, activePlex *plex.Client, i int) row 
 	if !r.Plex {
 		c = nil
 	}
+	if r.Editable {
+		if main, guest := plex.SplitArtistCredit(r.Artist); guest != "" {
+			r.MainArtist, r.FeaturedArtist = main, guest
+		}
+	}
 	if t.Album != nil {
 		r.Album = t.Album.Name
-		r.Art = idx.register(c, t.Album.ImageURL)
+		r.Art = idx.register(c, t.CoverURL())
 		if i == -1 && r.Art != "" {
 			big := "/large" + r.Art
-			idx[big] = cover{c, t.Album.ImageURL, 640}
+			idx[big] = cover{c, t.CoverURL(), 640}
 			r.Art = big
 		}
 	}

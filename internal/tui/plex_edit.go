@@ -17,12 +17,14 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/iamteedoh/musicTUI/internal/config"
 	"github.com/iamteedoh/musicTUI/internal/model"
 	"github.com/iamteedoh/musicTUI/internal/plex"
 	"github.com/iamteedoh/musicTUI/internal/tui/components"
 )
 
 var plexEnrich = plex.EnrichTrack
+var plexFindCover = plex.FindAlbumCover
 
 type plexTrackUpdated struct {
 	client        *plex.Client
@@ -30,6 +32,7 @@ type plexTrackUpdated struct {
 	edit          plex.TrackEdit
 	perTrackAlbum bool
 	clearedAlbum  bool
+	rematch       bool
 	durationMS    int64
 	trackSaved    bool
 	overrideErr   error
@@ -41,7 +44,8 @@ type plexTrackEnriched struct {
 	seq           uint64
 	edit          plex.TrackEdit
 	perTrackAlbum bool
-	source        string
+	match         plex.EnrichedMetadata
+	wantCover     bool
 	changed       []string
 	found         bool
 	trackSaved    bool
@@ -49,22 +53,52 @@ type plexTrackEnriched struct {
 	err           error
 }
 
-func (a *App) nextPlexEditSeq(trackID string) (uint64, context.Context) {
-	if a.plex.editSeq == nil {
-		a.plex.editSeq = map[string]uint64{}
+type plexEditJob struct {
+	cancel    context.CancelFunc
+	automatic bool
+}
+
+func (b *plexBrowser) nextEditSeq(id string) uint64 {
+	if b.editSeq == nil {
+		b.editSeq = map[string]uint64{}
 	}
-	if a.plex.editCancel == nil {
-		a.plex.editCancel = map[string]context.CancelFunc{}
+	b.editSeq[id]++
+	return b.editSeq[id]
+}
+
+func (b *plexBrowser) editContext(trackID string, timeout time.Duration, automatic bool) (context.Context, context.CancelFunc) {
+	if b.editJobs == nil {
+		b.editJobs = map[string]plexEditJob{}
 	}
-	if prev := a.plex.editCancel[trackID]; prev != nil {
-		prev()
-		delete(a.plex.editCancel, trackID)
+	if prev, ok := b.editJobs[trackID]; ok {
+		prev.cancel()
 	}
-	seq := a.plex.editSeq[trackID] + 1
-	a.plex.editSeq[trackID] = seq
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	a.plex.editCancel[trackID] = cancel
-	return seq, ctx
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	b.editJobs[trackID] = plexEditJob{cancel, automatic}
+	return ctx, cancel
+}
+
+func (b *plexBrowser) finishEditStep(client *plex.Client, id string, seq uint64) bool {
+	if client != b.client || seq != b.editSeq[id] {
+		return false
+	}
+	if job, ok := b.editJobs[id]; ok {
+		job.cancel()
+		delete(b.editJobs, id)
+	}
+	return true
+}
+
+func (a *App) togglePlexEnrichment() error {
+	a.config.NoAutoEnrichPlex = !a.config.NoAutoEnrichPlex
+	if a.config.NoAutoEnrichPlex {
+		for _, job := range a.plex.editJobs {
+			if job.automatic {
+				job.cancel()
+			}
+		}
+	}
+	return config.Save(a.config)
 }
 
 func (a App) plexAlbumTrackCount(albumID string) int {
@@ -113,20 +147,22 @@ func (a App) plexAlbumWriteSafe(albumID string, allowMultiSameArtist bool) bool 
 		return false
 	}
 	count := a.plexAlbumTrackCount(albumID)
-	if count <= 1 {
+	if count == 1 {
 		return true
 	}
-	return allowMultiSameArtist && a.plexAlbumSameArtist(albumID)
+	return count > 1 && allowMultiSameArtist && a.plexAlbumSameArtist(albumID)
 }
 
 type plexEditPayload struct {
-	ID       string
-	Source   string
-	Title    string
-	Artist   string
-	Album    string
-	Year     string
-	TrackNum string
+	ID             string
+	Source         string
+	Title          string
+	Artist         string
+	FeaturedArtist string
+	Rematch        bool
+	Album          string
+	Year           string
+	TrackNum       string
 }
 
 func (a App) findPlexTrack(id string) (model.Track, bool) {
@@ -215,6 +251,7 @@ func (a App) openPlexTrackEdit(t model.Track) (tea.Model, tea.Cmd) {
 	if len(t.Artists) > 0 {
 		artist = t.Artists[0].Name
 	}
+	artist, featured := plex.SplitArtistCredit(artist)
 	album := ""
 	if t.Album != nil {
 		album = t.Album.Name
@@ -232,30 +269,51 @@ func (a App) openPlexTrackEdit(t model.Track) (tea.Model, tea.Cmd) {
 	yearLabel := "Year (optional)"
 	trackLabel := "Track # (optional)"
 	if a.config.AutoEnrichPlexEnabled() {
-		albumLabel = "Album (blank pulls from iTunes/MusicBrainz)"
-		yearLabel = "Year (blank pulls from iTunes/MusicBrainz)"
-		trackLabel = "Track # (blank pulls from iTunes/MusicBrainz)"
+		albumLabel = "Album (auto-fill with cover art)"
+		yearLabel = "Year (auto-fill)"
+		trackLabel = "Track # (auto-fill)"
 	}
 
 	a.modal.ShowMultiInput("Edit Plex Track Info", []components.ModalField{
 		{Label: "Title", Value: t.Name},
 		{Label: "Artist", Value: artist},
+		{Label: "Featured artist (optional)", Value: featured},
 		{Label: albumLabel, Value: album},
 		{Label: yearLabel, Value: year},
 		{Label: trackLabel, Value: trackNum},
 	}, components.ActionEditPlexTrack, t.ID)
+	a.setPlexRematch(false)
 	return a, nil
 }
 
-func buildPlexTrackEdit(orig model.Track, sectionKey, title, artist, album, yearStr, trackNumStr string) (plex.TrackEdit, bool, string) {
-	title = strings.TrimSpace(cleanLabel(title))
+func (a *App) setPlexRematch(enabled bool) {
+	a.plex.editRematch = enabled && a.config.AutoEnrichPlexEnabled()
+	if a.plex.editRematch {
+		a.modal.Message = "Ctrl+R  [x] Rematch on save"
+	} else if a.config.AutoEnrichPlexEnabled() {
+		a.modal.Message = "Ctrl+R  [ ] Rematch on save"
+	}
+}
+
+func buildPlexTrackEdit(orig model.Track, sectionKey string, p plexEditPayload) (plex.TrackEdit, bool, string) {
+	title := strings.TrimSpace(cleanLabel(p.Title))
 	if title == "" {
 		return plex.TrackEdit{}, false, "Title cannot be empty"
 	}
-	artist = strings.TrimSpace(cleanLabel(artist))
-	album = strings.TrimSpace(cleanLabel(album))
-	yearStr = strings.TrimSpace(yearStr)
-	trackNumStr = strings.TrimSpace(trackNumStr)
+	artist := plex.ArtistCredit(cleanLabel(p.Artist), cleanLabel(p.FeaturedArtist))
+	main, guest := plex.SplitArtistCredit(artist)
+	if guest != "" && plex.IsGenericArtist(main) {
+		return plex.TrackEdit{}, false, "Enter the main artist before adding a featured artist"
+	}
+	if guest != "" && strings.EqualFold(main, guest) {
+		return plex.TrackEdit{}, false, "Featured artist must be different from the main artist"
+	}
+	if strings.TrimSpace(p.FeaturedArtist) != "" && guest == "" {
+		return plex.TrackEdit{}, false, "Enter the featured artist's name or leave it blank"
+	}
+	album := strings.TrimSpace(cleanLabel(p.Album))
+	yearStr := strings.TrimSpace(p.Year)
+	trackNumStr := strings.TrimSpace(p.TrackNum)
 
 	origAlbum := ""
 	origAlbumID := ""
@@ -327,30 +385,25 @@ func buildPlexTrackEdit(orig model.Track, sectionKey, title, artist, album, year
 }
 
 func (a App) submitPlexTrackEdit() (tea.Model, tea.Cmd) {
-	if a.plex.client == nil || a.plex.editOrig == nil || len(a.modal.Fields) < 5 {
+	if a.plex.client == nil || a.plex.editOrig == nil || len(a.modal.Fields) < 6 {
 		a.modal.Close()
 		a.plex.editOrig = nil
 		a.notice("Plex connection unavailable")
 		return a, nil
 	}
 	orig := *a.plex.editOrig
-	edit, clearedAlbum, errMsg := buildPlexTrackEdit(
-		orig,
-		a.plex.profile.Library.Key,
-		a.modal.Fields[0].Value,
-		a.modal.Fields[1].Value,
-		a.modal.Fields[2].Value,
-		a.modal.Fields[3].Value,
-		a.modal.Fields[4].Value,
-	)
+	fields := a.modal.Fields
+	edit, clearedAlbum, errMsg := buildPlexTrackEdit(orig, a.plex.profile.Library.Key, plexEditPayload{
+		Title: fields[0].Value, Artist: fields[1].Value, FeaturedArtist: fields[2].Value,
+		Album: fields[3].Value, Year: fields[4].Value, TrackNum: fields[5].Value,
+	})
 	if errMsg != "" {
 		a.modal.Error = errMsg
 		return a, nil
 	}
 	a.modal.Close()
 	a.plex.editOrig = nil
-	perTrackAlbum := clearedAlbum || !a.plexAlbumWriteSafe(edit.AlbumID, true)
-	return a.savePlexTrackEdit(edit, perTrackAlbum, clearedAlbum, orig.Duration.Milliseconds())
+	return a.savePlexTrackEdit(edit, clearedAlbum, a.plex.editRematch, orig.Duration.Milliseconds())
 }
 
 func (a App) submitDesktopPlexEdit(raw string) (tea.Model, tea.Cmd) {
@@ -372,23 +425,24 @@ func (a App) submitDesktopPlexEdit(raw string) (tea.Model, tea.Cmd) {
 		a.notice("Track not found in the active Plex library")
 		return a, nil
 	}
-	edit, clearedAlbum, errMsg := buildPlexTrackEdit(orig, a.plex.profile.Library.Key, p.Title, p.Artist, p.Album, p.Year, p.TrackNum)
+	edit, clearedAlbum, errMsg := buildPlexTrackEdit(orig, a.plex.profile.Library.Key, p)
 	if errMsg != "" {
 		a.notice(errMsg)
 		return a, nil
 	}
-	perTrackAlbum := clearedAlbum || !a.plexAlbumWriteSafe(edit.AlbumID, true)
-	return a.savePlexTrackEdit(edit, perTrackAlbum, clearedAlbum, orig.Duration.Milliseconds())
+	return a.savePlexTrackEdit(edit, clearedAlbum, p.Rematch, orig.Duration.Milliseconds())
 }
 
-func (a App) savePlexTrackEdit(edit plex.TrackEdit, perTrackAlbum, clearedAlbum bool, durationMS int64) (tea.Model, tea.Cmd) {
+func (a App) savePlexTrackEdit(edit plex.TrackEdit, clearedAlbum, rematch bool, durationMS int64) (tea.Model, tea.Cmd) {
 	c := a.plex.client
 	if c == nil {
 		a.notice("Connect to Plex first")
 		return a, nil
 	}
 	server := a.plex.profile.Server
-	seq, ctx := a.nextPlexEditSeq(edit.TrackID)
+	seq := a.plex.nextEditSeq(edit.TrackID)
+	ctx, cancel := a.plex.editContext(edit.TrackID, 20*time.Second, false)
+	perTrackAlbum := clearedAlbum || !a.plexAlbumWriteSafe(edit.AlbumID, true)
 	plexEdit := edit
 	if perTrackAlbum {
 		// Never overwrite a shared or folder-filtered Plex album (or send an empty
@@ -399,6 +453,7 @@ func (a App) savePlexTrackEdit(edit plex.TrackEdit, perTrackAlbum, clearedAlbum 
 	}
 	a.notice("Saving to Plex…")
 	return a, func() tea.Msg {
+		defer cancel()
 		err := c.UpdateTrack(ctx, plexEdit)
 		trackSaved := err == nil
 		var albumErr *plex.AlbumUpdateError
@@ -424,6 +479,7 @@ func (a App) savePlexTrackEdit(edit plex.TrackEdit, perTrackAlbum, clearedAlbum 
 			edit:          edit,
 			perTrackAlbum: perTrackAlbum,
 			clearedAlbum:  clearedAlbum,
+			rematch:       rematch,
 			durationMS:    durationMS,
 			trackSaved:    trackSaved,
 			overrideErr:   overrideErr,
@@ -439,6 +495,11 @@ func applyTrackEditToSlice(tracks []model.Track, edit plex.TrackEdit, perTrackAl
 			if !edit.PatchOnly {
 				t.Name = edit.Title
 				if edit.Artist != "" {
+					oldArtist, _ := plex.SplitArtistCredit(t.ArtistNames())
+					newArtist, _ := plex.SplitArtistCredit(edit.Artist)
+					if !strings.EqualFold(oldArtist, newArtist) {
+						t.PlexCover = ""
+					}
 					artistID := ""
 					if len(t.Artists) > 0 {
 						artistID = t.Artists[0].ID
@@ -454,13 +515,7 @@ func applyTrackEditToSlice(tracks []model.Track, edit plex.TrackEdit, perTrackAl
 		sameAlbum := !perTrackAlbum && edit.AlbumID != "" && t.Album != nil && t.Album.ID == edit.AlbumID
 		if (sameTrack || sameAlbum) && (edit.AlbumSet || edit.YearSet) {
 			if edit.AlbumSet {
-				if t.Album == nil {
-					t.Album = &model.AlbumRef{ID: edit.AlbumID, Name: edit.Album}
-				} else {
-					cp := *t.Album
-					cp.Name = edit.Album
-					t.Album = &cp
-				}
+				plex.SetTrackAlbum(t, edit.AlbumID, edit.Album, perTrackAlbum)
 			}
 			if edit.YearSet {
 				t.Year = edit.Year
@@ -470,18 +525,38 @@ func applyTrackEditToSlice(tracks []model.Track, edit plex.TrackEdit, perTrackAl
 }
 
 func (a *App) applyPlexEditLocally(edit plex.TrackEdit, perTrackAlbum bool) {
+	a.updatePlexCopies(true, func(tracks []model.Track) {
+		applyTrackEditToSlice(tracks, edit, perTrackAlbum)
+	})
+	// Drop an unrelated poster immediately. A metadata lookup can take
+	// several seconds, during which the old image would have the new title.
+	if perTrackAlbum && edit.AlbumSet {
+		if t := a.featuredTrack(); t != nil && t.ID == edit.TrackID && t.PlexParent != nil && t.CoverURL() == "" {
+			a.refreshEditedCover(edit.TrackID)
+		}
+	}
+	if edit.YearSet && a.mix != nil {
+		a.mix.index = mixIndex{}
+	}
+}
+
+// Keep the library, live playlist, shuffled and original queues, and current
+// song in sync. Artwork-only changes never change selection or sort order.
+func (a *App) updatePlexCopies(reorder bool, apply func([]model.Track)) {
 	selectedID := ""
 	if sel := a.plex.list.SelectedTrack(); sel != nil {
 		selectedID = sel.ID
 	}
-	if a.plex.sortMode == plexSortAuto {
+	if reorder && a.plex.sortMode == plexSortAuto {
 		a.plex.sortMode = detectPlexSortMode(a.plex.all)
 	}
 	// Mutate and sort an owned copy so concurrent playlist fetches reading a
 	// previous library snapshot never observe a reordered backing array.
 	updated := slices.Clone(a.plex.all)
-	applyTrackEditToSlice(updated, edit, perTrackAlbum)
-	sortPlexTracks(updated, a.plex.sortMode)
+	apply(updated)
+	if reorder {
+		sortPlexTracks(updated, a.plex.sortMode)
+	}
 	a.plex.all = updated
 	a.plex.filter()
 	if selectedID != "" {
@@ -491,35 +566,23 @@ func (a *App) applyPlexEditLocally(edit plex.TrackEdit, perTrackAlbum bool) {
 			a.plex.list.Selected = min(a.plex.list.Selected, len(a.plex.list.Tracks)-1)
 		}
 	}
-	applyTrackEditToSlice(a.pls.lists.Tracks, edit, perTrackAlbum)
+	apply(a.pls.lists.Tracks)
 	if a.queuePlex == nil || a.queuePlex == a.plex.client {
-		applyTrackEditToSlice(a.queue.Tracks, edit, perTrackAlbum)
-		a.queue.ApplyToOriginal(func(orig []model.Track) {
-			applyTrackEditToSlice(orig, edit, perTrackAlbum)
-		})
-		if a.playback.Track != nil {
+		apply(a.queue.Tracks)
+		a.queue.ApplyToOriginal(apply)
+		if a.playback.Track != nil && a.playback.Track.PlexPart != "" {
 			tmp := []model.Track{*a.playback.Track}
-			applyTrackEditToSlice(tmp, edit, perTrackAlbum)
+			apply(tmp)
 			*a.playback.Track = tmp[0]
-			if a.playback.Track.ID == edit.TrackID || (!perTrackAlbum && edit.AlbumID != "" && a.playback.Track.Album != nil && a.playback.Track.Album.ID == edit.AlbumID) {
-				album := ""
-				if a.playback.Track.Album != nil {
-					album = a.playback.Track.Album.Name
-				}
-				a.artwork.SetAlbumInfo(album, a.playback.Track.ArtistNames())
+			if !a.isStreaming() && a.playback.Track.Album != nil {
+				a.artwork.SetAlbumInfo(a.playback.Track.Album.Name, a.playback.Track.ArtistNames())
 			}
 		}
-	}
-	if edit.YearSet && a.mix != nil {
-		a.mix.index = mixIndex{}
 	}
 }
 
 func (a App) handlePlexTrackUpdated(msg plexTrackUpdated) (tea.Model, tea.Cmd) {
-	if msg.client != a.plex.client {
-		return a, nil
-	}
-	if a.plex.editSeq != nil && msg.seq != a.plex.editSeq[msg.edit.TrackID] {
+	if !a.plex.finishEditStep(msg.client, msg.edit.TrackID, msg.seq) {
 		return a, nil
 	}
 	if msg.err != nil {
@@ -545,11 +608,10 @@ func (a App) handlePlexTrackUpdated(msg plexTrackUpdated) (tea.Model, tea.Cmd) {
 		a.notice("Saved to Plex · " + edit.Title)
 	}
 
-	// Automatically pull down missing or generic album, year, or track # once the
-	// track has enough details (title + non-generic artist) to identify it online.
-	// Populated non-generic metadata is preserved unless the user cleared it.
+	// Rematching can replace old metadata from a different recording. Keep
+	// fields the user just typed, and keep the old values until a match succeeds.
 	if !a.config.AutoEnrichPlexEnabled() || edit.Title == "" || plex.IsGenericArtist(edit.Artist) {
-		return a, nil
+		return a.refreshEditedCover(edit.TrackID)
 	}
 	cur, ok := a.findPlexTrack(edit.TrackID)
 	curAlbum := ""
@@ -571,34 +633,30 @@ func (a App) handlePlexTrackUpdated(msg plexTrackUpdated) (tea.Model, tea.Cmd) {
 		curArtistID = cur.Artists[0].ID
 	}
 	soloAlbum := a.plexAlbumWriteSafe(curAlbumID, false)
-	wantAlbum := msg.clearedAlbum || (!edit.AlbumSet && plex.IsGenericAlbum(curAlbum))
-	wantYear := curYear == 0
-	wantTrackNum := curTrackNum == 0
+	wantAlbum := msg.clearedAlbum || (!edit.AlbumSet && (msg.rematch || plex.IsGenericAlbum(curAlbum)))
+	wantYear := curYear == 0 || (msg.rematch && !edit.YearSet)
+	wantTrackNum := curTrackNum == 0 || (msg.rematch && !edit.TrackNumSet)
+	wantCover := msg.overrideErr == nil && (edit.AlbumSet || cur.CoverURL() == "")
 	if !wantAlbum && !wantYear && !wantTrackNum {
-		return a, nil
+		return a.lookupEditedCover(edit.TrackID, msg.seq, wantCover, plex.EnrichedMetadata{})
 	}
 
 	albumHint := ""
 	if !wantAlbum && !plex.IsGenericAlbum(curAlbum) {
 		albumHint = curAlbum
 	}
+	main, guest := plex.SplitArtistCredit(edit.Artist)
 	lookup := plex.TrackLookup{
-		Title:      edit.Title,
-		Artist:     edit.Artist,
-		Album:      albumHint,
-		DurationMS: msg.durationMS,
+		Title:          edit.Title,
+		Artist:         main,
+		FeaturedArtist: guest,
+		Album:          albumHint,
+		DurationMS:     msg.durationMS,
 	}
 	c := a.plex.client
 	server := a.plex.profile.Server
 	seq := msg.seq
-	enrichCtx, enrichCancel := context.WithTimeout(context.Background(), 12*time.Second)
-	if a.plex.editCancel == nil {
-		a.plex.editCancel = map[string]context.CancelFunc{}
-	}
-	if prev := a.plex.editCancel[edit.TrackID]; prev != nil {
-		prev()
-	}
-	a.plex.editCancel[edit.TrackID] = enrichCancel
+	enrichCtx, enrichCancel := a.plex.editContext(edit.TrackID, 18*time.Second, true)
 	baseEdit := plex.TrackEdit{
 		TrackID:    edit.TrackID,
 		SectionKey: edit.SectionKey,
@@ -608,16 +666,16 @@ func (a App) handlePlexTrackUpdated(msg plexTrackUpdated) (tea.Model, tea.Cmd) {
 		Artist:     edit.Artist,
 		PatchOnly:  true,
 	}
-	a.status = "Saved to Plex · looking up album & year online…"
+	a.status = "Saved to Plex · matching track…"
 	a.noticeLong(a.status)
 	return a, func() tea.Msg {
 		defer enrichCancel()
 		meta, found := plexEnrich(enrichCtx, lookup)
-		if enrichCtx.Err() != nil {
-			return plexTrackEnriched{client: c, seq: seq, edit: baseEdit, found: false}
-		}
-		if !found {
-			return plexTrackEnriched{client: c, seq: seq, edit: baseEdit, found: false}
+		if enrichCtx.Err() != nil || !found {
+			// A rematch questions the previous album. Never use that album's
+			// artwork as evidence for an unconfirmed version of the song.
+			coverKnownAlbum := !msg.rematch && !wantAlbum && (guest == "" || edit.AlbumSet)
+			return plexTrackEnriched{client: c, seq: seq, edit: baseEdit, wantCover: wantCover && coverKnownAlbum}
 		}
 		follow := baseEdit
 		var changed []string
@@ -638,7 +696,7 @@ func (a App) handlePlexTrackUpdated(msg plexTrackUpdated) (tea.Model, tea.Cmd) {
 			changed = append(changed, fmt.Sprintf("#%d", meta.TrackNumber))
 		}
 		if len(changed) == 0 {
-			return plexTrackEnriched{client: c, seq: seq, edit: follow, source: meta.Source, found: true}
+			return plexTrackEnriched{client: c, seq: seq, edit: follow, match: meta, wantCover: wantCover, found: true}
 		}
 
 		// Solo-album tracks write Album/Year/Track # directly to Plex.
@@ -657,7 +715,7 @@ func (a App) handlePlexTrackUpdated(msg plexTrackUpdated) (tea.Model, tea.Cmd) {
 				if errors.As(err, &albumErr) {
 					trackSaved = true
 				}
-				return plexTrackEnriched{client: c, seq: seq, edit: follow, perTrackAlbum: perTrack, source: meta.Source, changed: changed, found: true, trackSaved: trackSaved, err: err}
+				return plexTrackEnriched{client: c, seq: seq, edit: follow, perTrackAlbum: perTrack, match: meta, changed: changed, found: true, trackSaved: trackSaved, err: err}
 			}
 			trackSaved = true
 		}
@@ -677,7 +735,8 @@ func (a App) handlePlexTrackUpdated(msg plexTrackUpdated) (tea.Model, tea.Cmd) {
 			seq:           seq,
 			edit:          follow,
 			perTrackAlbum: perTrack,
-			source:        meta.Source,
+			match:         meta,
+			wantCover:     wantCover,
 			changed:       changed,
 			found:         true,
 			trackSaved:    trackSaved,
@@ -687,10 +746,7 @@ func (a App) handlePlexTrackUpdated(msg plexTrackUpdated) (tea.Model, tea.Cmd) {
 }
 
 func (a App) handlePlexTrackEnriched(msg plexTrackEnriched) (tea.Model, tea.Cmd) {
-	if msg.client != a.plex.client {
-		return a, nil
-	}
-	if a.plex.editSeq != nil && msg.seq != a.plex.editSeq[msg.edit.TrackID] {
+	if !a.plex.finishEditStep(msg.client, msg.edit.TrackID, msg.seq) {
 		return a, nil
 	}
 	a.status = ""
@@ -705,20 +761,134 @@ func (a App) handlePlexTrackEnriched(msg plexTrackEnriched) (tea.Model, tea.Cmd)
 		return a, nil
 	}
 	if !msg.found {
-		a.noticeLong(fmt.Sprintf("Saved to Plex · no extra web metadata found for %q", msg.edit.Title))
-		return a, nil
-	}
-	if len(msg.changed) == 0 {
-		a.noticeLong("Saved to Plex · metadata already matches " + msg.source)
-		return a, nil
-	}
-	a.applyPlexEditLocally(msg.edit, msg.perTrackAlbum)
-	if msg.overrideErr != nil {
-		a.noticeLong("Auto-filled from " + msg.source + " · " + strings.Join(msg.changed, " · ") + " (local override could not be saved)")
-	} else if msg.perTrackAlbum && (msg.edit.AlbumSet || msg.edit.YearSet) {
-		a.noticeLong("Auto-filled from " + msg.source + " · " + strings.Join(msg.changed, " · ") + " (track saved to Plex · album saved for this track)")
+		a.noticeLong(fmt.Sprintf("Saved to Plex · no confirmed match for %q", msg.edit.Title))
+	} else if len(msg.changed) == 0 {
+		a.noticeLong("Saved to Plex · metadata already matches " + msg.match.Source)
 	} else {
-		a.noticeLong("Auto-filled from " + msg.source + " · " + strings.Join(msg.changed, " · "))
+		a.applyPlexEditLocally(msg.edit, msg.perTrackAlbum)
+		notice := "Auto-filled from " + msg.match.Source + " · " + strings.Join(msg.changed, " · ")
+		if msg.overrideErr != nil {
+			notice += " (local override could not be saved)"
+		} else if msg.perTrackAlbum && (msg.edit.AlbumSet || msg.edit.YearSet) {
+			notice += " (track saved to Plex · album saved for this track)"
+		}
+		a.noticeLong(notice)
 	}
-	return a, nil
+	return a.lookupEditedCover(msg.edit.TrackID, msg.seq, (msg.wantCover || msg.edit.AlbumSet) && msg.overrideErr == nil, msg.match)
+}
+
+type plexTrackCover struct {
+	client                 *plex.Client
+	seq                    uint64
+	trackID, artist, album string
+	ref                    string
+	uploaded               bool
+	restore                bool
+	err                    error
+}
+
+// Earlier versions saved a corrected album without fetching its cover.
+// Only repair a missing cover for an edit the listener is actually viewing.
+// One attempt per track per connection, with an explicit save to retry.
+func (a *App) restoreEditedCover(t *model.Track) tea.Cmd {
+	b := &a.plex
+	fromQueue := a.playback.Track != nil || a.focus == model.FocusRight
+	if t == nil || t.PlexParent == nil || t.PlexCover != "" || t.PlexPart == "" || t.Album == nil ||
+		b.client == nil || (fromQueue && a.queuePlex != b.client) || b.editSeq[t.ID] != 0 ||
+		a.previewURL != "" || a.desktop || !a.config.AutoEnrichPlexEnabled() ||
+		!a.cache.artVisible || a.modal.Active || a.themePicker.Active {
+		b.coverCandidate = ""
+		return nil
+	}
+	if b.coverCandidate != t.ID {
+		b.coverCandidate, b.coverSince = t.ID, time.Now()
+		return nil
+	}
+	if time.Since(b.coverSince) < time.Second ||
+		plex.IsGenericAlbum(t.Album.Name) || plex.IsGenericArtist(t.ArtistNames()) {
+		return nil
+	}
+	return a.coverLookup(*t, b.nextEditSeq(t.ID), plex.EnrichedMetadata{}, true)
+}
+
+// Cover matching is independent of saving the text fields. A slow or missing
+// archive image must never turn a successful metadata edit into a failed one.
+func (a App) lookupEditedCover(id string, seq uint64, wanted bool, match plex.EnrichedMetadata) (tea.Model, tea.Cmd) {
+	t, ok := a.findPlexTrack(id)
+	if !wanted || !a.config.AutoEnrichPlexEnabled() || !ok || t.Album == nil || plex.IsGenericAlbum(t.Album.Name) {
+		return a.refreshEditedCover(id)
+	}
+	cmd := a.coverLookup(t, seq, match, false)
+	return a, cmd
+}
+
+func (a *App) coverLookup(t model.Track, seq uint64, match plex.EnrichedMetadata, restore bool) tea.Cmd {
+	c := a.plex.client
+	allowUpload := !restore && a.plexAlbumWriteSafe(t.Album.ID, false)
+	ctx, cancel := a.plex.editContext(t.ID, 22*time.Second, true)
+	return func() tea.Msg {
+		defer cancel()
+		msg := plexTrackCover{client: c, seq: seq, trackID: t.ID, artist: t.ArtistNames(), album: t.Album.Name, restore: restore}
+		img := plexFindCover(ctx, msg.artist, msg.album, match)
+		if img != nil && ctx.Err() == nil {
+			msg.ref, msg.uploaded, msg.err = c.SaveAlbumCover(ctx, t, img, allowUpload)
+		}
+		return msg
+	}
+}
+
+func (a App) handlePlexTrackCover(msg plexTrackCover) (tea.Model, tea.Cmd) {
+	if !a.plex.finishEditStep(msg.client, msg.trackID, msg.seq) {
+		return a, nil
+	}
+	cur, ok := a.findPlexTrack(msg.trackID)
+	if !ok || cur.Album == nil || cur.Album.Name != msg.album || cur.ArtistNames() != msg.artist {
+		return a, nil
+	}
+	if msg.restore && (msg.err != nil || msg.ref == "") {
+		return a, nil
+	}
+	if msg.err != nil {
+		a.noticeLong("Track saved · cover could not be stored")
+	} else if msg.ref == "" {
+		if a.config.AutoEnrichPlexEnabled() {
+			a.noticeLong("Track saved · cover unavailable for " + msg.album)
+		}
+	} else {
+		a.updatePlexCopies(false, func(tracks []model.Track) {
+			for i := range tracks {
+				if tracks[i].ID == msg.trackID {
+					tracks[i].PlexCover = msg.ref
+				}
+			}
+		})
+		if msg.restore {
+			return a.refreshEditedCover(msg.trackID)
+		}
+		if msg.uploaded {
+			a.noticeLong("Album cover saved to Plex · " + msg.album)
+		} else {
+			a.noticeLong("Cover saved for this track · " + msg.album)
+		}
+	}
+	return a.refreshEditedCover(msg.trackID)
+}
+
+func (a *App) refreshEditedCover(id string) (tea.Model, tea.Cmd) {
+	if a.desktop || a.isStreaming() || ((a.playback.Track != nil || a.focus == model.FocusRight) &&
+		a.queuePlex != nil && a.queuePlex != a.plex.client) {
+		return *a, nil
+	}
+	t := a.featuredTrack()
+	if t == nil || t.PlexPart == "" || t.ID != id || t.Album == nil || t.CoverURL() == a.previewURL {
+		return *a, nil
+	}
+	path := t.CoverURL()
+	a.previewURL, a.previewTarget = path, path
+	a.artwork.SetAlbumInfo(t.Album.Name, t.ArtistNames())
+	if !a.artwork.LoadURL(path) {
+		a.viz.SetCover(a.artwork)
+		return *a, nil
+	}
+	return *a, plexCoverCmd(a.artwork, a.plex.client, path)
 }

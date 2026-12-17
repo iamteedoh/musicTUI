@@ -18,13 +18,13 @@ import (
 	"github.com/iamteedoh/musicTUI/internal/model"
 )
 
-// TrackOverride holds per-track album/year metadata saved locally when Plex
-// shares a single album container across multiple unrelated tracks.
+// TrackOverride holds per-track metadata and a reference to a cached cover.
 type TrackOverride struct {
-	Album    string `json:"album,omitempty"`
-	AlbumSet bool   `json:"album_set,omitempty"`
-	Year     int    `json:"year,omitempty"`
-	YearSet  bool   `json:"year_set,omitempty"`
+	Album    string         `json:"album,omitempty"`
+	AlbumSet bool           `json:"album_set,omitempty"`
+	Year     int            `json:"year,omitempty"`
+	YearSet  bool           `json:"year_set,omitempty"`
+	Cover    *coverOverride `json:"cover,omitempty"`
 }
 
 var overrideMu sync.Mutex
@@ -103,6 +103,7 @@ func SaveTrackOverride(server, trackID string, ov TrackOverride) error {
 		k := overrideKey(server, trackID)
 		cur := m[k]
 		if ov.AlbumSet {
+			cur.Cover = nil
 			cur.Album = clean(ov.Album)
 			cur.AlbumSet = true
 		}
@@ -110,7 +111,7 @@ func SaveTrackOverride(server, trackID string, ov TrackOverride) error {
 			cur.Year = ov.Year
 			cur.YearSet = true
 		}
-		if !cur.AlbumSet && !cur.YearSet {
+		if !cur.AlbumSet && !cur.YearSet && cur.Cover == nil {
 			delete(m, k)
 		} else {
 			m[k] = cur
@@ -132,6 +133,7 @@ func ClearTrackOverrideFields(server, trackID string, clearAlbum, clearYear bool
 			return false
 		}
 		if clearAlbum {
+			cur.Cover = nil
 			cur.Album = ""
 			cur.AlbumSet = false
 		}
@@ -139,7 +141,7 @@ func ClearTrackOverrideFields(server, trackID string, clearAlbum, clearYear bool
 			cur.Year = 0
 			cur.YearSet = false
 		}
-		if !cur.AlbumSet && !cur.YearSet {
+		if !cur.AlbumSet && !cur.YearSet && cur.Cover == nil {
 			delete(m, k)
 		} else {
 			m[k] = cur
@@ -153,7 +155,27 @@ func DeleteTrackOverride(server, trackID string) error {
 	return ClearTrackOverrideFields(server, trackID, true, true)
 }
 
-// ApplyTrackOverrides overlays any saved per-track album/year overrides onto
+// SetTrackAlbum applies the same rules on edit and on library reload. Keep
+// the real parent for poster validation and for edits back to its old name.
+// A different album's thumbnail must never stand in for a missing cover.
+func SetTrackAlbum(t *model.Track, id, name string, local bool) {
+	parent := t.Album
+	if t.PlexParent != nil {
+		parent = t.PlexParent
+	}
+	t.PlexParent, t.PlexCover = nil, ""
+	album := model.AlbumRef{ID: id}
+	if parent != nil {
+		album = *parent
+		if local && normMeta(parent.Name) != normMeta(name) {
+			t.PlexParent = parent
+		}
+	}
+	album.Name = name
+	t.Album = &album
+}
+
+// ApplyTrackOverrides overlays saved per-track album, year and artwork onto
 // tracks loaded from Plex while preserving each track's original Plex album ID.
 // It reports whether at least one track was modified.
 func ApplyTrackOverrides(server string, tracks []model.Track) bool {
@@ -177,17 +199,15 @@ func ApplyTrackOverrides(server string, tracks []model.Track) bool {
 			continue
 		}
 		if ov.AlbumSet {
-			if tracks[i].Album == nil {
-				tracks[i].Album = &model.AlbumRef{Name: ov.Album}
-			} else {
-				cp := *tracks[i].Album
-				cp.Name = ov.Album
-				tracks[i].Album = &cp
-			}
+			SetTrackAlbum(&tracks[i], "", ov.Album, true)
 			changed = true
 		}
 		if ov.YearSet {
 			tracks[i].Year = ov.Year
+			changed = true
+		}
+		if ov.Cover != nil && ov.Cover.matches(dir, tracks[i]) {
+			tracks[i].PlexCover = ov.Cover.Ref
 			changed = true
 		}
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/lucasb-eyer/go-colorful"
+	"github.com/muesli/termenv"
 )
 
 const hues = 64
@@ -32,7 +33,8 @@ type glowPalette struct {
 // When themeColors is non-nil (an explicit non-Auto theme), the gradient sweeps
 // smoothly through the theme's 5 luminous stops just like musicGUI's canvas.
 func newGlowPalette(light bool, background string, style spectrumStyle, coverHue float64, themeKey string, themeColors *[5]string) *glowPalette {
-	p := &glowPalette{style: style, light: light, themeKey: themeKey, glow: ColorProfileName() == "TrueColor"}
+	profile := lipgloss.ColorProfile()
+	p := &glowPalette{style: style, light: light, themeKey: themeKey, glow: profile == termenv.TrueColor}
 	bg, err := colorful.Hex(background)
 	if err != nil {
 		bg = colorful.Color{R: .06, G: .07, B: .11}
@@ -81,6 +83,18 @@ func newGlowPalette(light bool, background string, style spectrumStyle, coverHue
 			color := colorful.Hsl(bh, max(.62, bs), luminance)
 			if i < 8 {
 				color = bg.BlendRgb(color, .18+.10*float64(i))
+			}
+			// Without a background bloom a deep blue dot can disappear
+			// into the terminal after quantization. Preserve a progression
+			// from faint stars to bright peaks in the smaller palettes.
+			if profile == termenv.ANSI256 || profile == termenv.ANSI {
+				luma := .21*color.R + .72*color.G + .07*color.B
+				target := .17 + .46*power
+				if light && luma > 1-target {
+					color = color.BlendRgb(colorful.Color{}, (luma+target-1)/luma)
+				} else if !light && luma < target {
+					color = color.BlendRgb(colorful.Color{R: 1, G: 1, B: 1}, (target-luma)/(1-luma))
+				}
 			}
 			s := lipgloss.NewStyle().Foreground(lipgloss.Color(color.Hex())).Render("M")
 			p.ink[x][i], p.reset, _ = strings.Cut(s, "M")
@@ -262,8 +276,8 @@ func (v *MiniVisualizer) mirror(cells, height int) {
 // Map bass to the top of the circle and sweep clockwise. Every ray covers a
 // continuous set of bands, even when the terminal is very small.
 func (v *MiniVisualizer) ring(cells, height int) {
-	cx, cy := float64(cells)-.5, float64(2*height)-.5
-	limit := math.Min(cx, cy) - .5
+	c := v.newCanvas(cells, height)
+	limit := c.radius - .5
 	radius := limit * (.50 + .045*v.pulse)
 	var peak float64
 	for _, h := range v.heights {
@@ -271,10 +285,6 @@ func (v *MiniVisualizer) ring(cells, height int) {
 	}
 	if peak*limit < .5 {
 		return
-	}
-	dim := 1.0
-	if v.response == ResponseFocus {
-		dim = 0.58
 	}
 	// Pool to one fine spoke per two dots around the circumference.
 	rays := int(math.Ceil(math.Pi * limit / 2))
@@ -288,12 +298,12 @@ func (v *MiniVisualizer) ring(cells, height int) {
 			for _, m := range v.heights[lo:hi] {
 				h = max(h, m)
 			}
-			n := int(math.Round(clamp01(v.amplify(h*v.peakGain)) * limit * .32))
+			n := int(math.Round(clamp01(v.amplify(h*v.peakGain)) * limit * c.rowScale * .32))
 			for y := range n {
 				if x%2 == 1 && y > 0 {
 					continue
 				}
-				light := int(float64(10-6*y/n) * dim)
+				light := int(float64(10-6*y/n) * c.dim)
 				if light <= 0 {
 					continue
 				}
@@ -315,20 +325,20 @@ func (v *MiniVisualizer) ring(cells, height int) {
 		power = clamp01(v.amplify(power * v.peakGain))
 		hue := int((hues - 1) * (.5 + .5*dx))
 		plot := func(r float64, light int) {
-			l := int(float64(light) * dim)
+			l := int(float64(light) * c.dim)
 			if l <= 0 {
 				return
 			}
-			x, y := int(math.Round(cx+dx*r)), int(math.Round(cy-dy*r))
+			x, y := int(math.Round(c.cx+dx*r)), int(math.Round((c.cy-dy*r)*c.rowScale))
 			if x >= 0 && x < cells*2 && y >= 0 && y < height*4 {
 				v.dot(cells, x, y, hue, l)
 			}
 		}
 		plot(radius, 14+int(v.pulse))
 		x, y := math.Sincos((float64(i) + .5) * 2 * math.Pi / float64(rays))
-		rx, ry := int(math.Round(cx+x*radius)), int(math.Round(cy-y*radius))
+		rx, ry := int(math.Round(c.cx+x*radius)), int(math.Round((c.cy-y*radius)*c.rowScale))
 		if rx >= 0 && rx < cells*2 && ry >= 0 && ry < height*4 {
-			v.dot(cells, rx, ry, hue, max(1, int(12*dim)))
+			v.dot(cells, rx, ry, hue, max(1, int(12*c.dim)))
 		}
 		// A thinner interior reflection and separated outer filaments.
 		for r := .75; r <= power*(limit-radius); r += .75 {

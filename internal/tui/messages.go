@@ -687,9 +687,8 @@ func RestorePlaylistsCmd(client *sp.Client) tea.Cmd {
 // tens of milliseconds; doing it in View froze the app for a frame and a resize
 // drag jammed it solid (MUS-29).
 type SixelEncodedMsg struct {
-	URL        string
-	Cols, Rows int
-	Payload    string
+	Work    components.SixelWork
+	Payload string
 }
 
 // EncodeSixelCmd encodes the pending cover in a command goroutine.
@@ -697,9 +696,9 @@ func EncodeSixelCmd(w components.SixelWork) tea.Cmd {
 	return func() tea.Msg {
 		payload, err := components.EncodeSixel(w)
 		if err != nil {
-			return SixelEncodedMsg{URL: w.URL, Cols: w.Cols, Rows: w.Rows}
+			payload = ""
 		}
-		return SixelEncodedMsg{URL: w.URL, Cols: w.Cols, Rows: w.Rows, Payload: payload}
+		return SixelEncodedMsg{Work: w, Payload: payload}
 	}
 }
 
