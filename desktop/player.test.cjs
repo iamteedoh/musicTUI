@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // ## Author: iamteedoh
-// ## Name of Program: musicGUI keyboard tests
+// ## Name of Program: musicGUI controller tests
 // ## Date Created: 2026-12-14
-// ## Description: Check media key events through the desktop controller and player bridge.
+// ## Description: Check playback timing and input through the desktop controller and player bridge.
 
 const assert = require('node:assert/strict')
 const { readFileSync } = require('node:fs')
@@ -12,6 +12,14 @@ const { runInNewContext } = require('node:vm')
 function desktopPlayer() {
   const calls = []
   const handlers = {}
+  let now = 0, pendingFrame
+  function frame(ms) {
+    now += ms
+    const callback = pendingFrame
+    pendingFrame = undefined
+    callback?.(now)
+    return Boolean(callback)
+  }
   const classes = new Set()
   const scenes = { names: ['Aurora', 'Mariposa', 'Eclipse'], index: 0, change(i) { this.index = i } }
   const rematch = { checked: false, click() { this.checked = !this.checked } }
@@ -31,10 +39,19 @@ function desktopPlayer() {
   }
   const element = () => ({
     style: { setProperty() {} }, firstChild: {}, querySelector() {},
-    setAttribute() {}, append() {}, addEventListener() {},
+    setAttribute(name, value) { this[name] = value },
+    matches() { return false }, append() {}, addEventListener() {},
   })
   const source = readFileSync(require.resolve('./ui/player.js'), 'utf8')
-  const player = runInNewContext(source + '\n;({ state, row, run })', {
+  const player = runInNewContext(source + '\n;({ state, row, run, clock, seek, played, playhead, elapsedEl, document })', {
+    performance: { now: () => now },
+    requestAnimationFrame(fn) {
+      assert.equal(pendingFrame, undefined, 'only one playback frame should be pending')
+      pendingFrame = fn
+      return 1
+    },
+    cancelAnimationFrame() { pendingFrame = undefined },
+    Meters: { tick() {} },
     document: {
       body: { classList: { toggle() {}, contains: (name) => classes.has(name) } },
       addEventListener(name, fn) { handlers[name] = fn },
@@ -57,8 +74,101 @@ function desktopPlayer() {
     handlers.keydown({ key, target, ctrlKey, preventDefault() { handled = true } })
     return handled
   }
-  return { ...player, press, values, calls, dialog, classes, scenes }
+  return { ...player, press, values, calls, dialog, classes, scenes, frame, handlers }
 }
+
+test('The playhead and fill travel together between reports without synced lyrics', () => {
+  const { state, clock, frame, seek, played, playhead, elapsedEl } = desktopPlayer()
+  state.Song = { MS: 240000 }
+  seek.max = state.Song.MS
+  state.Playing = true
+  clock(960, true)
+  let previous = parseFloat(playhead.cx)
+  for (let i = 0; i < 4; i++) {
+    clock(960) // A non-playback snapshot repeats the last decoder sample.
+    frame(16)
+    assert.equal(played.x2, playhead.cx)
+    assert.ok(parseFloat(playhead.cx) > previous)
+    previous = parseFloat(playhead.cx)
+  }
+  assert.equal(seek.value, 1024)
+  assert.equal(elapsedEl.textContent, '0:01')
+  clock(1000) // This report arrived 24 ms late.
+  frame(16)
+  assert.ok(seek.value > 1024 && seek.value < 1040)
+  frame(500)
+  assert.equal(seek.value, 1220, 'stop extrapolating when the decoder stalls')
+  assert.equal(frame(16), false)
+})
+
+test('Playback stops at pause, buffering and the end of the track, and tolerates sparse Soloist updates', () => {
+  const { state, clock, frame, seek, playhead, document, handlers } = desktopPlayer()
+  state.Song = { MS: 60000 }
+  seek.max = state.Song.MS
+  state.Playing = true
+  state.SpotifyBackend = 'soloist'
+  clock(1000, true)
+  frame(1000)
+  assert.equal(seek.value, 2000)
+  document.hidden = true
+  handlers.visibilitychange()
+  assert.equal(frame(500), false)
+  document.hidden = false
+  handlers.visibilitychange()
+  frame(16)
+  assert.equal(seek.value, 2516)
+  state.Playing = false
+  clock(2500, true)
+  clock(2510) // A final position arrived before the queued frame ran.
+  frame(100)
+  assert.equal(seek.value, 2510)
+  state.Playing = state.Buffering = true
+  clock(4000, true)
+  assert.equal(frame(100), false)
+  assert.equal(seek.value, 4000)
+  state.Buffering = false
+  clock(59990, true)
+  frame(16)
+  assert.equal(playhead.cx, '100%')
+  assert.equal(frame(16), false)
+})
+
+test('Live and unknown-length streams show elapsed time without an advancing slider', () => {
+  const { state, clock, frame, seek, playhead, elapsedEl } = desktopPlayer()
+  state.Playing = true
+  for (const live of [true, false]) {
+    state.Live = live
+    state.Song = { MS: live ? 60000 : 0 }
+    seek.max = state.Song.MS || 1
+    clock(12000, true)
+    assert.equal(frame(16), false)
+    assert.equal(playhead.cx, '0%')
+    assert.equal(elapsedEl.textContent, '0:12')
+  }
+})
+
+test('Dragging previews an exact seek while playback continues and arrow keys keep one-second steps', async () => {
+  const { state, clock, frame, seek, playhead, elapsedEl, calls, press } = desktopPlayer()
+  state.Song = { MS: 60000 }
+  seek.max = state.Song.MS
+  state.Playing = true
+  clock(1000, true)
+  seek.value = '22350'
+  seek.oninput()
+  clock(1040)
+  frame(16)
+  assert.equal(playhead.cx, '37.25%')
+  assert.equal(elapsedEl.textContent, '0:22')
+  seek.onchange()
+  frame(16)
+  assert.equal(seek.value, 22366)
+  assert.ok(press('ArrowRight', seek))
+  assert.ok(press('ArrowLeft', seek))
+  await new Promise(setImmediate)
+  assert.deepEqual(calls.slice(1).map(({ Op, Value }) => [Op, Value]), [
+    ['seek', 22350], ['seekBy', 1000], ['seekBy', -1000],
+  ])
+})
 
 test('Eclipse shortcut applies only in the expanded visualizer', () => {
   const { press, scenes, classes } = desktopPlayer()
