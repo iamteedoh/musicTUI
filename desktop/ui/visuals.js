@@ -22,6 +22,7 @@ const Scenes = (() => {
     'Digital rain',
     'Orbit',
     'Columns',
+    'Eclipse',
   ]
   let mode = Math.max(0, names.indexOf(localStorage.scene)),
     playing = false,
@@ -39,6 +40,8 @@ const Scenes = (() => {
     hatHit = 0,
     seed = 0,
     gradient,
+    eclipseGradient,
+    eclipseTravel = 0,
     sky,
     curtainGrads = []
   let bins = new Float32Array(128),
@@ -334,6 +337,9 @@ const Scenes = (() => {
     c.setTransform(dpr, 0, 0, dpr, 0, 0)
     gradient = c.createLinearGradient(0, 0, w, 0)
     colors.forEach((v, i) => gradient.addColorStop(i / 4, v))
+    const radius = Math.min(w, h) * 0.3
+    eclipseGradient = c.createLinearGradient(w / 2 - radius, 0, w / 2 + radius, 0)
+    colors.forEach((v, i) => eclipseGradient.addColorStop(i / 4, v))
     vocalGradient = c.createLinearGradient(w * 0.08, 0, w * 0.92, 0)
     vocalGradient.addColorStop(0, '#ff889900')
     vocalGradient.addColorStop(0.31, '#ff8064')
@@ -506,6 +512,104 @@ const Scenes = (() => {
       if (voice && j % 8 === 0) stroke(voice * 0.85, 1.4, '#ff9a69')
     }
   }
+  function bandPeak(start, end) {
+    let peak = 0
+    for (let i = start; i < end; i++) peak = Math.max(peak, bins[i])
+    return amplify(peak)
+  }
+  function eclipse(pulse, elapsed) {
+    // Use the terminal's band boundaries on the selected response's spectrum.
+    const bass = bandPeak(0, 45), mids = bandPeak(45, 98), highs = bandPeak(98, bins.length)
+    const tempo = !percussionOnly() && latest?.BPM ? latest.BPM / 120 : 1
+    eclipseTravel += elapsed * (tempo * (0.32 + 0.5 * bass) + 1.8 * pulse)
+    const cx = w / 2, cy = h * 0.48
+    const r = Math.min(w, h) * 0.5 * (0.5 + 0.07 * bass + 0.045 * pulse)
+    const tilt = (-0.15 + 0.05 * sin(0.45 * t)) * Math.min(1, 3 * cy / cx)
+    const weight = Math.max(0.8, r / 145)
+
+    // Scatter light above and below the plane, tapering towards each edge.
+    c.fillStyle = gradient
+    c.globalAlpha = 0.55 + 0.3 * pulse
+    for (let i = 0; i < stars.length; i++) {
+      const [u, v, z] = stars[i]
+      const x = r + u * (cx - r)
+      for (let side = -1; side <= 1; side += 2) {
+        const band = bin(0.5 + side * 0.5 * x / cx)
+        const spread = (1 - u) * (0.18 + 0.48 * band) * cy
+        const y = cy + side * x * tilt + spread * (2 * v - 1) + sin(z * tau + eclipseTravel) * r * 0.03
+        const size = weight * (0.5 + z + band)
+        c.fillRect(cx + side * x, y, size, size)
+      }
+    }
+    c.beginPath()
+    c.moveTo(0, cy - cx * tilt)
+    c.lineTo(w, cy + cx * tilt)
+    stroke(0.52, weight)
+    stroke(0.08, 9 * weight)
+
+    // Paint the core between the two halves of the rings to hide the far
+    // arcs and stars, while letting the near arcs cross in front of the rim.
+    function rings(side) {
+      for (let layer = 0; layer < 7; layer++) {
+        const v = layer / 6
+        const span = r * 1.22 + v * (cx - r * 1.22) * 0.98
+        const phase = eclipseTravel * (2.6 - 1.65 * v) + 8 * v
+        c.beginPath()
+        for (let i = 0; i <= ORBIT_N / 2; i++) {
+          const u = oCos[i], x = u * span
+          const at = 0.5 + x / w
+          const band = (bin(at - 0.01) + 2 * bin(at) + bin(at + 0.01)) / 4
+          const ripple = sin(phase + u * 7) * (0.025 + 0.11 * band)
+          const height = r * (0.18 + 0.16 * v + ripple) * oSin[i]
+          c.lineTo(cx + x, cy + x * tilt + side * height)
+        }
+        const light = (1 - 0.48 * v) * (side < 0 ? 0.53 : 0.88) * (0.8 + 0.2 * pulse)
+        stroke(light, weight * 1.35)
+        stroke(light * 0.16, weight * 6)
+      }
+    }
+    rings(-1)
+    c.globalCompositeOperation = 'source-over'
+    c.globalAlpha = 1
+    c.fillStyle = '#050711'
+    c.beginPath()
+    c.arc(cx, cy, r, 0, tau)
+    c.fill()
+    c.globalCompositeOperation = 'lighter'
+    const halo = c.createRadialGradient(cx, cy, 0.75 * r, cx, cy, 1.25 * r)
+    halo.addColorStop(0, colors[2] + '00')
+    halo.addColorStop(0.4, colors[2] + '18')
+    halo.addColorStop(0.5, colors[2] + '85')
+    halo.addColorStop(0.6, colors[2] + '18')
+    halo.addColorStop(1, colors[2] + '00')
+    stroke(0.8, 0.5 * r, halo)
+    stroke(1, 2.5 * weight, eclipseGradient)
+    stroke(0.72, weight, '#fff')
+    corona(cx, cy, r, weight, mids, highs, pulse)
+    rings(1)
+  }
+  function corona(cx, cy, r, weight, mids, highs, pulse) {
+    // Stable ray lengths keep the rim from flickering between samples.
+    c.beginPath()
+    for (let i = 0; i < ORBIT_N; i++) {
+      const band = bin((i / ORBIT_N + 0.5) % 1)
+      const wave = sin(9 * oAngle[i] - 2 * eclipseTravel)
+      const length = 1.05 + (0.045 + 0.15 * highs + 0.13 * band) * (0.6 + 0.4 * wave) * stars[i][2]
+      const x = oCos[i] * r, y = oSin[i] * r
+      c.moveTo(cx + x, cy + y)
+      c.lineTo(cx + x * length, cy + y * length)
+    }
+    stroke(0.36 + 0.35 * highs, weight, eclipseGradient)
+    for (let echo = 0; echo < 2; echo++) {
+      c.beginPath()
+      for (let i = ORBIT_N / 2; i <= ORBIT_N; i++) {
+        const wave = sin(9 * oAngle[i] - 2 * eclipseTravel)
+        const arc = r * (1 - oSin[i] * (0.19 + 0.06 * mids) + 0.04 * wave + echo * 0.09)
+        c.lineTo(cx + oCos[i] * arc, cy + oSin[i] * arc)
+      }
+      stroke((echo ? 0.22 : 0.45) + 0.2 * pulse, weight, eclipseGradient)
+    }
+  }
   function curtains(voice, glow) {
     c.globalAlpha = 1
     const cols = 140
@@ -643,7 +747,7 @@ const Scenes = (() => {
       stroke(ink * (j ? 0.58 : 1), j ? 1.25 : 2.5, vocalGradient)
     }
   }
-  function draw() {
+  function draw(elapsed = 0) {
     if (!w || !h) return
     c.clearRect(0, 0, w, h)
     const level = amplify(energy)
@@ -669,6 +773,9 @@ const Scenes = (() => {
         break
       case 8:
         curtains(vocal, pulse)
+        break
+      case 14:
+        eclipse(pulse, elapsed)
         break
       case 6:
       case 11:
@@ -707,10 +814,11 @@ const Scenes = (() => {
       applySignal(data)
       // Rest between attacks. Let the scope finish scrolling the last hit.
       if (percussionOnly() && !moving && !energy) return
-      t += step * (0.2 + 0.8 * intensity) * (percussionOnly() ? energy * 3 : 1)
+      const elapsed = step * (0.2 + 0.8 * intensity) * (percussionOnly() ? energy * 3 : 1)
+      t += elapsed
       // Paint this sample immediately instead of drawing the previous one
       // and waiting another full animation interval to show a syllable.
-      draw()
+      draw(elapsed)
     } finally {
       if (busy === request) busy = null
     }

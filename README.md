@@ -89,7 +89,7 @@ Both **musicTUI** (cross-platform terminal) and **musicGUI** (Linux desktop) sha
 - **Native Streaming Studio (Radio, Podcasts, YouTube Music, SoundCloud, iHeartRadio):** search and play public streams through the native audio engine, equalizer, visualizers, and telemetry meters. Browse Podcasts with formatted **Episode Notes**, chapter timestamps, offline downloads, and per-show auto-downloads; use the 3-mode **YouTube Music Import Guide** (Playlist URL, Song links, or Google Takeout CSV); launch **Pandora** and **TIDAL** web players.
 - **DJ Automix:** build genre/year/decade mixes from your Plex library with configurable **2 to 12 second equal-power crossfades**.
 - **Three-column navigation** groups Player, Library and Streaming in the sidebar. Move between panels with **← / →** or use the mouse. The footer shows the shortcuts for the active panel in the theme's accent color on the terminal background.
-- **15 terminal visualizers × 5 response modes + Vocal Contour** — embedded live visualizer right on Now Playing (`b`/`B` to switch scenes) plus borderless fullscreen mode (`v`). Cycle **Blend**, **Vocal focus**, **Rhythm only**, **Beats only**, and **Original** (`Shift+V`), with **Volume-reactive visualizers** (`pactl`/`wpctl` on Linux), **Visual intensity (0 to 200%)**, and theme-synced truecolor bloom.
+- **15 visualizers × 5 response modes + Vocal Contour** — embedded live visualizer right on Now Playing (`b`/`B` to switch scenes) plus borderless fullscreen mode (`v`). Cycle **Blend**, **Vocal focus**, **Rhythm only**, **Beats only**, and **Original** (`Shift+V`), with **Volume-reactive visualizers** (`pactl`/`wpctl` on Linux), **Visual intensity (0 to 200%)**, and theme-synced truecolor bloom.
 - **Audio Telemetry & Interactive 10-Band Equalizer:** toggle live stereo `L`/`R` dBFS peak meters, Low/Mid/High bands, Energy sparkline, BPM, queue time left, and session timer (`T`), plus an interactive 10-band graphic EQ (`31 Hz to 16 kHz`, `±12 dB`, presets, bypass, Flat reset) with **`E`**.
 - **Accurate Synced Lyrics:** live clock interpolation + `240 ms` display lead matching across TUI and GUI, centered word-timed highlighting, manual scroll + **`Enter`-to-seek**, `100 ms` / line timing offsets, two-line caption overlay in fullscreen visualizer mode, and automatic LRCLIB lookup for YouTube Music & SoundCloud streams.
 - **17 Themes & Live Theme Picker (`Ctrl+T`):** `Auto` plus 16 built-in themes (including **Midnight Neon**, **Synthwave**, and **Kanagawa**) with live swatch preview and synchronized visualizer palettes.
@@ -258,9 +258,9 @@ release updater is for the terminal player.
 
 - Press **/** to search, **j** or **k** to move, **Enter** to play and **.** for track actions.
 - Press **Space** to pause, **q** for the queue and **l** for lyrics. Click a timed line to seek.
-- Press **v** to expand the visualizer. Choose among 14 scenes by name, press **b** for Mariposa, **l** for synced captions or **f** to hide the controls. **F11** toggles fullscreen and **Esc** goes back.
-- Click the response button beside the scene name or press **Shift+V** to cycle through five modes. The GUI remembers your choice across all 14 scenes.
-  - **Blend** keeps the full mix moving and adds a warm vocal trace over all 14 scenes.
+- Click the scene name in **Now Playing** to choose from 15 scenes, including **Eclipse**. Press **v** to expand the visualizer, then **z** for Eclipse, **b** for Mariposa, **l** for synced captions or **f** to hide the controls. **F11** toggles fullscreen and **Esc** goes back.
+- Click the response button beside the scene name or press **Shift+V** to cycle through five modes. The GUI remembers your scene and response across restarts.
+  - **Blend** keeps the full mix moving and adds a warm vocal trace over any scene.
   - **Vocal focus** makes the vocal trace larger and dims the backing animation. Between phrases the trace fades away while the beat and spectrum keep moving.
   - **Rhythm only** follows low drum hits, snares and cymbals. Liquid and Oscilloscope trace recent drum hits. Sharp consonants can sometimes register as percussion.
   - **Beats only** pulses with the kick drum and ignores the snare and cymbal signals. Strong bass notes can also trigger a pulse. Liquid and Oscilloscope mirror the kick on both traces.
@@ -298,7 +298,9 @@ Plex playback streams original files through the embedded decoder. FLAC, MP3, AA
 
 ### Edit Plex tracks and find album covers
 
-Select a Plex song and press **e** or choose **Edit info** in musicGUI. Enter the main artist and the optional **Featured artist** separately. For example, `Texas` and `Method Man` save as `Texas feat. Method Man` in the Plex track artist field. This leaves the album artist alone. The editor recognizes existing `feat.`, `ft.` and `featuring` credits. Clear the guest field to remove the credit.
+In musicGUI, click the pencil beside a Plex track in the library, a playlist or the queue to edit it without starting playback. For the current song, click **Edit info** in **Now Playing**. In either player, focus a Plex track and press **e**.
+
+Edit the title, artist, featured artist, album, year or track number. Enter the main artist and the optional **Featured artist** separately. For example, `Texas` and `Method Man` save as `Texas feat. Method Man` in the Plex track artist field. This leaves the album artist alone. The editor recognizes existing `feat.`, `ft.` and `featuring` credits. Clear the guest field to remove the credit.
 
 Use **Tab** to move between fields, **Ctrl+U** to clear a field, **Enter** to save or **Esc** to cancel. Saving requires Plex editing permission. With automatic lookup enabled, the player checks iTunes and MusicBrainz for missing album, year and track number. A named guest must appear in the recording credits or title. To correct an earlier match, toggle **Ctrl+R** in the editor or check **Rematch** on desktop before saving. Rematch keeps fields you just changed and leaves previous values in place if it finds no match.
 
@@ -675,9 +677,9 @@ For more detail, run `MUSICTUI_ARTWORK_DEBUG=1 musicTUI`. The artwork log includ
 
 In **Now Playing**, press **b** / **B** or click `◀ Scene ▶` to switch scenes. With the inline EQ open, **b** toggles bypass and **B** still changes scenes. **Shift+V** cycles the 5 response modes, **T** toggles Audio Telemetry, and **E** shows or hides the EQ. Press **v** during playback for fullscreen with cover art, track details, and live captions. Press **f** for the animation alone, **m** / **M** to cycle all 15 terminal scenes, and **Esc** to return.
 
-**Eclipse** opens in Now Playing unless you already selected another scene. During playback, press **v**, then **z** to jump to Eclipse. Press **f** for just the animation. Bass expands the dark core, treble lifts the corona, and seven layers of light move across a star field. The animation uses terminal cells and works without a graphics protocol. Use **Ctrl+T** to preview a palette such as Midnight Neon.
+**Eclipse** is the default Now Playing scene in musicTUI. In either player, press **v**, then **z** to jump to Eclipse. Press **f** for just the animation. Bass expands the dark core, treble lifts the corona, and seven layers of light move across a star field. musicGUI draws the scene on its desktop canvas. musicTUI uses terminal cells and works without a graphics protocol.
 
-**Visualizer response modes (`Shift+V`)** work across all 15 terminal scenes and the 14 desktop scenes.
+**Visualizer response modes (`Shift+V`)** work across all 15 scenes in both players.
 - **Blend:** Full mix with a warm luminous **Vocal Contour** trace layered across the scene.
 - **Vocal focus:** Amplifies the vocal trace and dims backing instruments between vocal phrases.
 - **Rhythm only:** Reacts to kicks, snares, and cymbals (Oscilloscope & Liquid trace recent drum envelopes).
@@ -734,7 +736,7 @@ Open **Settings** from the sidebar (or press **`Ctrl+T`** anywhere for the live-
 | **Theme** | Choose **Auto** (matches your terminal background) or any of **16 built-in themes** (including **Midnight Neon**, **Synthwave**, and **Kanagawa**), applied live across the UI, EQ, and visualizer palettes. |
 | **Check for duplicate playlists on startup** | When On, checks Spotify for duplicate and empty playlists on launch. |
 | **Equalizer preset / Open 10-band EQ / Bypass** | Cycle EQ presets, jump to the interactive 10-band graphic EQ (`E`), or toggle bypass while preserving your curve. |
-| **Visualizer scene & response mode** | Pick your default scene (14 options) and response mode (**Blend**, **Vocal focus**, **Rhythm only**, **Beats only**, **Original**). |
+| **Visualizer scene & response mode** | Pick your default scene (15 options) and response mode (**Blend**, **Vocal focus**, **Rhythm only**, **Beats only**, **Original**). |
 | **Volume-reactive visualizers & Visual intensity** | Toggle volume reactivity (`pactl`/`wpctl` + player volume) and scale motion intensity from **0% to 200%**. |
 | **Audio telemetry & Side panel** | Toggle the live Audio Telemetry meter strip (`T`) and the right Queue/Lyrics side panel (`W`). |
 | **Lyrics timing offset** | Adjust or reset saved millisecond/line offsets. |
