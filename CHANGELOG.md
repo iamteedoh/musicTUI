@@ -5,6 +5,29 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0](https://github.com/iamteedoh/musicTUI/compare/v0.3.2...v0.4.0) (2026-12-18)
+
+
+### Features
+
+* **install:** add guided installer, Linux rustls TLS, and musicGUI release builds ([#43](https://github.com/iamteedoh/musicTUI/issues/43)) ([aba03b8](https://github.com/iamteedoh/musicTUI/commit/aba03b8901e22bb8cb75a3e0035452b409c7c330))
+* **plex,tui,gui:** add Plex metadata editing, auto-enrichment, sorting, field search, seeking, and shuffle ([#48](https://github.com/iamteedoh/musicTUI/issues/48)) ([71167dd](https://github.com/iamteedoh/musicTUI/commit/71167dd039bad3bcbbf4ad6c8bd4d0a41404cab0))
+* **tui,spotify,studio:** polish borderless focus UI, opt-in browser cookies, and Spotify Soloist backend ([#45](https://github.com/iamteedoh/musicTUI/issues/45)) ([ba97bfc](https://github.com/iamteedoh/musicTUI/commit/ba97bfc2410aa865a1bd9b88bee62b93734ab452))
+* **tui:** achieve 1:1 feature, layout, visualizer, lyrics, and theme parity with musicGUI ([#38](https://github.com/iamteedoh/musicTUI/issues/38)) ([7392038](https://github.com/iamteedoh/musicTUI/commit/73920386ee436783ca60c353b77480933ea2dc12))
+* **youtube:** add Google OAuth account playlist picker with smart import ([#42](https://github.com/iamteedoh/musicTUI/issues/42)) ([c15f45e](https://github.com/iamteedoh/musicTUI/commit/c15f45e3406869880182d178d9c9e395dc7bb0e0))
+* **youtube:** filter account playlist picker to Music playlists by default ([#44](https://github.com/iamteedoh/musicTUI/issues/44)) ([2830e82](https://github.com/iamteedoh/musicTUI/commit/2830e82953ad00cfb16fa299c63e0d5cff24b90f))
+
+
+### Bug Fixes
+
+* **config,tui:** persist Audio Telemetry toggle and start DJ Automix on Enter ([#46](https://github.com/iamteedoh/musicTUI/issues/46)) ([d793f68](https://github.com/iamteedoh/musicTUI/commit/d793f68576d588f146c870160e37b0730422a265))
+* **youtube:** prefer YouTube Music playlist IDs and harden playback fallbacks ([#40](https://github.com/iamteedoh/musicTUI/issues/40)) ([5e9c2e3](https://github.com/iamteedoh/musicTUI/commit/5e9c2e3af9f9d93cbcddf4d3b6b69ceba13ad7af))
+
+
+### Performance Improvements
+
+* optimize visualizer accuracy, lyrics sync, streaming playback, and podcast notes ([#36](https://github.com/iamteedoh/musicTUI/issues/36)) ([4e1ebf2](https://github.com/iamteedoh/musicTUI/commit/4e1ebf249ad485209822e52dcfa6a248c2ba7838))
+
 ## [0.3.2](https://github.com/iamteedoh/musicTUI/compare/v0.3.1...v0.3.2) (2026-07-18)
 
 
