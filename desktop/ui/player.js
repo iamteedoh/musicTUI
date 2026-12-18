@@ -458,6 +458,7 @@ function row(r, op) {
  <div class="artwork">${art(r)}</div><div class="summary"><b>${esc(r.Name)}</b><span>${esc(r.Artist || r.Kind)}</span></div>
  ${op === 'row' && r.Album ? `<div class="album truncate">${esc(r.Album)}</div>` : ''}
  ${current && state.Playing ? '<i>' + icon('audio-lines') + '</i>' : r.MS ? `<time>${fmt(r.MS)}</time>` : ''}
+ ${r.Editable && state.Plex ? action('editRow:' + id, 'pencil', 'Edit track info (E)') : ''}
  ${!q && isTrack ? action('append:' + id, 'plus', 'Add to queue') : ''}
  ${isPlaylistRow ? action('do:' + id + ':Z', 'shuffle', 'Shuffle play playlist') : ''}
  ${isTrack || (op === 'row' && view === 'lists' && !state.PlexLists) ? action('options:' + id, 'ellipsis', 'More actions') : icon('chevron-right')}</div>`
@@ -982,6 +983,7 @@ function page() {
       'Blend / Vocal focus / Rhythm only / Beats only / Original': 'Shift V',
       'Change scene in visualizer': 'M / Shift M',
       'Mariposa in visualizer': 'B',
+      'Eclipse in visualizer': 'Z',
       'Lyrics in visualizer': 'L',
       Quit: 'Ctrl Q',
       'Choose a scene': '1 to 0',
@@ -1100,7 +1102,7 @@ function openPlexEdit(r, source = 'row') {
     field('trackNum', 'Track #', false, r.TrackNum ? String(r.TrackNum) : '') +
     '</div>' +
     (state.AutoEnrichPlex
-      ? '<label class="editRematch"><input type="checkbox" data-field="rematch">Rematch album, year and track # on save</label>'
+      ? '<label class="editRematch"><input type="checkbox" data-field="rematch">Rematch album, year and track # on save (Ctrl+R)</label>'
       : '') +
     '<p class="editHint">Plex saves the track artist as “Artist feat. Guest”. ' +
     (state.AutoEnrichPlex
@@ -1336,7 +1338,7 @@ function run(cmd, el) {
         if (errEl) errEl.textContent = 'Enter a main artist and a different featured artist.'
         return
       }
-      if (year && !/^\d{4}$/.test(year)) {
+      if (year && !/^[1-9]\d{3}$/.test(year)) {
         if (errEl) errEl.textContent = 'Year must be a 4-digit number (or blank)'
         return
       }
@@ -1578,7 +1580,22 @@ document.addEventListener('keydown', (e) => {
     return
   }
   if (dialog.open) {
-    if (k === 'Enter' && e.target.matches('input:not([type=file])')) dialog.querySelector('.primary')?.click()
+    if (modalType === 'plexEdit' && e.ctrlKey) {
+      if (k === 'r') {
+        e.preventDefault()
+        if (!e.repeat) dialog.querySelector('[data-field="rematch"]')?.click()
+      } else if (k === 'u' && e.target.matches('input[type=text]')) {
+        e.preventDefault()
+        e.target.value = ''
+      }
+      return
+    }
+    if (k === 'Enter' && e.target.matches('input:not([type=file])')) {
+      // Closing the dialog restores focus to the opener. WebKit would also
+      // send that button the default Enter click, reopening stale fields.
+      e.preventDefault()
+      dialog.querySelector('.primary')?.click()
+    }
     return
   }
   if (e.target.matches('select')) return
@@ -1677,7 +1694,7 @@ document.addEventListener('keydown', (e) => {
       send(op, k, +idx)
       return
     }
-    if (k === 'e' && state.Plex && rowData(op, +idx)?.Editable) {
+    if (k === 'e') {
       e.preventDefault()
       openPlexEdit(rowData(op, +idx), op)
       return
@@ -1716,6 +1733,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'V') run('response')
   else if (k === 'f' && body.classList.contains('immersive')) body.classList.toggle('only')
   else if (k === 'b' && body.classList.contains('immersive')) Scenes.change(1)
+  else if (k === 'z' && body.classList.contains('immersive')) Scenes.change(Scenes.names.indexOf('Eclipse'))
   else if (k === 'b' || k === 'B') Scenes.change(Scenes.index + (k === 'b' ? 1 : -1))
   else if (/^[0-9]$/.test(k)) Scenes.change((+k || 10) + 1)
   else if (k === '(' || k === ')') {

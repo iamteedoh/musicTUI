@@ -13,13 +13,17 @@ const source = readFileSync(require.resolve('./ui/visuals.js'), 'utf8')
 const noop = () => {}
 
 // Record stroke opacity so the test also catches a nearly invisible trace.
-function player(vocalResponse) {
+function player(vocalResponse, scene) {
+  const localStorage = { vocalResponse, scene }
   const stops = []
   let animate, resize, signal, strokes
   let now = 0,
     width = 360
   const context = {
     createLinearGradient: () => ({ addColorStop: (at, color) => stops.push(color) }),
+    createRadialGradient: () => ({ addColorStop: noop }),
+    arc: noop,
+    fill: noop,
     beginPath: noop,
     lineTo: noop,
     moveTo: noop,
@@ -44,7 +48,7 @@ function player(vocalResponse) {
     querySelector: () => ({}),
   }
   const scenes = runInNewContext(source + '\nScenes', {
-    localStorage: { vocalResponse },
+    localStorage,
     devicePixelRatio: 1,
     matchMedia: () => control,
     document: { querySelector: (id) => (id === '#viz' ? canvas : control), addEventListener: noop },
@@ -63,13 +67,14 @@ function player(vocalResponse) {
   })
   resize()
   scenes.update(true, 'track')
-  async function render(level, beat) {
+  async function render(level, beat, overrides) {
     signal = {
       Vocal: { Level: level, Pitch: level ? 220 : 0 },
       Beat: beat,
       Energy: 0.6,
       Bins: Array(128).fill(0.4),
       Wave: [],
+      ...overrides,
     }
     strokes = undefined
     await animate((now += 40))
@@ -86,7 +91,52 @@ function player(vocalResponse) {
     scenes.resume()
     animate((now += 40))
   }
-  return { scenes, render, hideAndRestore, stops }
+  return { scenes, render, hideAndRestore, stops, context, localStorage }
+}
+
+test('Eclipse is selectable, persists by name and draws the core between the rings', async () => {
+  const { scenes, render, context, localStorage } = player('Off', 'Columns')
+  scenes.change(scenes.index + 1)
+  assert.equal(localStorage.scene, 'Eclipse')
+  const restored = player('Off', localStorage.scene).scenes
+  assert.equal(restored.names[restored.index], 'Eclipse')
+
+  let radius, before, lines = 0
+  context.arc = (x, y, r) => {
+    assert.equal(x, 180)
+    assert.ok(y > 0 && y < 180)
+    radius = r
+  }
+  context.lineTo = () => lines++
+  context.fill = () => {
+    assert.equal(context.globalCompositeOperation, 'source-over')
+    assert.equal(context.globalAlpha, 1)
+    before = lines
+  }
+  const bins = Array(128).fill(0)
+  await render(0, 0, { Bins: bins })
+  assert.ok(before > 0 && lines > before)
+  const idle = radius
+  bins[110] = 1
+  await render(0, 0, { Bins: bins })
+  assert.equal(radius, idle, 'treble should leave the core alone')
+  bins[15] = 1
+  await render(0, 0, { Bins: bins })
+  assert.ok(radius > idle, 'bass should expand the core')
+  scenes.change(scenes.index + 1)
+  assert.equal(localStorage.scene, 'Aurora')
+})
+
+for (const mode of ['Rhythm', 'Beats']) {
+  test('Eclipse follows kick pulses in ' + mode, async () => {
+    const { context, render } = player(mode, 'Eclipse')
+    let radius
+    context.arc = (x, y, r) => { radius = r }
+    await render(0, 0, { Percussion: { Low: 1 } })
+    const hit = radius
+    await render(1, 1, { Percussion: {} })
+    assert.ok(radius < hit)
+  })
 }
 
 for (const mode of ['Focus', 'Blend']) {

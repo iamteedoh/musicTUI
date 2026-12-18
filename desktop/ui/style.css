@@ -1357,6 +1357,9 @@ dialog,
   color: var(--bright);
   background: #5beada0c;
 }
+#popup [data-do^='scene:'] {
+  padding-block: 6px;
+}
 dialog {
   padding: 25px;
   width: min(440px, 90%);
@@ -1396,6 +1399,16 @@ dialog .toolbar {
   color: var(--muted);
   margin: -4px 0 8px;
   line-height: 1.45;
+}
+@media (max-height: 735px) {
+  dialog:has(.editRow) {
+    max-height: calc(100% - 20px);
+    padding: 16px;
+  }
+  dialog:has(.editRow) input[type='text'] {
+    padding-block: 7px;
+    margin: 5px 0 10px;
+  }
 }
 #toast {
   position: fixed;
@@ -2775,7 +2788,7 @@ dialog:has(.ytGuide) .toolbar button:first-child {
   margin-left: auto;
 }
 @media (max-height: 735px) {
-  #popup:has([data-do^='theme:']) {
+  #popup:has([data-do^='theme:'], [data-do^='scene:']) {
     display: grid;
     grid-template-columns: 1fr 1fr;
     max-width: 94vw;
