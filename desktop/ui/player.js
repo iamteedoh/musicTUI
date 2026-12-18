@@ -38,6 +38,8 @@ const dialog = $('#dialog'),
   body = document.body
 const search = $('#search'),
   seek = $('#seek'),
+  played = $('#played'),
+  playhead = $('#playhead'),
   volume = $('#volume'),
   visualizer = $('#viz'),
   elapsedEl = $('#elapsed'),
@@ -63,11 +65,10 @@ let state = {},
   view = 'player',
   tab = 'queue',
   position = 0,
-  clockBaseMs = 0,
   clockBaseAt = 0,
+  clockCorrection = 0,
   lastElapsedSec = -1,
-  lastSeekMs = -1,
-  lyricFrame = 0,
+  playbackFrame = 0,
   manualScrollUntil = 0,
   scrollPending = false,
   activeLineIdx = -2,
@@ -224,43 +225,65 @@ function syncVisualSettings() {
   control.setAttribute('aria-valuetext', percent)
   text('#intensityValue', percent)
 }
+// Match musicTUI's playback clock. Coast over uneven audio reports, then
+// hold if the decoder stalls. Soloist sends infrequent sync points.
+const maxPlaybackLead = 220
+function clockLimit() {
+  return state.SpotifyBackend === 'soloist' && !state.Song?.Plex && !state.Broadcast
+    ? Infinity
+    : maxPlaybackLead
+}
 function livePosition(now = performance.now()) {
-  if (!state.Playing || dragging) return position
-  const delta = Math.max(0, Math.min(220, now - clockBaseAt))
-  const maxMs = state.Song?.MS || Infinity
-  return Math.min(maxMs, clockBaseMs + delta)
+  if (!state.Playing || state.Buffering) return position
+  const elapsed = Math.min(clockLimit(), Math.max(0, now - clockBaseAt))
+  const correction = clockCorrection * Math.max(0, 1 - elapsed / maxPlaybackLead)
+  return Math.min(state.Song?.MS || Infinity, position + elapsed + correction)
 }
-function scheduleLyrics() {
-  if (lyricFrame || !state.Playing || !state.Synced || document.hidden) return
-  lyricFrame = requestAnimationFrame(stepLyrics)
-}
-function stepLyrics(now) {
-  lyricFrame = 0
-  if (!state.Playing || !state.Synced || document.hidden) return
-  highlight(livePosition(now))
-  lyricFrame = requestAnimationFrame(stepLyrics)
-}
-function clock(ms, force = false) {
-  position = ms
-  clockBaseMs = ms
-  clockBaseAt = performance.now()
-  if (!dragging) {
-    const target = state.Live || !state.Song?.MS ? 0 : Math.min(ms, seek.max)
-    if (force || Math.abs(target - lastSeekMs) >= 200 || target === 0) {
-      lastSeekMs = target
-      slider(seek, target)
-    }
-    const sec = Math.floor(ms / 1000)
-    if (force || sec !== lastElapsedSec) {
-      lastElapsedSec = sec
-      elapsedEl.textContent = fmt(ms)
-    }
+function paintSeek(ms) {
+  const target = state.Live || !state.Song?.MS ? 0 : Math.min(ms, state.Song.MS)
+  if (!dragging) seek.value = Math.round(target)
+  const percent = (100 * target) / seek.max + '%'
+  played.setAttribute('x2', percent)
+  playhead.setAttribute('cx', percent)
+  const sec = Math.floor(ms / 1000)
+  if (sec !== lastElapsedSec) {
+    lastElapsedSec = sec
+    const time = fmt(ms)
+    elapsedEl.textContent = time
+    seek.setAttribute('aria-valuetext', time)
   }
+}
+function drawPlayback(ms) {
+  if (!dragging) paintSeek(ms)
+  if (state.Synced) highlight(ms)
+}
+function schedulePlayback() {
+  if (playbackFrame || !state.Playing || state.Buffering || document.hidden) return
+  if (!state.Synced && (dragging || state.Live || !state.Song?.MS)) return
+  playbackFrame = requestAnimationFrame(stepPlayback)
+}
+function stepPlayback() {
+  playbackFrame = 0
+  if (!state.Playing || state.Buffering || document.hidden) return
+  const now = performance.now()
+  const ms = livePosition(now)
+  drawPlayback(ms)
+  if (now - clockBaseAt < clockLimit() && ms < (state.Song?.MS || Infinity)) schedulePlayback()
+}
+function clock(ms, reset = false) {
+  const now = performance.now()
+  // Unrelated state snapshots often repeat the last audio timestamp.
+  // Re-anchoring on them would move the playhead back between reports.
+  if (reset || ms !== position) {
+    const delta = livePosition(now) - ms
+    clockCorrection = !reset && ms > position && Math.abs(delta) < maxPlaybackLead ? delta : 0
+    position = ms
+    clockBaseAt = now
+  }
+  // During playback the pending frame will draw the latest clock sample.
+  if (reset || !playbackFrame || !state.Playing || state.Buffering) drawPlayback(livePosition(now))
   Meters.tick(ms)
-  if (state.Synced) {
-    highlight(ms)
-    scheduleLyrics()
-  }
+  schedulePlayback()
 }
 const sources = {
   plex: ['Plex Music', 'plex', 'mix'],
@@ -445,7 +468,13 @@ function render(data) {
   if (view === 'player' && tab === 'lyrics' && !body.classList.contains('immersive') && old.Song?.Name !== s?.Name)
     pane.scrollTop = 0
   screenView()
-  clock(data.Position, true)
+  const resetClock =
+    old.Playing !== data.Playing ||
+    old.Buffering !== data.Buffering ||
+    old.Song?.ID !== s?.ID ||
+    old.StreamID !== data.StreamID ||
+    old.Broadcast !== data.Broadcast
+  clock(data.Position, resetClock)
 }
 function row(r, op) {
   const q = op === 'queue',
@@ -748,7 +777,7 @@ function screenView() {
   if (pane._html !== prevPane || browser._html !== prevBrowser) refreshLyricIndex()
   if (state.Synced) {
     highlight()
-    scheduleLyrics()
+    schedulePlayback()
   } else {
     update(captionEl, '')
   }
@@ -1234,7 +1263,7 @@ function run(cmd, el) {
       captionsBtn.setAttribute('aria-pressed', String(enabled))
       activeLineIdx = -2
       highlight()
-      scheduleLyrics()
+      schedulePlayback()
       return
     }
     case 'prevscene':
@@ -1528,19 +1557,22 @@ for (const container of [pane, browser]) {
   )
 }
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) scheduleLyrics()
+  if (document.hidden) {
+    cancelAnimationFrame(playbackFrame)
+    playbackFrame = 0
+  } else schedulePlayback()
 })
 seek.oninput = () => {
   dragging = true
-  slider(seek, +seek.value)
-  elapsedEl.textContent = fmt(+seek.value)
+  paintSeek(+seek.value)
 }
 seek.onchange = () => {
   dragging = false
-  lastSeekMs = -1
   manualScrollUntil = 0
   activeLineIdx = -2
-  send('seek', '', 0, { Value: +seek.value })
+  const target = +seek.value
+  clock(target, true)
+  send('seek', '', 0, { Value: target })
 }
 // A compositor can send the button via MPRIS or leave it to this window.
 // Handle the latter even when focus is in a search field or a dialog.
@@ -1654,6 +1686,11 @@ document.addEventListener('keydown', (e) => {
     return
   }
   if (e.altKey || e.metaKey) return
+  // Keep one-second keyboard steps while the range itself uses milliseconds.
+  if (e.target === seek && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(k)) {
+    e.preventDefault()
+    return send('seekBy', '', 0, { Value: k === 'ArrowLeft' || k === 'ArrowDown' ? -1000 : 1000 })
+  }
   const row = e.target.closest('[data-id]')
   if (!popup.hidden && ['ArrowDown', 'ArrowUp'].includes(k)) {
     e.preventDefault()

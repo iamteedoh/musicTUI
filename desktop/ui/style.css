@@ -577,8 +577,15 @@ h1 {
   color: #a0adc4;
   font-size: 12px;
 }
+/* Digit widths can vary even with tabular-nums in the bundled font. */
+.seek time {
+  min-width: 6ch;
+}
 .seek time:first-child {
   color: var(--bright);
+}
+.seek time:last-child {
+  text-align: right;
 }
 input[type='range'] {
   appearance: none;
@@ -597,6 +604,32 @@ input[type='range']::-webkit-slider-thumb {
   background: var(--bright);
   border-radius: 50%;
   box-shadow: 0 0 12px #5beada60;
+}
+.seekTrack {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+/* Keep native range input and focus handling. Draw both pieces at the same
+   fractional position, inset by the native thumb radius at each end. */
+#seek {
+  background: linear-gradient(#ffffff26, #ffffff26) center / 100% 4px no-repeat;
+}
+#seek::-webkit-slider-thumb {
+  opacity: 0;
+}
+.seekTrack svg {
+  position: absolute;
+  left: 6px;
+  width: calc(100% - 12px);
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  color: var(--bright);
+}
+#seek:disabled + svg {
+  opacity: 0.35;
 }
 .controls {
   margin-top: clamp(7px, 1.3vh, 24px);

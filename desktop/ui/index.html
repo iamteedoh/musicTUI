@@ -163,16 +163,15 @@
             <div id="browser" hidden></div>
             <section id="transport">
               <div class="seek">
-                <time id="elapsed">0:00</time
-                ><input
-                  aria-label="Playback position"
-                  id="seek"
-                  type="range"
-                  min="0"
-                  max="1000"
-                  step="1000"
-                  value="0"
-                /><time id="duration">0:00</time>
+                <time id="elapsed">0:00</time>
+                <div class="seekTrack">
+                  <input aria-label="Playback position" id="seek" type="range" min="0" max="1000" step="1" value="0" />
+                  <svg aria-hidden="true">
+                    <line id="played" x1="-6" y1="50%" x2="0%" y2="50%" stroke="currentColor" stroke-width="4" />
+                    <circle id="playhead" cx="0%" cy="50%" r="6" fill="currentColor" />
+                  </svg>
+                </div>
+                <time id="duration">0:00</time>
               </div>
               <div class="controls">
                 <button data-do="save" data-icon="bookmark-plus" title="Save to playlist"></button>
