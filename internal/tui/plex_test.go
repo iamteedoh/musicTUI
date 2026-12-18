@@ -289,6 +289,14 @@ func TestListeningSceneKeysAndGeometry(t *testing.T) {
 	if a.viz.Style() != "Eclipse" || config.Load().VisualizerScene != "Eclipse" {
 		t.Fatal("Eclipse scene not selected or saved")
 	}
+	press('h')
+	if a.viz.Style() != "Event Horizon" || config.Load().VisualizerScene != "Event Horizon" {
+		t.Fatal("Event Horizon scene not selected or saved")
+	}
+	press('m')
+	if a.viz.Style() != "Aurora" {
+		t.Fatal("Event Horizon did not wrap to Aurora")
+	}
 	press('b')
 	press('M')
 	press('m')

@@ -250,3 +250,161 @@ func TestScenesAnimateAndFadeWhenPaused(t *testing.T) {
 		}
 	}
 }
+
+func TestEventHorizonRimAndShadow(t *testing.T) {
+	const cols, rows = 120, 28
+	v := NewMiniVisualizer()
+	v.SetStyleByName("Event Horizon")
+	v.pixels = make([]pixel, cols*rows)
+	c := v.newCanvas(cols, rows)
+	c.fade = 1
+	// Scan upwards through the empty shadow for the first bright dot.
+	rim := func() int {
+		clear(v.pixels)
+		c.drawHorizon()
+		x := cols
+		for y := rows * 2; y >= 0; y-- {
+			p := v.pixels[(y/4)*cols+x/2]
+			if p.mask&dotBit[x%2][y%4] != 0 {
+				if y > rows || p.light < 12 {
+					t.Fatalf("expected a dark shadow up to a bright rim, got %v at row %d", p, y)
+				}
+				return y
+			}
+		}
+		t.Fatal("missing event horizon")
+		return -1
+	}
+	idle := rim()
+	v.horizon.hat = 1
+	if rim() != idle {
+		t.Fatal("treble moved the rim")
+	}
+	v.horizon.kick = 1
+	if rim() != idle {
+		t.Fatal("kick moved the shadow")
+	}
+}
+
+func TestEventHorizonResponseModes(t *testing.T) {
+	s := audio.NewSharedSpectrum()
+	for _, mode := range responseOrder {
+		v := NewMiniVisualizer()
+		v.SetStyleByName("Event Horizon")
+		v.SetResponse(string(mode))
+		v.SetSpectrum(s)
+		v.Update(true)
+		d := audio.SpectrumData{Vocal: audio.Vocal{Level: .7, Pitch: 220}, Percussion: audio.Percussion{Mid: 1}}
+		d.Magnitudes[64] = .8
+		s.Write(d)
+		lit := func() bool {
+			return strings.TrimSpace(ansi.Strip(v.View(theme.Nord(), 80, 14))) != ""
+		}
+		if lit() != (mode != ResponseBeats) {
+			t.Fatalf("wrong response to voice and snare in %s", mode)
+		}
+		d.Percussion.Low = 1
+		s.Write(d)
+		if !lit() {
+			t.Fatalf("missing frame in %s", mode)
+		}
+		hasVoice := false
+		for _, p := range v.pixels {
+			hasVoice = hasVoice || p.vocal != 0
+		}
+		if hasVoice != (mode == ResponseBlend || mode == ResponseFocus) {
+			t.Fatalf("unexpected contour in %s", mode)
+		}
+	}
+}
+
+func TestEventHorizonIsolatesInstruments(t *testing.T) {
+	const cols, rows = 120, 40
+	// Compare the same instant in each scene, with the same full-mix beat.
+	// A quiet backing note keeps the reference visible.
+	frame := func(d audio.SpectrumData) []pixel {
+		d.BeatIntensity = 1
+		d.Magnitudes[2] = .16
+		v := NewMiniVisualizer()
+		v.SetStyleByName("Event Horizon")
+		v.clock = fakeClock(time.Second / 60)
+		s := audio.NewSharedSpectrum()
+		s.Write(d)
+		v.SetSpectrum(s)
+		v.Update(true)
+		v.View(theme.Nord(), cols+4, rows)
+		return v.pixels
+	}
+	base := frame(audio.SpectrumData{})
+	// Compare foreground dots and intensity, ignoring the background bloom
+	// that can spill into adjacent cells on truecolor terminals.
+	changes := func(p []pixel, x0, y0, x1, y1 int) int {
+		count := 0
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				i := y*cols + x
+				if p[i].mask != base[i].mask || p[i].light != base[i].light {
+					count++
+				}
+			}
+		}
+		return count
+	}
+	rim := func(p []pixel) int { return changes(p, 55, 8, 65, 11) }
+	front := func(p []pixel) int { return changes(p, 50, 20, 70, 26) }
+	sky := func(p []pixel) int { return changes(p, 0, 0, 32, 10) }
+	kick := frame(audio.SpectrumData{Percussion: audio.Percussion{Low: 1}})
+	snare := frame(audio.SpectrumData{Percussion: audio.Percussion{Mid: 1}})
+	hat := frame(audio.SpectrumData{Percussion: audio.Percussion{High: 1}})
+	if rim(kick) == 0 || front(kick) != 0 || sky(kick) != 0 {
+		t.Error("kick should light only the rim")
+	}
+	if front(snare) == 0 || rim(snare) != 0 || sky(snare) != 0 {
+		t.Error("snare should light the foreground")
+	}
+	if sky(hat) == 0 || rim(hat) != 0 || front(hat) != 0 {
+		t.Error("cymbal should light stars outside the shadow")
+	}
+
+	var bass, mids audio.SpectrumData
+	for i := range 7 {
+		bass.Magnitudes[17+i] = 1
+		mids.Magnitudes[66+i] = 1
+	}
+	b, m := frame(bass), frame(mids)
+	if changes(b, 40, 1, 80, 9) != 0 || changes(m, 40, 1, 80, 9) == 0 {
+		t.Error("upper arc should follow mids independently of bass")
+	}
+	if changes(b, 40, 33, 80, 40) == 0 || changes(m, 40, 33, 80, 40) != 0 {
+		t.Error("lower arc should follow bass independently of mids")
+	}
+	if changes(b, 13, 12, 25, 31) == 0 || changes(m, 13, 12, 25, 31) != 0 {
+		t.Error("left wing should respond to its local frequencies")
+	}
+	for _, pitch := range []float32{110, 440} {
+		p := frame(audio.SpectrumData{Vocal: audio.Vocal{Level: 1, Pitch: pitch}})
+		left, right := changes(p, 12, 2, 60, 16), changes(p, 60, 2, 108, 16)
+		if (pitch < 220 && left <= right) || (pitch > 220 && left >= right) || changes(p, 40, 33, 80, 40) != 0 {
+			t.Errorf("pitch %.0f should move the upper highlight alone, got %d left and %d right", pitch, left, right)
+		}
+	}
+}
+
+func TestEventHorizonKeepsAllFrequenciesOnNarrowPanels(t *testing.T) {
+	for _, width := range []int{38, 90, 128, 256} {
+		for bin := range audio.NumBins {
+			var m horizonState
+			m.bands[bin] = 1
+			found := false
+			for x := range width {
+				if m.column(x, width) > 0 {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("lost band %d at width %d", bin, width)
+			}
+		}
+	}
+}

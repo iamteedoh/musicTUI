@@ -18,6 +18,7 @@ var styles = [styleCount]struct {
 	from, to float64
 }{
 	eclipse:        {"Eclipse", 164, 349},
+	eventHorizon:   {"Event Horizon", 29, -110},
 	aurora:         {"Aurora", 170, 331},
 	mariposa:       {"Mariposa", 167, 315},
 	nebula:         {"Nebula", 182, 330},
@@ -487,6 +488,13 @@ func (v *MiniVisualizer) drawContour(cells, rows int) {
 	if v.response == ResponseFocus {
 		reach = h * vocal * 0.36
 	}
+	// Keep the vocal trace in the plane of the foreground disk.
+	slope := 0.
+	if v.style == eventHorizon {
+		cy = h * .56
+		reach *= .32
+		slope = -.158 * v.newCanvas(cells, rows).rowScale
+	}
 	folds := 2.5 + v.pitch*1.5
 	pitchBias := -0.72*v.pitch - 0.28
 	t3 := v.motion.time * 3
@@ -507,7 +515,7 @@ func (v *MiniVisualizer) drawContour(cells, rows int) {
 			arc := math.Cos(u*math.Pi*folds + f85)
 			ripple := math.Sin(u*15 - t3 + f)
 			x := w * contourX[i]
-			y := cy + reach*contourEnv[i]*(0.61*arc+f26+0.15*ripple+pitchBias)
+			y := cy + slope*(x-w/2) + reach*contourEnv[i]*(0.61*arc+f26+0.15*ripple+pitchBias)
 			if i > 0 {
 				dx, dy := x-px, y-py
 				steps := max(1, int(math.Ceil(max(math.Abs(dx), math.Abs(dy)))))

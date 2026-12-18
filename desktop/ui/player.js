@@ -1013,6 +1013,7 @@ function page() {
       'Change scene in visualizer': 'M / Shift M',
       'Mariposa in visualizer': 'B',
       'Eclipse in visualizer': 'Z',
+      'Event Horizon in visualizer': 'H',
       'Lyrics in visualizer': 'L',
       Quit: 'Ctrl Q',
       'Choose a scene': '1 to 0',
@@ -1771,6 +1772,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'f' && body.classList.contains('immersive')) body.classList.toggle('only')
   else if (k === 'b' && body.classList.contains('immersive')) Scenes.change(1)
   else if (k === 'z' && body.classList.contains('immersive')) Scenes.change(Scenes.names.indexOf('Eclipse'))
+  else if (k === 'h' && body.classList.contains('immersive')) Scenes.change(Scenes.names.indexOf('Event Horizon'))
   else if (k === 'b' || k === 'B') Scenes.change(Scenes.index + (k === 'b' ? 1 : -1))
   else if (/^[0-9]$/.test(k)) Scenes.change((+k || 10) + 1)
   else if (k === '(' || k === ')') {

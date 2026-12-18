@@ -1645,8 +1645,10 @@ func (a App) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 					return a, tea.ClearScreen
 				}
 				return a, nil
-			case "b", "z":
-				if key == "z" {
+			case "b", "z", "h":
+				if key == "h" {
+					a.viz.SetStyleByName("Event Horizon")
+				} else if key == "z" {
 					a.viz.SetStyleByName("Eclipse")
 				} else {
 					a.viz.Mariposa()

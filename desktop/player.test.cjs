@@ -21,7 +21,7 @@ function desktopPlayer() {
     return Boolean(callback)
   }
   const classes = new Set()
-  const scenes = { names: ['Aurora', 'Mariposa', 'Eclipse'], index: 0, change(i) { this.index = i } }
+  const scenes = { names: ['Aurora', 'Mariposa', 'Eclipse', 'Event Horizon'], index: 0, change(i) { this.index = i } }
   const rematch = { checked: false, click() { this.checked = !this.checked } }
   const values = {
     title: 'Say What You Want', artist: 'Texas', featuredArtist: 'Method Man & The RZA',
@@ -170,13 +170,16 @@ test('Dragging previews an exact seek while playback continues and arrow keys ke
   ])
 })
 
-test('Eclipse shortcut applies only in the expanded visualizer', () => {
+test('Scene shortcuts apply only in the expanded visualizer', () => {
   const { press, scenes, classes } = desktopPlayer()
   const target = { matches: () => false, closest: () => null }
   assert.equal(press('z', target), false)
+  assert.equal(press('h', target), false)
   classes.add('immersive')
   assert.ok(press('z', target))
   assert.equal(scenes.names[scenes.index], 'Eclipse')
+  assert.ok(press('h', target))
+  assert.equal(scenes.names[scenes.index], 'Event Horizon')
   assert.ok(press('b', target))
   assert.equal(scenes.names[scenes.index], 'Mariposa')
 })
