@@ -77,6 +77,7 @@ var helpGroups = []helpGroup{
 		{"1 to 9 / 0", "Jump directly to a scene"},
 		{"b", "Mariposa scene (in visualizer)"},
 		{"z", "Eclipse scene (in visualizer)"},
+		{"h", "Event Horizon scene (in visualizer)"},
 		{"f", "Toggle scene-only fullscreen mode"},
 		{"l", "Toggle synced lyrics caption overlay"},
 		{"Esc", "Return to player"},

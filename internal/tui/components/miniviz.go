@@ -31,6 +31,7 @@ const (
 	orbit
 	columns
 	eclipse
+	eventHorizon
 	styleCount
 )
 
@@ -105,6 +106,7 @@ type MiniVisualizer struct {
 	energy                                 float64
 	kickHit, snareHit, hatHit              float64
 	motion                                 sceneMotion
+	horizon                                horizonState
 	trackSeed, coverHue                    float64
 	Background                             string
 	CellAspect                             float64
@@ -271,6 +273,7 @@ func NewMiniVisualizer() *MiniVisualizer {
 }
 
 func (v *MiniVisualizer) resetSignal() {
+	v.horizon = horizonState{}
 	clear(v.bins[:])
 	clear(v.drums[0][:])
 	clear(v.drums[1][:])
@@ -361,6 +364,9 @@ func (v *MiniVisualizer) View(th theme.Theme, width, height int) string {
 	if width < 5 || height < 1 {
 		return ""
 	}
+	if v.style != eventHorizon && v.horizon.fade > 0 {
+		v.horizon = horizonState{}
+	}
 	cells := width - 4
 	numBars := cells * 2
 	if len(v.heights) != numBars {
@@ -401,6 +407,8 @@ func (v *MiniVisualizer) View(th theme.Theme, width, height int) string {
 	}
 	if v.Radial(width, height) {
 		v.ring(cells, height)
+	} else if v.style == eventHorizon {
+		v.newCanvas(cells, height).eventHorizon(dt, &data)
 	} else if v.style == eclipse || (v.style >= mariposa && v.style <= digitalRain) {
 		v.scene(cells, height, dt, &data)
 	} else {

@@ -321,6 +321,9 @@ func (a App) sceneLayout() sceneLayout {
 	if a.viz.Style() != "Eclipse" {
 		hints = append(hints, components.Hint{Key: "z", Desc: "Eclipse"})
 	}
+	if a.viz.Style() != "Event Horizon" {
+		hints = append(hints, components.Hint{Key: "h", Desc: "Event Horizon"})
+	}
 	l.shortcuts = components.ShortcutStrip(a.theme, l.room/2, hints)
 	l.bar = l.room - lipgloss.Width(l.shortcuts)
 	return l

@@ -23,7 +23,9 @@ const Scenes = (() => {
     'Orbit',
     'Columns',
     'Eclipse',
+    'Event Horizon',
   ]
+  const horizonIndex = names.indexOf('Event Horizon')
   let mode = Math.max(0, names.indexOf(localStorage.scene)),
     playing = false,
     busy = null,
@@ -42,6 +44,7 @@ const Scenes = (() => {
     gradient,
     eclipseGradient,
     eclipseTravel = 0,
+    horizon,
     sky,
     curtainGrads = []
   let bins = new Float32Array(128),
@@ -517,11 +520,13 @@ const Scenes = (() => {
     for (let i = start; i < end; i++) peak = Math.max(peak, bins[i])
     return amplify(peak)
   }
+  function sceneTempo() {
+    return !percussionOnly() && latest?.BPM ? latest.BPM / 120 : 1
+  }
   function eclipse(pulse, elapsed) {
     // Use the terminal's band boundaries on the selected response's spectrum.
     const bass = bandPeak(0, 45), mids = bandPeak(45, 98), highs = bandPeak(98, bins.length)
-    const tempo = !percussionOnly() && latest?.BPM ? latest.BPM / 120 : 1
-    eclipseTravel += elapsed * (tempo * (0.32 + 0.5 * bass) + 1.8 * pulse)
+    eclipseTravel += elapsed * (sceneTempo() * (0.32 + 0.5 * bass) + 1.8 * pulse)
     const cx = w / 2, cy = h * 0.48
     const r = Math.min(w, h) * 0.5 * (0.5 + 0.07 * bass + 0.045 * pulse)
     const tilt = (-0.15 + 0.05 * sin(0.45 * t)) * Math.min(1, 3 * cy / cx)
@@ -720,8 +725,9 @@ const Scenes = (() => {
   function contour(voice) {
     if (!voice) return
     const focus = response === 'Focus'
-    const y = h * 0.46
-    const reach = h * voice * (focus ? 0.36 : 0.29)
+    const disk = mode === horizonIndex
+    const y = h * (disk ? 0.56 : 0.46)
+    const reach = h * voice * (focus ? 0.36 : 0.29) * (disk ? 0.32 : 1)
     // Preserve the warm color where the trace crosses bright blue waves.
     // The height still follows the syllable even when its line is faint.
     const ink = voice * (1.65 - 0.65 * voice)
@@ -738,7 +744,8 @@ const Scenes = (() => {
         const u = cU[i]
         const arc = cos(u * PI * folds + f85)
         const ripple = sin(u * 15 - t3 + f)
-        c.lineTo(w * cX[i], y + reach * cEnv[i] * (0.61 * arc + f26 + 0.15 * ripple + pitchBias))
+        const baseline = disk ? y - 0.079 * w * u : y
+        c.lineTo(w * cX[i], baseline + reach * cEnv[i] * (0.61 * arc + f26 + 0.15 * ripple + pitchBias))
       }
       if (!j) {
         stroke(ink * 0.12, 16, vocalGradient)
@@ -747,7 +754,7 @@ const Scenes = (() => {
       stroke(ink * (j ? 0.58 : 1), j ? 1.25 : 2.5, vocalGradient)
     }
   }
-  function draw(elapsed = 0) {
+  function draw(elapsed = 0, step = 0) {
     if (!w || !h) return
     c.clearRect(0, 0, w, h)
     const level = amplify(energy)
@@ -755,7 +762,7 @@ const Scenes = (() => {
     const vocal = amplify(voice)
     const snare = amplify(snareHit)
     const hat = amplify(hatHit)
-    dust(hat)
+    if (mode !== horizonIndex) dust(hat)
     switch (mode) {
       case 0:
       case 3:
@@ -777,6 +784,24 @@ const Scenes = (() => {
       case 14:
         eclipse(pulse, elapsed)
         break
+      case horizonIndex: {
+        if (!horizon) horizon = createHorizon()
+        // Keep detected attacks separate from the mixed pulse and synthetic
+        // percussion spectrum. A snare or syllable mustn't fire the kick ring.
+        const drumsOnly = percussionOnly()
+        const focus = response === 'Focus'
+        const low = latest?.Percussion?.Low || 0
+        horizon(c, w, h, colors === defaults ? null : colors, drumsOnly ? 0 : elapsed * sceneTempo(), {
+          band: i => drumsOnly ? 0 : amplify(latest?.Bins?.[i] || 0) * (focus ? 0.15 : 1),
+          kick: response === 'Beats' ? pulse : focus ? 0 : amplify(low),
+          snare, hat, vocal, pitch,
+          stars, gradient,
+          step,
+          resting: !latest || !intensity || (drumsOnly && !energy),
+          response,
+        })
+        break
+      }
       case 6:
       case 11:
       case 13:
@@ -818,7 +843,7 @@ const Scenes = (() => {
       t += elapsed
       // Paint this sample immediately instead of drawing the previous one
       // and waiting another full animation interval to show a syllable.
-      draw(elapsed)
+      draw(elapsed, step)
     } finally {
       if (busy === request) busy = null
     }
@@ -897,6 +922,7 @@ const Scenes = (() => {
     },
     change(i) {
       mode = (i + names.length) % names.length
+      if (mode !== horizonIndex) horizon = null
       localStorage.scene = names[mode]
       document.querySelector('#sceneName').textContent = names[mode]
       draw()
